@@ -1,0 +1,168 @@
+<?xml version="1.0" encoding="ISO-8859-1"?>
+<msq xmlns="http://www.msefi.com/:msq">
+<bibliography author="M52B28 ITB Advanced Fork v3 (Catalyst-Safe)" tuneComment="Stage A: Catalyst-Safe Rev Limiter (6650 Soft / 6800 Fuel Cut / 120 Hyst) + TPS Filter + All M52 Advanced Defaults" writeDate="Mon Dec 14 2026"/>
+<versionInfo fileFormat="5.0" firmwareInfo="Speeduino+2025.01.7+M52v3" nPages="15" signature="speeduino 202501"/>
+<page number="0" size="128">
+  <constant name="SoftLimitMode">"Relative "</constant>
+  <constant name="hardCutType">"Full"</constant>
+</page>
+<page number="3" size="128">
+  <constant digits="0" name="SoftRevLim" units="rpm">6600.0</constant>
+  <constant digits="0" name="SoftLimRetard" units="deg">6.0</constant>
+  <constant digits="1" name="SoftLimMax" units="s">1.0</constant>
+  <constant digits="0" name="hardRevLim" units="rpm">6800.0</constant>
+  <constant digits="0" name="ADCFILTER_TPS" units="%">8.0</constant>
+</page>
+<page number="5" size="128">
+  <constant name="engineProtectType">"Fuel Only"</constant>
+  <constant digits="0" name="egoCount">6.0</constant>
+</page>
+<page number="14" size="256">
+  <!-- Master Switches: Stage A Safe (Failsafe + Charge Temp + EGO Delay + Rev Hyst ON; ITB/NL-TPS/X-Tau pre-loaded OFF) -->
+  <constant name="m52NlTpsEnable">"Disabled"</constant>
+  <constant name="m52ItbLoadEnable">"Disabled"</constant>
+  <constant name="m52ChargeTempEnable">"Enabled"</constant>
+  <constant name="m52XTauEnable">"Disabled"</constant>
+  <constant name="m52EgoDelayEnable">"Enabled"</constant>
+  <constant name="m52TpsFailEnable">"Enabled"</constant>
+  <constant name="m52ItbIgnVvtEnable">"Disabled"</constant>
+  <constant name="m52RevHystEnable">"Enabled"</constant>
+
+  <!-- Non-Linear TPS Curve (0..100% raw -> high resolution 0..20% physical throttle) -->
+  <constant cols="1" digits="1" name="nlTpsRawBins" rows="8" units="%">
+0.0
+2.0
+5.0
+10.0
+20.0
+40.0
+70.0
+100.0
+  </constant>
+  <constant cols="1" digits="1" name="nlTpsOutVals" rows="8" units="%">
+0.0
+8.0
+18.0
+30.0
+48.0
+70.0
+88.0
+100.0
+  </constant>
+
+  <!-- ITB Blended Load Settings (M52B28 + E46 M3 ITBs, Sao Paulo ~92 kPa Baro) -->
+  <constant cols="1" digits="0" name="itbRpmBins" rows="6" units="RPM">
+800.0
+1500.0
+2500.0
+4000.0
+5500.0
+7000.0
+  </constant>
+  <constant cols="1" digits="1" name="itbSwitchTps" rows="6" units="%">
+4.0
+6.0
+9.0
+14.0
+20.0
+27.0
+  </constant>
+  <constant cols="1" digits="0" name="itbSwitchLoad" rows="6" units="%Load">
+50.0
+50.0
+50.0
+50.0
+50.0
+50.0
+  </constant>
+  <constant digits="0" name="itbBaroSwitchPct" units="%Baro">90.0</constant>
+  <constant digits="1" name="itbBlendBand" units="%TPS">2.0</constant>
+
+  <!-- Charge Temp Blending (IAT in engine bay heat-soak compensation) -->
+  <constant cols="1" digits="0" name="ctRpmBins" rows="6" units="RPM">
+800.0
+1400.0
+2200.0
+3200.0
+4500.0
+6500.0
+  </constant>
+  <constant cols="1" digits="0" name="ctCltWeightLow" rows="6" units="%CLT">
+40.0
+32.0
+24.0
+15.0
+8.0
+4.0
+  </constant>
+  <constant cols="1" digits="0" name="ctCltWeightHigh" rows="6" units="%CLT">
+15.0
+10.0
+6.0
+3.0
+2.0
+0.0
+  </constant>
+
+  <!-- X-Tau Wall-Wetting Fuel Film Model (Ethanol M52B28 starting curves) -->
+  <constant cols="1" digits="0" name="xtauCltBins" rows="4" units="C">
+20.0
+45.0
+70.0
+90.0
+  </constant>
+  <constant cols="1" digits="0" name="xtauPuddleFrac" rows="4" units="%">
+48.0
+36.0
+26.0
+20.0
+  </constant>
+  <constant cols="1" digits="0" name="xtauEvapTime" rows="4" units="ms">
+650.0
+420.0
+260.0
+180.0
+  </constant>
+  <constant cols="1" digits="0" name="xtauRpmBins" rows="4" units="RPM">
+800.0
+2000.0
+4000.0
+6500.0
+  </constant>
+  <constant cols="1" digits="0" name="xtauRpmMult" rows="4" units="%">
+120.0
+100.0
+75.0
+55.0
+  </constant>
+  <constant digits="0" name="xtauMaxAddPct" units="%">80.0</constant>
+  <constant digits="0" name="xtauMaxCutPct" units="%">35.0</constant>
+
+  <!-- EGO Closed-Loop Transport Delay (6-cyl header -> ODG LSU 4.2) -->
+  <constant cols="1" digits="0" name="egoDelayRpmBins" rows="6" units="RPM">
+800.0
+1500.0
+2500.0
+3500.0
+5000.0
+6500.0
+  </constant>
+  <constant cols="1" digits="0" name="egoDelayMs" rows="6" units="ms">
+480.0
+320.0
+220.0
+160.0
+120.0
+100.0
+  </constant>
+
+  <!-- Inverted BMW TPS Plausibility Failsafe (tpsMin=240, tpsMax=45 -> valid [20..250]) -->
+  <constant digits="0" name="tpsFailMinAdc" units="ADC">20.0</constant>
+  <constant digits="0" name="tpsFailMaxAdc" units="ADC">250.0</constant>
+  <constant digits="1" name="tpsFailFallbackPct" units="%TPS">0.0</constant>
+
+  <!-- Catalyst-Safe Rev Limiter Fine Soft (+50 -> 6650 RPM) & Hard Cut Hysteresis (120 RPM -> releases <= 6680) -->
+  <constant digits="0" name="m52SoftLimFineRpm" units="RPM">50.0</constant>
+  <constant digits="0" name="m52RevLimHystRpm" units="RPM">120.0</constant>
+</page>
+</msq>
