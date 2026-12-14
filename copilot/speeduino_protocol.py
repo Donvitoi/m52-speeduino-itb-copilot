@@ -38,6 +38,8 @@ SERIAL_RC_RANGE_ERR = 0x84
 SERIAL_RC_BUSY_ERR = 0x85
 
 VE_PAGE_NUM = 2
+CONFIG2_PAGE_NUM = 1
+FUEL_ALGO_OFFSET = 37
 VE_TABLE_BYTES = 256
 RPM_BINS_OFFSET = 256
 LOAD_BINS_OFFSET = 272
@@ -158,18 +160,22 @@ class SimulatedSpeeduinoECU:
         self._rx_buf = bytearray()
         self._lock = threading.Lock()
 
-        # Initialize Page 2 (288 bytes): 16x16 VE + 16 rpmBins (/100) + 16 loadBins
+        # Initialize Page 1 (128 bytes) with fuelAlgorithm = 0 (MAP -> fuelLoadRes = 2.0)
+        self.page1_ram = bytearray(128)
+        self.page1_ram[FUEL_ALGO_OFFSET] = 0
+
+        # Initialize Page 2 (288 bytes): 16x16 VE + 16 rpmBins (/100) + 16 loadBins (scaled /2 for MAP)
         self.page2_ram = bytearray(VE_PAGE_SIZE)
         for li in range(16):
             for ri in range(16):
                 base_ve = int(min(130, max(28, 34 + li * 4.5 + ri * 1.4)))
                 self.page2_ram[li * 16 + ri] = base_ve
         rpm_bins = [500, 800, 1100, 1400, 1800, 2200, 2600, 3000, 3500, 4000, 4500, 5000, 5500, 6000, 6500, 6800]
-        load_bins = [15, 20, 25, 30, 35, 40, 45, 50, 56, 62, 68, 75, 82, 88, 94, 100]
+        load_bins = [16, 20, 24, 30, 36, 40, 46, 50, 56, 62, 68, 76, 82, 88, 94, 100]
         for idx, rv in enumerate(rpm_bins):
             self.page2_ram[RPM_BINS_OFFSET + idx] = rv // 100
         for idx, lv in enumerate(load_bins):
-            self.page2_ram[LOAD_BINS_OFFSET + idx] = lv
+            self.page2_ram[LOAD_BINS_OFFSET + idx] = int(round(lv / 2.0))
         self.page2_eeprom = bytearray(self.page2_ram)
 
     def _build_live_bytes(self) -> bytearray:
@@ -262,9 +268,11 @@ class SimulatedSpeeduinoECU:
             page = struct.unpack_from(">H", payload, 1)[0]
             offset = struct.unpack_from("<H", payload, 3)[0]
             length = struct.unpack_from("<H", payload, 5)[0]
-            if page != VE_PAGE_NUM or offset + length > VE_PAGE_SIZE:
-                return bytes([SERIAL_RC_RANGE_ERR])
-            return bytes([SERIAL_RC_OK]) + bytes(self.page2_ram[offset:offset + length])
+            if page == CONFIG2_PAGE_NUM and offset + length <= len(self.page1_ram):
+                return bytes([SERIAL_RC_OK]) + bytes(self.page1_ram[offset:offset + length])
+            if page == VE_PAGE_NUM and offset + length <= VE_PAGE_SIZE:
+                return bytes([SERIAL_RC_OK]) + bytes(self.page2_ram[offset:offset + length])
+            return bytes([SERIAL_RC_RANGE_ERR])
         if cmd == "M" and len(payload) >= 7:
             page = struct.unpack_from(">H", payload, 1)[0]
             offset = struct.unpack_from("<H", payload, 3)[0]
@@ -390,7 +398,17 @@ class SpeeduinoCRCClient:
         return decode_live_data(resp[1:], t_sec=t_sec)
 
     def read_ve_page(self) -> Tuple[List[List[int]], List[int], List[int]]:
-        """Read Page 2 (288 bytes): returns (16x16 ve_table, 16 rpm_bins, 16 load_bins)."""
+        """Read Page 2 (288 bytes) + Page 1 fuelAlgorithm: returns (16x16 ve_table, 16 rpm_bins, 16 load_bins)."""
+        load_scale = 2.0
+        try:
+            algo_cmd = b"p" + struct.pack(">H", CONFIG2_PAGE_NUM) + struct.pack("<H", FUEL_ALGO_OFFSET) + struct.pack("<H", 1)
+            algo_resp = self.send_command(algo_cmd)
+            if algo_resp and algo_resp[0] == SERIAL_RC_OK and len(algo_resp) >= 2:
+                algo = algo_resp[1] & 0x07
+                load_scale = 2.0 if algo in (0, 2) else 0.5
+        except Exception:
+            load_scale = 2.0
+
         buf = bytearray()
         chunk_size = 64
         for offset in range(0, VE_PAGE_SIZE, chunk_size):
@@ -402,7 +420,7 @@ class SpeeduinoCRCClient:
             buf.extend(resp[1:])
         ve_table = [[int(buf[li * 16 + ri]) for ri in range(16)] for li in range(16)]
         rpm_bins = [int(buf[RPM_BINS_OFFSET + i]) * 100 for i in range(16)]
-        load_bins = [int(buf[LOAD_BINS_OFFSET + i]) for i in range(16)]
+        load_bins = [int(round(buf[LOAD_BINS_OFFSET + i] * load_scale)) for i in range(16)]
         return ve_table, rpm_bins, load_bins
 
     def write_ve_chunk(self, offset: int, data: bytes) -> None:

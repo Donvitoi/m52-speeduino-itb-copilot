@@ -128,7 +128,7 @@
      pinMode(pinCoil7, OUTPUT);
 \ No newline at end of file
 --- speeduino-m52-adv/speeduino/speeduino.ino.orig	2026-12-14 07:23:12
-+++ speeduino-m52-adv/speeduino/speeduino.ino	2026-12-14 07:26:04
++++ speeduino-m52-adv/speeduino/speeduino.ino	2026-12-14 08:05:49
 @@ -64,6 +64,10 @@
  {
    currentStatus.initialisationComplete = false; //Tracks whether the initialiseAll() function has run completely
@@ -140,7 +140,19 @@
  }
  
  inline uint16_t applyFuelTrimToPW(trimTable3d *pTrimTable, int16_t fuelLoad, int16_t RPM, uint16_t currentPW)
-@@ -1268,6 +1272,10 @@
+@@ -799,7 +803,11 @@
+       maxAllowedRPM = maxAllowedRPM * 100; //All of the above limits are divided by 100, convert back to RPM
+       if ( (currentStatus.flatShiftingHard == true) && (currentStatus.clutchEngagedRPM < maxAllowedRPM) ) { maxAllowedRPM = currentStatus.clutchEngagedRPM; } //Flat shifting is a special case as the RPM limit is based on when the clutch was engaged. It is not divided by 100 as it is set with the actual RPM
+     
++#if defined(M52_ADV_FORK)
++      if( (configPage2.hardCutType == HARD_CUT_FULL) && ((currentStatus.RPM > maxAllowedRPM) || BIT_CHECK(currentStatus.status2, BIT_STATUS2_HRDLIM)) )
++#else
+       if( (configPage2.hardCutType == HARD_CUT_FULL) && (currentStatus.RPM > maxAllowedRPM) )
++#endif
+       {
+         //Full hard cut turns outputs off completely. 
+         switch(configPage6.engineProtectType)
+@@ -1268,6 +1276,10 @@
    if (intermediate != 0)
    {
      //If intermediate is not 0, we need to add the opening time (0 typically indicates that one of the full fuel cuts is active)
@@ -151,7 +163,7 @@
      intermediate += injOpen; //Add the injector opening time
      //AE calculation only when ACC is active.
      if ( BIT_CHECK(currentStatus.engine, BIT_ENGINE_ACC) )
-@@ -1295,6 +1303,13 @@
+@@ -1295,6 +1307,13 @@
  byte getVE1(void)
  {
    byte tempVE = 100;
@@ -165,7 +177,7 @@
    if (configPage2.fuelAlgorithm == LOAD_SOURCE_MAP) //Check which fuelling algorithm is being used
    {
      //Speed Density
-@@ -1324,6 +1339,13 @@
+@@ -1324,6 +1343,13 @@
  byte getAdvance1(void)
  {
    byte tempAdvance = 0;
