@@ -78,18 +78,32 @@ def test_safety_alerts_and_cutoff_suppression() -> None:
     feed(16, rpm=4900, load=78, tps=45, afr=14.3, target=12.6, pw_ms=5.8)
     assert "lean_danger" in cp.voice.alert_keys, "Real lean under >65% load did not trigger lean_danger"
 
-    # 5) Normal warm idle with TPS=0.0% must NOT trigger cutoff_suppressed and MUST advance Phase 1->2->3
+    # 5a) Unconverged idle (AFR 15.6 vs 14.7) must advance Phase 1->2 after 5s warm dwell, then HOLD in Phase 2 (apply_ram)
     cp_idle = M52TunerCoPilot(voice_enabled=False)
-    for k in range(80):
+    for k in range(230):
         cp_idle.process_sample(TelemetrySample(
             t_sec=k * 0.1, rpm=650.0, map_kpa=34.0, baro_kpa=91.0, tps=0.0,
-            afr=14.5, afr_target=14.7, clt=86.0, iat=24.0, load=34.0,
+            afr=15.6, afr_target=14.7, clt=86.0, iat=24.0, load=34.0,
             ve_current=87.0, pw_ms=1.88, dfco_active=False, battery_v=14.0,
         ))
     assert not cp_idle.in_cutoff_suppression, "Normal idle TPS=0% wrongly treated as cutoff"
-    assert cp_idle.sample_cnt[4][1] > 0 or sum(sum(r) for r in cp_idle.sample_cnt) > 0, "Idle failed to accumulate VE samples"
-    assert cp_idle.phase >= 3, f"Idle failed to advance from phase 2 to 3 (phase={cp_idle.phase})"
-    print("[PASS] Safety alerts (CLT>100, Batt<12.2, Lean>65%), idle Phase 2->3 & Cutoff/DFCO suppression")
+    assert cp_idle.phase == 2, f"Unconverged idle should stay in phase 2, got {cp_idle.phase}"
+    assert cp_idle.phase_substep == "apply_ram", f"Expected apply_ram substep, got {cp_idle.phase_substep}"
+
+    # 5b) Applying RAM resets Phase 2 validation; holding converged idle (14.65 vs 14.7) for 16s advances strictly 2 -> 3
+    target_idle, _, _ = cp_idle.compute_target_ve_table()
+    cp_idle.apply_ve_to_local_state(target_idle)
+    assert cp_idle.phase_dwell_sec[2] == 0.0 and cp_idle.phase_substep == "collect"
+    for k in range(230, 405):
+        cp_idle.process_sample(TelemetrySample(
+            t_sec=k * 0.1, rpm=650.0, map_kpa=34.0, baro_kpa=91.0, tps=0.0,
+            afr=14.65, afr_target=14.7, clt=86.0, iat=24.0, load=34.0,
+            ve_current=87.0, pw_ms=1.88, dfco_active=False, battery_v=14.0,
+        ))
+    assert cp_idle.phase == 3 and cp_idle.phase_validated[2] is True, (
+        f"Converged idle must advance strictly 2->3 (got phase={cp_idle.phase})"
+    )
+    print("[PASS] Safety alerts, strict tutorial convergence hold (apply_ram) & 2->3 transition")
 
 
 def test_crc32_ram_clamp_snapshot_undo_and_manual_burn() -> None:
@@ -248,6 +262,9 @@ def test_fastapi_webapp_modes_and_csv() -> None:
         assert controller.copilot.sample_cnt[0][0] == 17, "Voice toggle wiped telemetry sample_cnt!"
         assert controller.copilot.current_ve_table == ve_before, "Voice toggle reset VE table!"
         assert tc.post("/api/ve/undo").status_code == 200
+        assert tc.post("/api/tutorial/phase", json={"phase": 4}).status_code == 200
+        assert tc.get("/api/status").json()["tutorial"]["phase"] == 4
+        assert tc.post("/api/tutorial/reset-phase").status_code == 200
 
         # Manual burn MUST reject confirm=false and reject low ECU freeRAM (<250B) with HTTP 409
         assert tc.post("/api/ve/burn", json={"confirm": False}).status_code == 400

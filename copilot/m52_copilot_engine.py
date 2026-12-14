@@ -94,9 +94,69 @@ class EngineConfig:
     max_abs_rpm_dot: float = 350.0
     min_valid_afr: float = 10.2
     max_valid_afr: float = 17.0
-    min_samples_cell: int = 8
+    min_samples_cell: int = 20
     max_ve_delta_pct: float = 8.0     # Trava de seguranca em RAM: +/-8% por sessao
+    max_converged_afr_err: float = 0.35
+    max_converged_ve_delta_pct: float = 2.5
     itb_baro_ratio: float = 0.90
+
+
+PHASE_SPECS: Dict[int, Dict[str, Any]] = {
+    1: {
+        "title": "Pré-voo e Aquecimento",
+        "target_window": "Lenta estacionária | CLT >= 75 °C | Validar TPS 0..100% e Baro",
+        "instruction": "Aguarde o motor atingir 75 °C de água em marcha lenta. Aproveite para confirmar o Baro (~91 kPa em SP) e que o CLT sobe suave.",
+        "req_dwell_sec": 5.0,
+        "req_cells": 0,
+        "load_range": (0.0, 120.0),
+        "rpm_range": (400.0, 3000.0),
+    },
+    2: {
+        "title": "Marcha Lenta Estacionária",
+        "target_window": "550–1200 RPM | TPS < 1.5% | Carga 15–50% | Alvo ~14.7 AFR",
+        "instruction": "Não toque no acelerador. Mantenha o motor estável em marcha lenta até validar 15s contínuos dentro da tolerância (±0.35 AFR e ΔVE <= 2.5%).",
+        "req_dwell_sec": 15.0,
+        "req_cells": 1,
+        "load_range": (15.0, 50.0),
+        "rpm_range": (500.0, 1200.0),
+    },
+    3: {
+        "title": "Patamar em Neutro (2000 / 3000 RPM)",
+        "target_window": "1600–3600 RPM | Carga 15–50% | Segurar pé firme 10s em 2000 e 10s em 3000 RPM",
+        "instruction": "Ainda parado em neutro, acelere suavemente até ~2000 RPM por 10s e depois ~3000 RPM por 10s (RPMdot < 350/s) para validar a transição fora da lenta.",
+        "req_dwell_sec": 20.0,
+        "req_cells": 2,
+        "load_range": (15.0, 50.0),
+        "rpm_range": (1600.0, 3600.0),
+    },
+    4: {
+        "title": "Cruzeiro Suave & Switchpoint ITB",
+        "target_window": "1800–4600 RPM | Carga 26–68% | 3ª/4ª marcha constante + leve subida",
+        "instruction": "Rode em 3ª marcha suave mantendo aceleração firme (TPS estável) entre 2000 e 4500 RPM por 30s acumulados até mapear 5 células e identificar o switchpoint ~90% Baro.",
+        "req_dwell_sec": 30.0,
+        "req_cells": 5,
+        "load_range": (26.0, 68.0),
+        "rpm_range": (1800.0, 4600.0),
+    },
+    5: {
+        "title": "Carga Média/Alta & WOT (Catalisador Seguro)",
+        "target_window": "2500–6500 RPM | Carga 62–106% | Puxadas progressivas em 3ª marcha",
+        "instruction": "Em subida livre de 3ª marcha, faça puxadas progressivas até 6400 RPM (corte seguro em 6650/6800 Fuel Only) acumulando 25s e >= 4 células convergidas.",
+        "req_dwell_sec": 25.0,
+        "req_cells": 4,
+        "load_range": (62.0, 108.0),
+        "rpm_range": (2500.0, 6800.0),
+    },
+    6: {
+        "title": "Transientes X-Tau (Tip-In / Tip-Out)",
+        "target_window": "> 1800 RPM | TPSdot > 40%/s e alívios rápidos | >= 3 eventos cada",
+        "instruction": "Com a VE já convergida, dê 3 pisadas rápidas curtas e 3 alívios em 2ª marcha para medir erro de filme na parede (X-Tau) antes de gravar EEPROM manual.",
+        "req_dwell_sec": 10.0,
+        "req_cells": 0,
+        "load_range": (20.0, 108.0),
+        "rpm_range": (1500.0, 6500.0),
+    },
+}
 
 
 def interp1d(x: float, xs: List[float], ys: List[float]) -> float:
@@ -181,6 +241,12 @@ class M52TunerCoPilot:
         self.idle_rpms: Deque[float] = deque(maxlen=2000)
         self.vanos_low_tps_hits: int = 0
         self.phase: int = 1
+        self.phase_substep: str = "collect"  # collect | apply_ram | validate | done
+        self.phase_dwell_sec: Dict[int, float] = {i: 0.0 for i in range(1, 7)}
+        self.phase_validated: Dict[int, bool] = {i: False for i in range(1, 7)}
+        self.phase_afr_errs: Dict[int, Deque[float]] = {i: deque(maxlen=250) for i in range(1, 7)}
+        self.last_gate_ok: bool = False
+        self.last_gate_reason: str = "Aguardando telemetria"
         self.last_sample: Optional[TelemetrySample] = None
         self.in_cutoff_suppression: bool = False
         self.active_cell: Optional[Tuple[int, int]] = None
@@ -265,7 +331,9 @@ class M52TunerCoPilot:
         return None
 
     def process_sample(self, s: TelemetrySample):
+        prev_t = self.prev_sample.t_sec if self.prev_sample is not None else None
         self._compute_derivatives(s)
+        dt_step = min(0.5, max(0.0, s.t_sec - prev_t)) if prev_t is not None else 0.1
         self.history.append(s)
         self.last_sample = s
 
@@ -289,6 +357,9 @@ class M52TunerCoPilot:
         ev = self._find_delayed_event(s.t_sec, delay)
         if ev is None:
             self.in_cutoff_suppression = self._is_cutoff_or_lift(s) or ((s.t_sec - self.last_cutoff_t) < self.cfg.cutoff_holdoff_sec)
+            self.last_gate_ok = False
+            self.last_gate_reason = "Aguardando alinhamento transport delay"
+            self._update_guided_coaching(s, ev=None, is_steady=False, dt_step=dt_step)
             return
 
         # Alerta de mistura pobre sob carga > 65% COM EXCLUSAO DE CUTOFF / DFCO / ALIVIO
@@ -346,17 +417,29 @@ class M52TunerCoPilot:
             self.vanos_low_tps_hits += 1
 
         # --- 5) Regime Permanente para Super-AutoTune VE ---
-        is_steady = (
-            (not in_cutoff_holdoff)
-            and ev.clt >= self.cfg.min_clt_c
-            and abs(ev.tps_dot) <= self.cfg.max_abs_tps_dot
-            and abs(ev.map_dot) <= self.cfg.max_abs_map_dot
-            and abs(ev.rpm_dot) <= self.cfg.max_abs_rpm_dot
-            and 98.0 <= ev.accel_enrich <= 102.0
-            and self.cfg.min_valid_afr <= s.afr <= self.cfg.max_valid_afr
-            and ev.afr_target > 10.0
-            and 450 <= ev.rpm <= self.cfg.max_guided_rpm
-        )
+        gate_reason = "✓ Coletando amostra estável"
+        if in_cutoff_holdoff:
+            gate_reason = "Cutoff / DFCO / Corte de giro ativo"
+        elif ev.clt < self.cfg.min_clt_c:
+            gate_reason = f"Motor frio (CLT {ev.clt:.0f} °C < {self.cfg.min_clt_c:.0f} °C)"
+        elif abs(ev.tps_dot) > self.cfg.max_abs_tps_dot:
+            gate_reason = f"Pé movendo rápido (TPSdot {ev.tps_dot:+.0f}%/s)"
+        elif abs(ev.map_dot) > self.cfg.max_abs_map_dot:
+            gate_reason = f"Pressão variando (MAPdot {ev.map_dot:+.0f} kPa/s)"
+        elif abs(ev.rpm_dot) > self.cfg.max_abs_rpm_dot:
+            gate_reason = f"RPM variando rápido (RPMdot {ev.rpm_dot:+.0f}/s)"
+        elif not (98.0 <= ev.accel_enrich <= 102.0):
+            gate_reason = f"Enriquecimento aceleração ativo (AE {ev.accel_enrich:.0f}%)"
+        elif not (self.cfg.min_valid_afr <= s.afr <= self.cfg.max_valid_afr):
+            gate_reason = f"AFR fora da faixa válida ({s.afr:.1f})"
+        elif ev.afr_target <= 10.0:
+            gate_reason = "Alvo de AFR inválido"
+        elif not (450 <= ev.rpm <= self.cfg.max_guided_rpm):
+            gate_reason = f"RPM fora da janela segura ({ev.rpm:.0f})"
+
+        is_steady = gate_reason.startswith("✓")
+        self.last_gate_ok = is_steady
+        self.last_gate_reason = gate_reason
 
         if is_steady:
             ve_mult = (s.afr / ev.afr_target) * (ev.ego_corr / 100.0)
@@ -378,7 +461,7 @@ class M52TunerCoPilot:
                 if ev.load <= 35.0:
                     self.heat_soak_points.append((ev.iat, ve_mult))
 
-        self._update_guided_coaching(s)
+        self._update_guided_coaching(s, ev=ev, is_steady=is_steady, dt_step=dt_step)
 
     def _region_filled_cells(self, load_min: float, load_max: float, rpm_min: float, rpm_max: float) -> int:
         filled = 0
@@ -389,32 +472,148 @@ class M52TunerCoPilot:
                         filled += 1
         return filled
 
-    def _update_guided_coaching(self, s: TelemetrySample):
-        if self.phase == 1:
+    def _region_max_delta_pct(self, load_min: float, load_max: float, rpm_min: float, rpm_max: float) -> float:
+        max_d = 0.0
+        for li, lv in enumerate(self.cfg.load_bins):
+            if load_min <= lv <= load_max:
+                for ri, rv in enumerate(self.cfg.rpm_bins):
+                    if rpm_min <= rv <= rpm_max:
+                        if self.sample_cnt[li][ri] >= self.cfg.min_samples_cell and self.weight_sum[li][ri] > 0:
+                            mult = self.ratio_wsum[li][ri] / self.weight_sum[li][ri]
+                            max_d = max(max_d, abs((mult - 1.0) * 100.0))
+        return max_d
+
+    def _evaluate_phase_convergence(self, p: int) -> Dict[str, Any]:
+        spec = PHASE_SPECS[p]
+        l_lo, l_hi = spec["load_range"]
+        r_lo, r_hi = spec["rpm_range"]
+        dwell = self.phase_dwell_sec.get(p, 0.0)
+        req_dwell = float(spec["req_dwell_sec"])
+        req_cells = int(spec["req_cells"])
+        filled = self._region_filled_cells(l_lo, l_hi, r_lo, r_hi) if req_cells > 0 else 0
+        errs = self.phase_afr_errs.get(p)
+        mean_err = (sum(errs) / len(errs)) if errs else 0.0
+        max_delta = self._region_max_delta_pct(l_lo, l_hi, r_lo, r_hi)
+
+        if p == 1:
+            clt_ok = (self.last_sample is not None) and (self.last_sample.clt >= self.cfg.min_clt_c)
+            converged = clt_ok and (dwell >= req_dwell)
+        elif p == 6:
+            converged = (len(self.tipin_errors) >= 3) and (len(self.tipout_errors) >= 3 or len(self.tipin_errors) >= 4)
+        else:
+            time_cells_ok = (dwell >= req_dwell) and (filled >= req_cells)
+            afr_ok = bool(errs) and (mean_err <= self.cfg.max_converged_afr_err)
+            delta_ok = max_delta <= self.cfg.max_converged_ve_delta_pct
+            converged = time_cells_ok and afr_ok and delta_ok
+
+        return {
+            "dwell_sec": dwell,
+            "req_dwell_sec": req_dwell,
+            "filled_cells": filled,
+            "req_cells": req_cells,
+            "mean_afr_err": mean_err,
+            "max_delta_pct": max_delta,
+            "converged": converged,
+        }
+
+    def set_phase_manual(self, target_phase: int) -> None:
+        if target_phase < 1 or target_phase > 6:
+            raise ValueError("Phase must be between 1 and 6")
+        self.phase = target_phase
+        self.phase_substep = "done" if (target_phase == 6 and self.phase_validated.get(6)) else "collect"
+
+    def reset_current_phase_validation(self) -> None:
+        p = self.phase
+        spec = PHASE_SPECS[p]
+        l_lo, l_hi = spec["load_range"]
+        r_lo, r_hi = spec["rpm_range"]
+        self.phase_dwell_sec[p] = 0.0
+        self.phase_validated[p] = False
+        self.phase_afr_errs[p].clear()
+        self.phase_substep = "collect"
+        if p in (2, 3, 4, 5):
+            for li, lv in enumerate(self.cfg.load_bins):
+                if l_lo <= lv <= l_hi:
+                    for ri, rv in enumerate(self.cfg.rpm_bins):
+                        if r_lo <= rv <= r_hi:
+                            self.weight_sum[li][ri] = 0.0
+                            self.ratio_wsum[li][ri] = 0.0
+                            self.sample_cnt[li][ri] = 0
+
+    def _update_guided_coaching(
+        self,
+        s: TelemetrySample,
+        ev: Optional[TelemetrySample] = None,
+        is_steady: bool = False,
+        dt_step: float = 0.1,
+    ) -> None:
+        p = self.phase
+        spec = PHASE_SPECS[p]
+        l_lo, l_hi = spec["load_range"]
+        r_lo, r_hi = spec["rpm_range"]
+
+        if p == 1:
             if s.clt < self.cfg.min_clt_c:
+                self.last_gate_ok = False
+                self.last_gate_reason = f"Aquecendo motor: {s.clt:.0f} °C / {self.cfg.min_clt_c:.0f} °C"
+                self.phase_substep = "collect"
                 self.voice.speak("p1_warm", f"Fase 1: aguarde o motor aquecer. Agua em {s.clt:.0f} graus, alvo {self.cfg.min_clt_c:.0f}.", s.t_sec, 25.0)
-            else:
+                return
+            if s.rpm >= 400.0:
+                self.phase_dwell_sec[1] += dt_step
+                self.last_gate_ok = True
+                self.last_gate_reason = "✓ Motor aquecido — estabilizando pré-voo"
+        elif p in (2, 3, 4, 5):
+            sample_ref = ev if ev is not None else s
+            in_win = (l_lo <= sample_ref.load <= l_hi) and (r_lo <= sample_ref.rpm <= r_hi)
+            if p == 2:
+                in_win = in_win and (sample_ref.tps <= 1.5)
+            if is_steady and in_win:
+                self.phase_dwell_sec[p] += dt_step
+                self.phase_afr_errs[p].append(abs(s.afr - sample_ref.afr_target))
+            elif is_steady and not in_win:
+                self.last_gate_ok = False
+                self.last_gate_reason = f"Fora da janela da Fase {p} ({spec['target_window'].split('|')[0].strip()})"
+        elif p == 6:
+            if not self.phase_validated[6]:
+                self.phase_dwell_sec[6] = min(
+                    float(spec["req_dwell_sec"]),
+                    float(len(self.tipin_errors) * 2.0 + len(self.tipout_errors) * 2.0),
+                )
+
+        ev_stats = self._evaluate_phase_convergence(p)
+        if p == 1:
+            if ev_stats["converged"]:
+                self.phase_validated[1] = True
                 self.phase = 2
-                self.voice.speak("p2_start", "Motor aquecido! Fase 2: deixe em marcha lenta sem tocar no acelerador por 15 segundos para fechar a lenta.", s.t_sec, 10.0)
-        elif self.phase == 2:
-            if self._region_filled_cells(15, 50, 500, 1200) >= 1 and len(self.idle_rpms) >= 40:
-                self.phase = 3
-                self.voice.speak("p3_start", "Lenta mapeada! Fase 3: parado em neutro, segure 2000 RPM por 5 segundos e depois 3000 RPM.", s.t_sec, 10.0)
-        elif self.phase == 3:
-            if self._region_filled_cells(15, 50, 1600, 3600) >= 2:
-                self.phase = 4
-                self.voice.speak("p4_start", "Excelente! Fase 4 na rua: ande em terceira marcha suave entre 2000 e 4000 RPM para mapear cruzeiro e switchpoint das ITBs.", s.t_sec, 15.0)
-        elif self.phase == 4:
-            if self._region_filled_cells(30, 68, 1800, 4600) >= 4:
-                self.phase = 5
-                self.voice.speak("p5_start", "Cruzeiro fechado! Fase 5: em subida livre de terceira marcha, faca puxadas progressivas ate 6500 RPM com 40 a 90 por cento de carga.", s.t_sec, 15.0)
-        elif self.phase == 5:
-            if self._region_filled_cells(62, 108, 2500, 6800) >= 4:
-                self.phase = 6
-                self.voice.speak("p6_start", "Carga media e alta mapeadas! Fase 6: faca 3 pisadas rapidas curtas e alivios em segunda marcha para calibrar o X-Tau no etanol.", s.t_sec, 15.0)
-        elif self.phase == 6:
-            if len(self.tipin_errors) >= 3:
-                self.voice.speak("p6_done", "Sessao concluida! Mapa VE, switchpoint ITB e transientes X-Tau prontos para revisao e Burn.", s.t_sec, 60.0)
+                self.phase_substep = "collect"
+                self.voice.speak("p2_start", "Motor aquecido! Fase 2: deixe em marcha lenta sem tocar no acelerador por 15 segundos para validar a lenta.", s.t_sec, 10.0)
+        elif p in (2, 3, 4, 5):
+            if ev_stats["converged"]:
+                self.phase_validated[p] = True
+                self.phase = p + 1
+                self.phase_substep = "collect"
+                next_msgs = {
+                    3: "Lenta validada e dentro da meta! Fase 3: em neutro, segure 2000 RPM e depois 3000 RPM por 20 segundos acumulados.",
+                    4: "Patamar em neutro validado! Fase 4 na rua: ande em terceira marcha suave entre 2000 e 4500 RPM por 30 segundos para mapear cruzeiro e switchpoint das ITBs.",
+                    5: "Cruzeiro validado! Fase 5: em subida livre de terceira marcha, faca puxadas progressivas ate 6400 RPM.",
+                    6: "Carga media e alta validadas! Fase 6: faca 3 pisadas rapidas e 3 alivios em segunda marcha para checar o X-Tau.",
+                }
+                self.voice.speak(f"p{p+1}_start", next_msgs[p + 1], s.t_sec, 10.0)
+            elif (ev_stats["dwell_sec"] >= ev_stats["req_dwell_sec"]) and (ev_stats["filled_cells"] >= ev_stats["req_cells"]):
+                self.phase_substep = "apply_ram"
+                self.voice.speak(
+                    f"p{p}_apply",
+                    f"Fase {p} coletada com erro medio de {ev_stats['mean_afr_err']:.2f} AFR. Clique em Aplicar Ajuste em RAM e valide mais {ev_stats['req_dwell_sec']:.0f} segundos.",
+                    s.t_sec, 20.0,
+                )
+            else:
+                self.phase_substep = "collect"
+        elif p == 6:
+            if ev_stats["converged"]:
+                self.phase_validated[6] = True
+                self.phase_substep = "done"
+                self.voice.speak("p6_done", "Sessao 100% validada! Revise o mapa e execute o BURN EEPROM manual.", s.t_sec, 60.0)
 
     def compute_regularized_ve_adjustments(self, smooth_lambda: float = 0.25) -> Tuple[List[List[Optional[float]]], int]:
         n_l = len(self.cfg.load_bins)
@@ -484,6 +683,8 @@ class M52TunerCoPilot:
         self.push_snapshot(label=label)
         self.current_ve_table = copy.deepcopy(target_table)
         self.last_ram_apply_ts = time.time()
+        # Require fresh post-apply validation dwell in the active phase before advancing
+        self.reset_current_phase_validation()
 
     def snapshot_state(self) -> Dict[str, Any]:
         target_ve, pending_changes, smooth_delta = self.compute_target_ve_table()
@@ -549,6 +750,12 @@ class M52TunerCoPilot:
             for r, hits in self.itb_switch_hits.items()
             if hits
         }
+        spec = PHASE_SPECS[self.phase]
+        ev_stats = self._evaluate_phase_convergence(self.phase)
+        dwell_pct = min(100.0, (ev_stats["dwell_sec"] / max(1.0, ev_stats["req_dwell_sec"])) * 100.0)
+        cell_pct = 100.0 if ev_stats["req_cells"] == 0 else min(100.0, (ev_stats["filled_cells"] / float(ev_stats["req_cells"])) * 100.0)
+        progress_pct = round(0.6 * dwell_pct + 0.4 * cell_pct, 1)
+
         return {
             "phase": self.phase,
             "tuned_cells": tuned_cells,
@@ -578,6 +785,25 @@ class M52TunerCoPilot:
                 for t, tag, txt in list(self.voice.transcript)[-25:]
             ],
             "alert_keys": list(self.voice.alert_keys)[-15:],
+            "tutorial": {
+                "phase": self.phase,
+                "total_phases": 6,
+                "title": spec["title"],
+                "substep": self.phase_substep,
+                "instruction": spec["instruction"],
+                "target_window": spec["target_window"],
+                "dwell_sec": round(ev_stats["dwell_sec"], 1),
+                "req_dwell_sec": ev_stats["req_dwell_sec"],
+                "progress_pct": progress_pct,
+                "filled_cells": ev_stats["filled_cells"],
+                "req_cells": ev_stats["req_cells"],
+                "mean_afr_err": round(ev_stats["mean_afr_err"], 2),
+                "max_delta_pct": round(ev_stats["max_delta_pct"], 1),
+                "converged": ev_stats["converged"],
+                "gate_ok": self.last_gate_ok,
+                "gate_reason": self.last_gate_reason,
+                "validated_phases": {str(k): bool(v) for k, v in self.phase_validated.items()},
+            },
             "limits": {
                 "soft_limit_rpm": self.cfg.soft_limit_rpm,
                 "hard_limit_rpm": self.cfg.max_guided_rpm,
