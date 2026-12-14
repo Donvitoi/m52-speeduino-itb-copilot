@@ -18,14 +18,16 @@ Uso:
 from __future__ import annotations
 
 import argparse
+import copy
 import csv
 import math
 import platform
 import shutil
 import subprocess
+import time
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Deque, Dict, List, Optional, Tuple
+from typing import Any, Deque, Dict, List, Optional, Tuple
 
 
 @dataclass
@@ -50,6 +52,11 @@ class TelemetrySample:
     tps_dot: float = 0.0
     map_dot: float = 0.0
     rpm_dot: float = 0.0
+    m52_itb_load: float = 0.0
+    m52_charge_temp: float = 0.0
+    m52_xtau_corr_pct: float = 0.0
+    m52_status_flags: int = 0
+    free_ram_bytes: int = 750
 
 
 @dataclass
@@ -70,6 +77,8 @@ class EngineConfig:
     rev_hysteresis_rpm: float = 120.0
     rev_cut_mode: str = 'Fuel Only (Catalyst-Safe)'
     max_clt_alert_c: float = 100.0
+    min_battery_v: float = 12.2
+    min_free_ram_bytes: int = 250
     lean_alert_load_min: float = 65.0
     lean_alert_delta_afr: float = 1.1
     cutoff_holdoff_sec: float = 0.65  # Bloqueia alarme pobre por 650 ms apos cutoff/alivio
@@ -163,6 +172,50 @@ class M52TunerCoPilot:
         self.idle_rpms: List[float] = []
         self.vanos_low_tps_hits: int = 0
         self.phase: int = 1
+        self.last_sample: Optional[TelemetrySample] = None
+        self.in_cutoff_suppression: bool = False
+        self.active_cell: Optional[Tuple[int, int]] = None
+        self.base_ve_table: List[List[int]] = [
+            [int(min(130, max(28, 34 + li * 4.5 + ri * 1.4))) for ri in range(n_rpm)]
+            for li in range(n_load)
+        ]
+        self.current_ve_table: List[List[int]] = copy.deepcopy(self.base_ve_table)
+        self.ve_snapshots: List[Dict[str, Any]] = []
+        self.last_ram_apply_ts: Optional[float] = None
+        self.last_burn_ts: Optional[float] = None
+
+    def load_ve_table(
+        self,
+        table: List[List[int]],
+        rpm_bins: Optional[List[float]] = None,
+        load_bins: Optional[List[float]] = None,
+    ) -> None:
+        if len(table) != 16 or any(len(r) != 16 for r in table):
+            raise ValueError("VE table must be 16x16")
+        if rpm_bins and len(rpm_bins) == 16:
+            self.cfg.rpm_bins = [float(x) for x in rpm_bins]
+        if load_bins and len(load_bins) == 16:
+            self.cfg.load_bins = [float(x) for x in load_bins]
+        self.base_ve_table = [[int(x) for x in row] for row in table]
+        self.current_ve_table = copy.deepcopy(self.base_ve_table)
+        self.ve_snapshots = [{"ts": time.time(), "label": "ECU Baseline", "table": copy.deepcopy(self.base_ve_table)}]
+
+    def push_snapshot(self, label: str = "Snapshot Manual") -> Dict[str, Any]:
+        snap = {"ts": time.time(), "label": label, "table": copy.deepcopy(self.current_ve_table)}
+        self.ve_snapshots.append(snap)
+        if len(self.ve_snapshots) > 25:
+            self.ve_snapshots.pop(0)
+        return {"ts": snap["ts"], "label": label, "count": len(self.ve_snapshots)}
+
+    def undo_ve(self) -> List[List[int]]:
+        if len(self.ve_snapshots) > 1:
+            snap = self.ve_snapshots.pop()
+            self.current_ve_table = copy.deepcopy(snap["table"])
+        elif len(self.ve_snapshots) == 1:
+            self.current_ve_table = copy.deepcopy(self.ve_snapshots[0]["table"])
+        else:
+            self.current_ve_table = copy.deepcopy(self.base_ve_table)
+        return copy.deepcopy(self.current_ve_table)
 
     def _compute_derivatives(self, s: TelemetrySample):
         if self.prev_sample is not None:
@@ -203,6 +256,11 @@ class M52TunerCoPilot:
     def process_sample(self, s: TelemetrySample):
         self._compute_derivatives(s)
         self.history.append(s)
+        self.last_sample = s
+
+        li0, li1, lf = find_bracket(s.load, self.cfg.load_bins)
+        ri0, ri1, rf = find_bracket(s.rpm, self.cfg.rpm_bins)
+        self.active_cell = (li1 if lf >= 0.5 else li0, ri1 if rf >= 0.5 else ri0)
 
         if self._is_cutoff_or_lift(s):
             self.last_cutoff_t = s.t_sec
@@ -210,13 +268,16 @@ class M52TunerCoPilot:
         # --- 0) Alertas prioritarios de seguranca ---
         if s.clt > self.cfg.max_clt_alert_c:
             self.voice.speak("overheat", f"Atencao! Temperatura da agua em {s.clt:.0f} graus. Reduza carga.", s.t_sec, 15.0, priority=True)
-        if s.battery_v < 12.2 and s.rpm > 1000:
+        if s.battery_v < self.cfg.min_battery_v and s.rpm > 1000:
             self.voice.speak("lowbatt", f"Atencao! Tensao baixa em {s.battery_v:.1f} volts.", s.t_sec, 20.0, priority=True)
+        if 0 < s.free_ram_bytes < self.cfg.min_free_ram_bytes:
+            self.voice.speak("low_ram", f"Atencao! Memoria livre da ECU baixa: {s.free_ram_bytes} bytes.", s.t_sec, 30.0, priority=True)
 
         # Alinhamento temporal via Transport Delay
         delay = interp1d(s.rpm, self.cfg.delay_rpm, self.cfg.delay_sec)
         ev = self._find_delayed_event(s.t_sec, delay)
         if ev is None:
+            self.in_cutoff_suppression = self._is_cutoff_or_lift(s) or ((s.t_sec - self.last_cutoff_t) < self.cfg.cutoff_holdoff_sec)
             return
 
         # Alerta de mistura pobre sob carga > 65% COM EXCLUSAO DE CUTOFF / DFCO / ALIVIO
@@ -225,6 +286,7 @@ class M52TunerCoPilot:
             or self._is_cutoff_or_lift(ev)
             or ((s.t_sec - self.last_cutoff_t) < self.cfg.cutoff_holdoff_sec)
         )
+        self.in_cutoff_suppression = in_cutoff_holdoff
         if (
             (not in_cutoff_holdoff)
             and ev.load > self.cfg.lean_alert_load_min
@@ -376,6 +438,146 @@ class M52TunerCoPilot:
                     smooth_delta[li][ri] = raw_delta[li][ri]
 
         return smooth_delta, tuned_cells
+
+    def compute_target_ve_table(
+        self, smooth_lambda: float = 0.25
+    ) -> Tuple[List[List[int]], List[Dict[str, Any]], List[List[Optional[float]]]]:
+        smooth_delta, _ = self.compute_regularized_ve_adjustments(smooth_lambda=smooth_lambda)
+        target = copy.deepcopy(self.current_ve_table)
+        changes: List[Dict[str, Any]] = []
+        max_frac = self.cfg.max_ve_delta_pct / 100.0
+        for li in range(len(self.cfg.load_bins)):
+            for ri in range(len(self.cfg.rpm_bins)):
+                d_pct = smooth_delta[li][ri]
+                if d_pct is None:
+                    continue
+                base_val = max(1, int(self.base_ve_table[li][ri]))
+                min_allowed = max(1, int(math.ceil(base_val * (1.0 - max_frac))))
+                max_allowed = min(255, int(math.floor(base_val * (1.0 + max_frac))))
+                if min_allowed > max_allowed:
+                    min_allowed = max_allowed = base_val
+                proposed = int(round(base_val * (1.0 + d_pct / 100.0)))
+                clamped = max(min_allowed, min(max_allowed, proposed))
+                target[li][ri] = clamped
+                if clamped != self.current_ve_table[li][ri]:
+                    changes.append({
+                        "li": li,
+                        "ri": ri,
+                        "load": self.cfg.load_bins[li],
+                        "rpm": self.cfg.rpm_bins[ri],
+                        "base": base_val,
+                        "old": self.current_ve_table[li][ri],
+                        "new": clamped,
+                        "delta_pct": round(d_pct, 2),
+                    })
+        return target, changes, smooth_delta
+
+    def apply_ve_to_local_state(self, target_table: List[List[int]], label: str = "AutoTune RAM") -> None:
+        self.push_snapshot(label=label)
+        self.current_ve_table = copy.deepcopy(target_table)
+        self.last_ram_apply_ts = time.time()
+
+    def snapshot_state(self) -> Dict[str, Any]:
+        target_ve, pending_changes, smooth_delta = self.compute_target_ve_table()
+        tuned_cells = sum(
+            1
+            for row in self.sample_cnt
+            for cnt in row
+            if cnt >= self.cfg.min_samples_cell
+        )
+        s = self.last_sample
+        latest = None
+        alerts: Dict[str, bool] = {
+            "overheat": False,
+            "low_batt": False,
+            "lean_danger": False,
+            "soft_limit": False,
+            "hard_limit": False,
+            "cutoff_suppressed": self.in_cutoff_suppression,
+            "low_ram": False,
+        }
+        if s is not None:
+            alerts["overheat"] = s.clt > self.cfg.max_clt_alert_c
+            alerts["low_batt"] = (s.battery_v < self.cfg.min_battery_v) and (s.rpm > 1000)
+            alerts["low_ram"] = 0 < s.free_ram_bytes < self.cfg.min_free_ram_bytes
+            alerts["soft_limit"] = s.rpm >= self.cfg.soft_limit_rpm
+            alerts["hard_limit"] = s.rpm >= self.cfg.max_guided_rpm
+            alerts["lean_danger"] = (
+                (not self.in_cutoff_suppression)
+                and (s.load > self.cfg.lean_alert_load_min)
+                and (s.tps >= 15.0)
+                and (s.afr > s.afr_target + self.cfg.lean_alert_delta_afr)
+                and (s.afr < 17.5)
+            )
+            latest = {
+                "t_sec": round(s.t_sec, 2),
+                "rpm": round(s.rpm, 0),
+                "map_kpa": round(s.map_kpa, 1),
+                "baro_kpa": round(s.baro_kpa, 1),
+                "tps": round(s.tps, 1),
+                "afr": round(s.afr, 2),
+                "afr_target": round(s.afr_target, 2),
+                "clt": round(s.clt, 1),
+                "iat": round(s.iat, 1),
+                "load": round(s.load, 1),
+                "ve_current": round(s.ve_current, 1),
+                "pw_ms": round(s.pw_ms, 2),
+                "dfco_active": s.dfco_active,
+                "ego_corr": round(s.ego_corr, 1),
+                "battery_v": round(s.battery_v, 2),
+                "vvt_duty": round(s.vvt_duty, 1),
+                "m52_itb_load": round(s.m52_itb_load, 1),
+                "m52_charge_temp": round(s.m52_charge_temp, 1),
+                "m52_xtau_corr_pct": round(s.m52_xtau_corr_pct, 1),
+                "m52_status_flags": s.m52_status_flags,
+                "free_ram_bytes": int(s.free_ram_bytes),
+            }
+
+        itb_summary = {
+            str(r): round(sum(hits) / len(hits), 1)
+            for r, hits in self.itb_switch_hits.items()
+            if hits
+        }
+        return {
+            "phase": self.phase,
+            "tuned_cells": tuned_cells,
+            "total_cells": len(self.cfg.load_bins) * len(self.cfg.rpm_bins),
+            "rpm_bins": self.cfg.rpm_bins,
+            "load_bins": self.cfg.load_bins,
+            "active_cell": list(self.active_cell) if self.active_cell else None,
+            "latest": latest,
+            "alerts": alerts,
+            "base_ve_table": self.base_ve_table,
+            "current_ve_table": self.current_ve_table,
+            "proposed_ve_table": target_ve,
+            "pending_changes": pending_changes,
+            "sample_cnt": self.sample_cnt,
+            "smooth_delta": [
+                [round(v, 2) if v is not None else None for v in row]
+                for row in smooth_delta
+            ],
+            "snapshot_count": len(self.ve_snapshots),
+            "last_ram_apply_ts": self.last_ram_apply_ts,
+            "last_burn_ts": self.last_burn_ts,
+            "itb_switchpoints": itb_summary,
+            "tipin_avg_err": round(sum(self.tipin_errors) / len(self.tipin_errors), 2) if self.tipin_errors else None,
+            "tipout_avg_err": round(sum(self.tipout_errors) / len(self.tipout_errors), 2) if self.tipout_errors else None,
+            "transcript": [
+                {"t_sec": round(t, 1), "tag": tag, "text": txt}
+                for t, tag, txt in self.voice.transcript[-25:]
+            ],
+            "alert_keys": list(self.voice.alert_keys[-15:]),
+            "limits": {
+                "soft_limit_rpm": self.cfg.soft_limit_rpm,
+                "hard_limit_rpm": self.cfg.max_guided_rpm,
+                "rev_hysteresis_rpm": self.cfg.rev_hysteresis_rpm,
+                "rev_cut_mode": self.cfg.rev_cut_mode,
+                "max_clt_alert_c": self.cfg.max_clt_alert_c,
+                "min_battery_v": self.cfg.min_battery_v,
+                "lean_alert_load_min": self.cfg.lean_alert_load_min,
+                "max_ve_delta_pct": self.cfg.max_ve_delta_pct,
+            },
+        }
 
     def generate_report(self) -> str:
         deltas, tuned_cells = self.compute_regularized_ve_adjustments()
