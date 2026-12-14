@@ -41,6 +41,40 @@ mcp_server = MCPServer(
 
 
 def _get_tailscale_summary() -> Dict[str, Any]:
+    userspace_sock = Path("/tmp/m52_tailscaled.sock")
+    userspace_cli = ROOT_DIR / ".venv" / "bin" / "tailscale"
+    if userspace_sock.exists() and userspace_cli.exists():
+        try:
+            st_res = subprocess.run(
+                [str(userspace_cli), f"--socket={userspace_sock}", "status", "--json"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if st_res.returncode == 0 and st_res.stdout.strip():
+                st = json.loads(st_res.stdout)
+                self_node = st.get("Self") or {}
+                ips = self_node.get("TailscaleIPs") or []
+                ip4 = next((ip for ip in ips if "." in ip), None)
+                peers = []
+                for p in (st.get("Peer") or {}).values():
+                    h = p.get("HostName") or ""
+                    d = (p.get("DNSName") or "").rstrip(".")
+                    if "m52" in h.lower() or "colab" in h.lower() or "m52" in d.lower():
+                        p_ip = next((ip for ip in (p.get("TailscaleIPs") or []) if "." in ip), None)
+                        peers.append(f"{h} ({p_ip}, online={bool(p.get('Online'))})")
+                return {
+                    "installed": True,
+                    "mode": "userspace",
+                    "backend_state": st.get("BackendState"),
+                    "ip4": ip4,
+                    "http_proxy": "http://127.0.0.1:1056",
+                    "auth_url": st.get("AuthURL"),
+                    "colab_peers": peers,
+                }
+        except Exception as exc:
+            return {"installed": True, "mode": "userspace", "ip4": None, "status": f"error: {exc}"}
+
     ts_bin = shutil.which("tailscale") or "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
     if not Path(ts_bin).exists():
         return {"installed": False, "ip4": None, "status": "tailscale binary not found"}
@@ -55,6 +89,7 @@ def _get_tailscale_summary() -> Dict[str, Any]:
         ]
         return {
             "installed": True,
+            "mode": "system",
             "ip4": ip4,
             "colab_peers": peers,
             "status_snippet": (st_res.stdout or st_res.stderr).strip()[:400],
