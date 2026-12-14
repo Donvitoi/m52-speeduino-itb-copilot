@@ -12,7 +12,8 @@ import struct
 import threading
 import time
 import zlib
-from typing import Callable, Optional
+from collections import deque
+from typing import Callable, Deque, Optional
 
 import serial
 
@@ -27,7 +28,7 @@ class _CRCSniffer:
         self.on_sample = on_sample
         self._req_buf = bytearray()
         self._resp_buf = bytearray()
-        self._pending_cmds: list[bytes] = []
+        self._pending_cmds: Deque[bytes] = deque(maxlen=64)
         self._t0 = time.monotonic()
 
     def feed_client_tx(self, data: bytes) -> None:
@@ -61,7 +62,7 @@ class _CRCSniffer:
             del self._resp_buf[:total]
             if (zlib.crc32(payload) & 0xFFFFFFFF) != got_crc:
                 continue
-            cmd = self._pending_cmds.pop(0) if self._pending_cmds else b""
+            cmd = self._pending_cmds.popleft() if self._pending_cmds else b""
             if payload and payload[0] == SERIAL_RC_OK and len(payload) >= 131:
                 is_live = cmd.startswith(b"A") or (cmd.startswith(b"r") and len(cmd) >= 3 and cmd[2] == 0x30)
                 if is_live and self.on_sample is not None:

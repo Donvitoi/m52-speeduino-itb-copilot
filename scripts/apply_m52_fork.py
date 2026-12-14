@@ -166,6 +166,14 @@ def patch_ini(speeduino_dir: Path):
         "  entry = m52StatusFlags,   \"M52 Status Flags\",     int,    \"%d\"\n"
     )
     txt, n7 = re.subn(r"(^\s*entry\s*=\s*knockActive\s*,[^\n]*\n)", r"\1" + datalog_blk, txt, count=1, flags=re.M)
+    # Unlock Soft Rev Limiter dialog fields when Fuel Only + M52 Rev Hysteresis is enabled
+    txt = txt.replace(
+        "{ engineProtectType == 2 }",
+        "{ engineProtectType == 2 && !m52RevHystEnable }",
+    ).replace(
+        "{ engineProtectType == 1 || engineProtectType == 3 }",
+        "{ engineProtectType == 1 || engineProtectType == 3 || (engineProtectType == 2 && m52RevHystEnable) }",
+    )
 
     out_ini = speeduino_dir / "reference" / "speeduino_m52_adv.ini"
     out_ini.write_text(txt, encoding="utf-8")

@@ -156,9 +156,9 @@
 100.0
   </constant>
 
-  <!-- Inverted BMW TPS Plausibility Failsafe (tpsMin=240, tpsMax=45 -> valid [20..250]) -->
-  <constant digits="0" name="tpsFailMinAdc" units="ADC">20.0</constant>
-  <constant digits="0" name="tpsFailMaxAdc" units="ADC">250.0</constant>
+  <!-- Inverted BMW TPS Plausibility Failsafe (tpsMin=240, tpsMax=45 -> valid [15..252]) -->
+  <constant digits="0" name="tpsFailMinAdc" units="ADC">15.0</constant>
+  <constant digits="0" name="tpsFailMaxAdc" units="ADC">252.0</constant>
   <constant digits="1" name="tpsFailFallbackPct" units="%TPS">0.0</constant>
 
   <!-- Catalyst-Safe Rev Limiter Fine Soft (+50 -> 6650 RPM) & Hard Cut Hysteresis (120 RPM -> releases <= 6680) -->

@@ -151,8 +151,8 @@ PAGE15_M52_STAGE_A = """  <constant name="m52NlTpsEnable">"Disabled"</constant>
 120.0
 100.0
 </constant>
-  <constant digits="0" name="tpsFailMinAdc" units="ADC">20.0</constant>
-  <constant digits="0" name="tpsFailMaxAdc" units="ADC">250.0</constant>
+  <constant digits="0" name="tpsFailMinAdc" units="ADC">15.0</constant>
+  <constant digits="0" name="tpsFailMaxAdc" units="ADC">252.0</constant>
   <constant digits="1" name="tpsFailFallbackPct" units="%TPS">0.0</constant>
   <constant digits="0" name="m52SoftLimFineRpm" units="RPM">50.0</constant>
   <constant digits="0" name="m52RevLimHystRpm" units="RPM">120.0</constant>
@@ -160,8 +160,8 @@ PAGE15_M52_STAGE_A = """  <constant name="m52NlTpsEnable">"Disabled"</constant>
 """ + "\n".join(["0.0"] * 56) + "\n</constant>"
 
 ITB_LOAD_BINS_16 = "\n".join([
-    " 15.0", "20.0", "25.0", "30.0", "35.0", "40.0", "45.0", "50.0",
-    "56.0", "62.0", "68.0", "75.0", "82.0", "88.0", "94.0", "100.0"
+    " 16.0", "20.0", "26.0", "30.0", "36.0", "40.0", "46.0", "50.0",
+    "56.0", "62.0", "68.0", "74.0", "82.0", "88.0", "94.0", "100.0"
 ])
 
 
@@ -204,6 +204,9 @@ def apply_common_v3(xml_txt: str, stage_b: bool = False) -> str:
     xml_txt, n_u = pat_unused.subn(p15_block, xml_txt, count=1)
     if n_u == 0:
         print("[AVISO] Unused15_106_255 nao encontrado na Page 15.")
+
+    # Remove obsolete 2025.01.6 unallocated padding constant if present so 2025.01.7 loads with 0 warnings
+    xml_txt = re.sub(r'[ \t]*<constant[^>]*\bname="UNALLOCATED_TOP_11"[^>]*>.*?</constant>\r?\n?', "", xml_txt, flags=re.S)
 
     # Validate well-formed XML
     ET.fromstring(xml_txt.encode("latin-1", errors="ignore"))

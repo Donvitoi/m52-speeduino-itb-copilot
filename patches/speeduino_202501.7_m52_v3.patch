@@ -105,7 +105,7 @@
  #endif
  #define SECONDARY_SERIAL_T HardwareSerial
 --- speeduino-m52-adv/speeduino/corrections.cpp.orig	2026-12-14 07:23:13
-+++ speeduino-m52-adv/speeduino/corrections.cpp	2026-12-14 07:23:41
++++ speeduino-m52-adv/speeduino/corrections.cpp	2026-12-14 08:40:33
 @@ -489,7 +489,13 @@
  byte correctionIATDensity(void)
  {
@@ -141,7 +141,7 @@
 +#if defined(M52_ADV_FORK)
 +  bool softProtEnabled = (configPage6.engineProtectType == PROTECT_CUT_IGN) ||
 +                         (configPage6.engineProtectType == PROTECT_CUT_BOTH) ||
-+                         (((M52_CFG->m52AdvFlags & M52_FLAG_REV_HYST) != 0U) && (configPage6.engineProtectType == PROTECT_CUT_FUEL));
++                         (m52RevHystEnabled(M52_CFG) && (configPage6.engineProtectType == PROTECT_CUT_FUEL));
 +  uint16_t effSoftLimRpm = m52GetEffectiveSoftRevLim(M52_CFG, (uint16_t)configPage4.SoftRevLim * 100U);
 +  if (softProtEnabled)
 +  {
@@ -300,7 +300,7 @@
    if(configPage2.CTPSEnabled == true)
    {
 --- speeduino-m52-adv/speeduino/speeduino.ino.orig	2026-12-14 07:23:12
-+++ speeduino-m52-adv/speeduino/speeduino.ino	2026-12-14 08:05:49
++++ speeduino-m52-adv/speeduino/speeduino.ino	2026-12-14 08:40:33
 @@ -64,6 +64,10 @@
  {
    currentStatus.initialisationComplete = false; //Tracks whether the initialiseAll() function has run completely
@@ -340,7 +340,7 @@
  {
    byte tempVE = 100;
 +#if defined(M52_ADV_FORK)
-+  if ((M52_CFG->m52AdvFlags & M52_FLAG_ITB_LOAD) != 0U)
++  if (m52UseItbForFuel(M52_CFG))
 +  {
 +    currentStatus.fuelLoad = m52CalcITBLoad(M52_CFG, currentStatus.MAP, currentStatus.baro, currentStatus.RPM, currentStatus.TPS);
 +  }

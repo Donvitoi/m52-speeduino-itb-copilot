@@ -4,8 +4,20 @@
  */
 
 #include "m52_advanced.h"
+#include <stddef.h>
 
 struct m52_adv_state_t m52State;
+
+/**
+ * Guard against NULL pointer or unprogrammed AVR EEPROM (all bytes 0xFF).
+ * Ensures erased EEPROM behaves identically to 0x00 (100% transparent bypass).
+ */
+static inline bool m52CfgInvalidOrErased(const struct m52_adv_config_t *cfg) {
+  return (cfg == NULL) ||
+         ((cfg->m52AdvFlags == 0xFFU) &&
+          (cfg->revSoftFine10Rpm == 0xFFU) &&
+          (cfg->revHardHyst10Rpm == 0xFFU));
+}
 
 void m52AdvInit(void) {
   m52State.xtauPuddle_us   = 0;
@@ -43,6 +55,13 @@ uint8_t m52InterpU8(uint8_t x, const uint8_t *xBins, const uint8_t *yVals, uint8
 }
 
 uint8_t m52ProcessTPS(const struct m52_adv_config_t *cfg, uint8_t rawTpsAdc8, uint8_t linearTpsPct2) {
+  if (m52CfgInvalidOrErased(cfg)) {
+    m52State.tpsFaultCounter = 0U;
+    m52State.statusFlags    &= (uint8_t)(~M52_STAT_TPS_FAULT);
+    m52State.nlTpsPct2       = (linearTpsPct2 > 200U) ? 200U : linearTpsPct2;
+    return m52State.nlTpsPct2;
+  }
+
   uint8_t tpsOut = linearTpsPct2;
 
   if ((cfg->m52AdvFlags & M52_FLAG_TPS_FAILSAFE) != 0U) {
@@ -78,8 +97,16 @@ uint8_t m52ProcessTPS(const struct m52_adv_config_t *cfg, uint8_t rawTpsAdc8, ui
   return tpsOut;
 }
 
+bool m52UseItbForFuel(const struct m52_adv_config_t *cfg) {
+  if (m52CfgInvalidOrErased(cfg)) {
+    return false;
+  }
+  return ((cfg->m52AdvFlags & M52_FLAG_ITB_LOAD) != 0U) &&
+         (cfg->itbRpmBins[5] > cfg->itbRpmBins[0]);
+}
+
 bool m52UseItbForIgnAndVvt(const struct m52_adv_config_t *cfg) {
-  bool on = ((cfg->m52AdvFlags & M52_FLAG_ITB_LOAD) != 0U) &&
+  bool on = m52UseItbForFuel(cfg) &&
             ((cfg->m52AdvFlags & M52_FLAG_ITB_IGN_VVT) != 0U);
   if (on) {
     m52State.statusFlags |= M52_STAT_ITB_IGN_ON;
@@ -89,9 +116,24 @@ bool m52UseItbForIgnAndVvt(const struct m52_adv_config_t *cfg) {
   return on;
 }
 
+bool m52RevHystEnabled(const struct m52_adv_config_t *cfg) {
+  if (m52CfgInvalidOrErased(cfg)) {
+    return false;
+  }
+  return ((cfg->m52AdvFlags & M52_FLAG_REV_HYST) != 0U);
+}
+
 uint8_t m52CalcITBLoad(const struct m52_adv_config_t *cfg, uint16_t mapKpa, uint16_t baroKpa,
                        uint16_t rpm, uint8_t tpsPct2) {
   if (baroKpa < 50U) { baroKpa = 100U; }
+
+  if (m52CfgInvalidOrErased(cfg)) {
+    uint32_t sdOnly = ((uint32_t)mapKpa * 100U) / (uint32_t)baroKpa;
+    if (sdOnly > 100U) { sdOnly = 100U; }
+    m52State.statusFlags &= (uint8_t)(~M52_STAT_ITB_AN_ZONE);
+    m52State.itbLoad = (uint8_t)sdOnly;
+    return m52State.itbLoad;
+  }
 
   if (((m52State.statusFlags & M52_STAT_TPS_FAULT) != 0U) && (cfg->tpsFailFallbackPct == 0U)) {
     uint32_t sdOnly = ((uint32_t)mapKpa * 100U) / (uint32_t)baroKpa;
@@ -165,7 +207,8 @@ uint8_t m52CalcITBLoad(const struct m52_adv_config_t *cfg, uint16_t mapKpa, uint
 
 int16_t m52CalcChargeTemp(const struct m52_adv_config_t *cfg, int16_t iatC, int16_t cltC,
                           uint16_t rpm, uint8_t loadPct) {
-  if (((cfg->m52AdvFlags & M52_FLAG_CHARGE_TEMP) == 0U) ||
+  if (m52CfgInvalidOrErased(cfg) ||
+      ((cfg->m52AdvFlags & M52_FLAG_CHARGE_TEMP) == 0U) ||
       (cfg->ctRpmBins[5] <= cfg->ctRpmBins[0])) {
     m52State.chargeTempC = iatC;
     return iatC;
@@ -200,19 +243,25 @@ int16_t m52CalcChargeTemp(const struct m52_adv_config_t *cfg, int16_t iatC, int1
 
 uint16_t m52ApplyXTau(const struct m52_adv_config_t *cfg, uint16_t basePw_us,
                       int16_t cltC, uint16_t rpm, uint32_t nowMs) {
-  if (((cfg->m52AdvFlags & M52_FLAG_XTAU) == 0U) ||
-      (rpm < 400U) || (basePw_us == 0U) ||
+  if (m52CfgInvalidOrErased(cfg) ||
+      ((cfg->m52AdvFlags & M52_FLAG_XTAU) == 0U) ||
+      (rpm < 400U) ||
       (cfg->xtauCltBins[3] <= cfg->xtauCltBins[0])) {
-    m52State.xtauLastMs      = nowMs;
+    m52State.xtauPuddle_us   = 0;
+    m52State.xtauLastMs      = 0U;
     m52State.xtauLastCorrPct = 0;
     m52State.statusFlags    &= (uint8_t)(~M52_STAT_XTAU_ACTIVE);
     return basePw_us;
   }
 
-  uint32_t dtMs = nowMs - m52State.xtauLastMs;
+  bool firstStart = (m52State.xtauLastMs == 0U);
+  uint32_t dtMs = firstStart ? 20U : (nowMs - m52State.xtauLastMs);
   m52State.xtauLastMs = nowMs;
   if (dtMs == 0U) { return basePw_us; }
-  if (dtMs > 500U) { dtMs = 20U; }
+  if (dtMs > 500U) {
+    firstStart = true;
+    dtMs = 20U;
+  }
 
   int16_t cltOffset = cltC + 40;
   if (cltOffset < 0)   { cltOffset = 0; }
@@ -222,6 +271,7 @@ uint16_t m52ApplyXTau(const struct m52_adv_config_t *cfg, uint16_t basePw_us,
   uint8_t tau10ms = m52InterpU8((uint8_t)cltOffset, cfg->xtauCltBins, cfg->xtauEvapTime, 4U);
 
   if ((xPct == 0U) || (xPct > 80U) || (tau10ms == 0U)) {
+    m52State.xtauPuddle_us   = 0;
     m52State.xtauLastCorrPct = 0;
     m52State.statusFlags    &= (uint8_t)(~M52_STAT_XTAU_ACTIVE);
     return basePw_us;
@@ -237,10 +287,24 @@ uint16_t m52ApplyXTau(const struct m52_adv_config_t *cfg, uint16_t basePw_us,
   uint32_t tauMs = ((uint32_t)tau10ms * 10U * (uint32_t)rpmMult) / 100U;
   if (tauMs < 30U) { tauMs = 30U; }
 
+  if (basePw_us == 0U) {
+    // DFCO / overrun fuel cut: decay residual wall puddle cleanly toward zero
+    if (m52State.xtauPuddle_us > 0) {
+      if (m52State.xtauPuddle_us > 6000000L) { m52State.xtauPuddle_us = 6000000L; }
+      int32_t dryEvap = (m52State.xtauPuddle_us * (int32_t)dtMs) / (int32_t)tauMs;
+      if (dryEvap < 1L) { dryEvap = 1L; }
+      m52State.xtauPuddle_us -= dryEvap;
+      if (m52State.xtauPuddle_us < 0) { m52State.xtauPuddle_us = 0; }
+    }
+    m52State.xtauLastCorrPct = 0;
+    m52State.statusFlags    &= (uint8_t)(~M52_STAT_XTAU_ACTIVE);
+    return 0U;
+  }
+
   uint32_t cycleMs = 120000UL / (uint32_t)rpm;
   if (cycleMs < 15U) { cycleMs = 15U; }
 
-  if (m52State.xtauPuddle_us == 0) {
+  if (firstStart) {
     uint32_t initDep = ((uint32_t)basePw_us * (uint32_t)xPct) / 100UL;
     uint32_t initPuddle = (initDep * tauMs) / cycleMs;
     if (initPuddle > 6000000UL) { initPuddle = 6000000UL; }
@@ -282,7 +346,8 @@ uint16_t m52ApplyXTau(const struct m52_adv_config_t *cfg, uint16_t basePw_us,
 }
 
 bool m52EgoStepAllowed(const struct m52_adv_config_t *cfg, uint16_t rpm, uint32_t nowMs) {
-  if (((cfg->m52AdvFlags & M52_FLAG_EGO_DELAY) == 0U) ||
+  if (m52CfgInvalidOrErased(cfg) ||
+      ((cfg->m52AdvFlags & M52_FLAG_EGO_DELAY) == 0U) ||
       (cfg->egoDelayRpmBins[5] <= cfg->egoDelayRpmBins[0])) {
     m52State.statusFlags &= (uint8_t)(~M52_STAT_EGO_WAITING);
     return true;
@@ -303,7 +368,7 @@ bool m52EgoStepAllowed(const struct m52_adv_config_t *cfg, uint16_t rpm, uint32_
 }
 
 uint16_t m52GetEffectiveSoftRevLim(const struct m52_adv_config_t *cfg, uint16_t baseSoftLimRpm) {
-  if ((cfg->m52AdvFlags & M52_FLAG_REV_HYST) == 0U) {
+  if (!m52RevHystEnabled(cfg)) {
     return baseSoftLimRpm;
   }
   uint16_t fine = (uint16_t)cfg->revSoftFine10Rpm * 10U;
@@ -312,7 +377,7 @@ uint16_t m52GetEffectiveSoftRevLim(const struct m52_adv_config_t *cfg, uint16_t 
 }
 
 bool m52EvalHardRevCut(const struct m52_adv_config_t *cfg, uint16_t rpm, uint16_t hardLimRpm) {
-  if ((cfg->m52AdvFlags & M52_FLAG_REV_HYST) == 0U) {
+  if (!m52RevHystEnabled(cfg)) {
     m52State.revHardLatched = 0U;
     m52State.statusFlags &= (uint8_t)(~M52_STAT_REV_HARD_LATCH);
     return (rpm >= hardLimRpm);

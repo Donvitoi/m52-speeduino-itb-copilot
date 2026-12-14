@@ -112,7 +112,9 @@ uint8_t m52InterpU8(uint8_t x, const uint8_t *xBins, const uint8_t *yVals, uint8
 uint8_t m52ProcessTPS(const struct m52_adv_config_t *cfg, uint8_t rawTpsAdc8, uint8_t linearTpsPct2);
 uint8_t m52CalcITBLoad(const struct m52_adv_config_t *cfg, uint16_t mapKpa, uint16_t baroKpa,
                        uint16_t rpm, uint8_t tpsPct2);
+bool m52UseItbForFuel(const struct m52_adv_config_t *cfg);
 bool m52UseItbForIgnAndVvt(const struct m52_adv_config_t *cfg);
+bool m52RevHystEnabled(const struct m52_adv_config_t *cfg);
 int16_t m52CalcChargeTemp(const struct m52_adv_config_t *cfg, int16_t iatC, int16_t cltC,
                           uint16_t rpm, uint8_t loadPct);
 uint16_t m52ApplyXTau(const struct m52_adv_config_t *cfg, uint16_t basePw_us,
