@@ -1,0 +1,25 @@
+# Zero Trust secrets & keys (NEVER commit)
+.env.colab
+.env
+.env.*
+!.env.colab.example
+*.pem
+*.key
+*.p12
+*.crt
+*_authkey*
+*.token
+
+# Python & virtual environment
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# Build & temporary files
+speeduino-m52-adv/
+.pio/
+*.orig
+*.log
+.DS_Store
