@@ -77,7 +77,19 @@ def test_safety_alerts_and_cutoff_suppression() -> None:
     feed(16, rpm=4800, load=78, tps=45, afr=12.6, target=12.6, pw_ms=6.0)
     feed(16, rpm=4900, load=78, tps=45, afr=14.3, target=12.6, pw_ms=5.8)
     assert "lean_danger" in cp.voice.alert_keys, "Real lean under >65% load did not trigger lean_danger"
-    print("[PASS] Safety alerts (CLT>100, Batt<12.2, Lean>65%) & Cutoff/DFCO/RevLimit suppression")
+
+    # 5) Normal warm idle with TPS=0.0% must NOT trigger cutoff_suppressed and MUST advance Phase 1->2->3
+    cp_idle = M52TunerCoPilot(voice_enabled=False)
+    for k in range(80):
+        cp_idle.process_sample(TelemetrySample(
+            t_sec=k * 0.1, rpm=650.0, map_kpa=34.0, baro_kpa=91.0, tps=0.0,
+            afr=14.5, afr_target=14.7, clt=86.0, iat=24.0, load=34.0,
+            ve_current=87.0, pw_ms=1.88, dfco_active=False, battery_v=14.0,
+        ))
+    assert not cp_idle.in_cutoff_suppression, "Normal idle TPS=0% wrongly treated as cutoff"
+    assert cp_idle.sample_cnt[4][1] > 0 or sum(sum(r) for r in cp_idle.sample_cnt) > 0, "Idle failed to accumulate VE samples"
+    assert cp_idle.phase >= 3, f"Idle failed to advance from phase 2 to 3 (phase={cp_idle.phase})"
+    print("[PASS] Safety alerts (CLT>100, Batt<12.2, Lean>65%), idle Phase 2->3 & Cutoff/DFCO suppression")
 
 
 def test_crc32_ram_clamp_snapshot_undo_and_manual_burn() -> None:

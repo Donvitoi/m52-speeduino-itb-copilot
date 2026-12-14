@@ -242,7 +242,7 @@ class M52TunerCoPilot:
         return (
             s.dfco_active
             or s.pw_ms <= 0.15
-            or s.tps < 2.0
+            or (s.tps < 2.0 and s.rpm > 1300.0)
             or s.tps_dot < -25.0
             or s.soft_limit_active
             or s.hard_limit_active
@@ -340,7 +340,7 @@ class M52TunerCoPilot:
                     self.itb_switch_hits[nearest_r].append(ev.tps)
 
         # --- 4) Marcha Lenta e VANOS ---
-        if ev.tps <= 1.0 and 550 <= ev.rpm <= 1200 and ev.clt >= 75.0:
+        if ev.tps <= 1.5 and 500 <= ev.rpm <= 1200 and ev.clt >= 75.0:
             self.idle_rpms.append(ev.rpm)
         if ev.vvt_duty >= 50.0 and ev.tps < 6.0 and ev.rpm < 2200:
             self.vanos_low_tps_hits += 1
@@ -380,17 +380,14 @@ class M52TunerCoPilot:
 
         self._update_guided_coaching(s)
 
-    def _region_coverage(self, load_min: float, load_max: float, rpm_min: float, rpm_max: float) -> float:
-        total = 0
+    def _region_filled_cells(self, load_min: float, load_max: float, rpm_min: float, rpm_max: float) -> int:
         filled = 0
         for li, lv in enumerate(self.cfg.load_bins):
             if load_min <= lv <= load_max:
                 for ri, rv in enumerate(self.cfg.rpm_bins):
-                    if rpm_min <= rv <= rpm_max:
-                        total += 1
-                        if self.sample_cnt[li][ri] >= self.cfg.min_samples_cell:
-                            filled += 1
-        return (filled / total) if total > 0 else 1.0
+                    if rpm_min <= rv <= rpm_max and self.sample_cnt[li][ri] >= self.cfg.min_samples_cell:
+                        filled += 1
+        return filled
 
     def _update_guided_coaching(self, s: TelemetrySample):
         if self.phase == 1:
@@ -400,19 +397,19 @@ class M52TunerCoPilot:
                 self.phase = 2
                 self.voice.speak("p2_start", "Motor aquecido! Fase 2: deixe em marcha lenta sem tocar no acelerador por 15 segundos para fechar a lenta.", s.t_sec, 10.0)
         elif self.phase == 2:
-            if self._region_coverage(15, 30, 700, 1100) >= 0.50 and len(self.idle_rpms) >= 25:
+            if self._region_filled_cells(15, 50, 500, 1200) >= 1 and len(self.idle_rpms) >= 40:
                 self.phase = 3
                 self.voice.speak("p3_start", "Lenta mapeada! Fase 3: parado em neutro, segure 2000 RPM por 5 segundos e depois 3000 RPM.", s.t_sec, 10.0)
         elif self.phase == 3:
-            if self._region_coverage(15, 35, 1800, 3500) >= 0.40:
+            if self._region_filled_cells(15, 50, 1600, 3600) >= 2:
                 self.phase = 4
                 self.voice.speak("p4_start", "Excelente! Fase 4 na rua: ande em terceira marcha suave entre 2000 e 4000 RPM para mapear cruzeiro e switchpoint das ITBs.", s.t_sec, 15.0)
         elif self.phase == 4:
-            if self._region_coverage(30, 62, 1800, 4500) >= 0.35:
+            if self._region_filled_cells(30, 68, 1800, 4600) >= 4:
                 self.phase = 5
                 self.voice.speak("p5_start", "Cruzeiro fechado! Fase 5: em subida livre de terceira marcha, faca puxadas progressivas ate 6500 RPM com 40 a 90 por cento de carga.", s.t_sec, 15.0)
         elif self.phase == 5:
-            if self._region_coverage(62, 100, 2500, 6800) >= 0.30:
+            if self._region_filled_cells(62, 108, 2500, 6800) >= 4:
                 self.phase = 6
                 self.voice.speak("p6_start", "Carga media e alta mapeadas! Fase 6: faca 3 pisadas rapidas curtas e alivios em segunda marcha para calibrar o X-Tau no etanol.", s.t_sec, 15.0)
         elif self.phase == 6:
