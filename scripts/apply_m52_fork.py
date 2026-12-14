@@ -41,7 +41,7 @@ CONFIG15_STRUCT_REPLACEMENT = """  // === M52_ADV_FORK v3 (offsets 106..199, 94 
   uint8_t tpsFailFallbackPct;
   uint8_t revSoftFine10Rpm;
   uint8_t revHardHyst10Rpm;
-  uint8_t unused15_200_255[56];
+  uint8_t Unused15_200_255[56];
   // === END M52_ADV_FORK ==="""
 
 PLATFORMIO_EXTRA = """
@@ -52,12 +52,9 @@ PLATFORMIO_EXTRA = """
 platform = atmelavr
 board = megaatmega2560
 framework = arduino
-build_flags =
-  -O2
-  -DM52_ADV_FORK=1
-  -DINJ_CHANNELS=6
-  -DIGN_CHANNELS=3
-lib_ldf_mode = deep+
+build_unflags = -Os
+build_flags = -DUSE_LIBDIVIDE -O2 -fshort-enums -Wall -Wextra -std=c99 -DINJ_CHANNELS=6 -DIGN_CHANNELS=3 -DM52_ADV_FORK=1 -DM52_DISABLE_SERIAL3=1
+lib_deps = EEPROM, Time, fp64lib, simplyatomic
 monitor_speed = 115200
 
 [env:m52_pazi88_stm32f407_future]
@@ -91,6 +88,13 @@ def patch_board_avr2560(speeduino_dir: Path):
             txt = p.read_text(encoding="utf-8", errors="ignore")
             txt = re.sub(r"(#define\s+INJ_CHANNELS\s+)(\d+)", r"#ifndef INJ_CHANNELS\n\g<1>6 // Pazi88 6-cyl\n#endif", txt, count=1)
             txt = re.sub(r"(#define\s+IGN_CHANNELS\s+)(\d+)", r"#ifndef IGN_CHANNELS\n\g<1>3 // Pazi88 6-cyl Wasted COP\n#endif", txt, count=1)
+            txt = txt.replace(
+                "#if not defined(__AVR_ATmega2561__)",
+                "#if not defined(__AVR_ATmega2561__) && !defined(M52_DISABLE_SERIAL3)",
+            ).replace(
+                "#if ( defined(__AVR_ATmega1280__) || defined(__AVR_ATmega2560__) )",
+                "#if ( defined(__AVR_ATmega1280__) || defined(__AVR_ATmega2560__) ) && !defined(M52_DISABLE_SERIAL3)",
+            )
             p.write_text(txt, encoding="utf-8")
             print(f"[OK] Configurado 6-cyl AVR2560 em: {p}")
             return
@@ -102,7 +106,7 @@ def patch_config_pages(speeduino_dir: Path):
         speeduino_dir / "speeduino" / "config_pages.h",
         speeduino_dir / "speeduino" / "globals.h",
     ]
-    pattern = re.compile(r"(?:byte|uint8_t)\s+unused15_106_255\s*\[\s*150\s*\]\s*;")
+    pattern = re.compile(r"(?:byte|uint8_t)\s+unused15_106_255\s*\[\s*150\s*\]\s*;", re.IGNORECASE)
     for p in candidates:
         if p.exists():
             txt = p.read_text(encoding="utf-8", errors="ignore")
@@ -146,9 +150,26 @@ def patch_ini(speeduino_dir: Path):
     txt, n3 = re.subn(r"(\[CurveEditor\][^\n]*\n)", r"\1\n" + curves_blk + "\n", txt, count=1)
     txt, n4 = re.subn(r"(\[UserDefined\][^\n]*\n)", r"\1\n" + dlg_blk + "\n", txt, count=1)
 
+    # Update liveData ochBlockSize 130 -> 134 and append 4 M52 v3 telemetry channels
+    txt, n5 = re.subn(r"(^\s*ochBlockSize\s*=\s*)130\b", r"\g<1>134", txt, count=1, flags=re.M)
+    outputs_blk = (
+        "  m52ItbLoad        = scalar,   U08,   130, \"%\",     1.000,   0.000\n"
+        "  m52ChargeTemp     = scalar,   U08,   131, \"°C\",    1.000, -40.000\n"
+        "  m52XTauCorrPct    = scalar,   S08,   132, \"%\",     1.000,   0.000\n"
+        "  m52StatusFlags    = scalar,   U08,   133, \"bits\",  1.000,   0.000\n"
+    )
+    txt, n6 = re.subn(r"(^\s*knockCor\s*=[^\n]*\n)", r"\1" + outputs_blk, txt, count=1, flags=re.M)
+    datalog_blk = (
+        "  entry = m52ItbLoad,       \"M52 ITB Load\",         int,    \"%d\"\n"
+        "  entry = m52ChargeTemp,    \"M52 Charge Temp\",      int,    \"%d\"\n"
+        "  entry = m52XTauCorrPct,   \"M52 X-Tau Corr\",       int,    \"%d\"\n"
+        "  entry = m52StatusFlags,   \"M52 Status Flags\",     int,    \"%d\"\n"
+    )
+    txt, n7 = re.subn(r"(^\s*entry\s*=\s*knockActive\s*,[^\n]*\n)", r"\1" + datalog_blk, txt, count=1, flags=re.M)
+
     out_ini = speeduino_dir / "reference" / "speeduino_m52_adv.ini"
     out_ini.write_text(txt, encoding="utf-8")
-    print(f"[OK] Gerado INI v3 pronto: {out_ini} (const={n1}, menu={n2}, curves={n3}, dlg={n4})")
+    print(f"[OK] Gerado INI v3 pronto: {out_ini} (const={n1}, menu={n2}, curves={n3}, dlg={n4}, och={n5}, out={n6}, log={n7})")
 
 
 def copy_firmware_files(speeduino_dir: Path):

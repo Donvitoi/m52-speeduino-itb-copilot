@@ -1,0 +1,47 @@
+{
+  "target_vehicle": "1996 BMW E36 328i M52B28 + E46 M3 ITBs (Etanol, Catalisador)",
+  "ve_analyze_live_advanced": {
+    "cell_change_resistance_initial": "Normal",
+    "cell_change_resistance_refine": "Hard",
+    "min_coolant_temp_c": 75,
+    "min_rpm": 1100,
+    "max_rpm": 6650,
+    "min_afr_gas_scale": 10.5,
+    "max_afr_gas_scale": 16.8,
+    "custom_filter": "(abs(tpsDOT) > 12) || (abs(mapDOT) > 30) || (accelEnrich > 102) || (afr < 10.5) || (rpm >= 6650)",
+    "max_value_change_initial": 12,
+    "max_value_change_refine": 5,
+    "update_controller": true,
+    "auto_burn": false
+  },
+  "lambda_delay_table_ms": {
+    "rpm_800_1200": {
+      "low_load": 480,
+      "high_load": 380
+    },
+    "rpm_2000_2500": {
+      "low_load": 260,
+      "high_load": 200
+    },
+    "rpm_4000": {
+      "low_load": 150,
+      "high_load": 120
+    },
+    "rpm_6000_plus": {
+      "low_load": 100,
+      "high_load": 85
+    }
+  },
+  "rev_limiter_catalyst_safe": {
+    "engineProtectType": "Fuel Only",
+    "hardCutType": "Full",
+    "SoftRevLim_base": 6600,
+    "m52SoftLimFineRpm": 50,
+    "effective_soft_limit_rpm": 6650,
+    "SoftLimRetard_deg": 6,
+    "SoftLimMax_sec": 1.0,
+    "hardRevLim_rpm": 6800,
+    "m52RevLimHystRpm": 120,
+    "hard_cut_release_rpm": 6680
+  }
+}
