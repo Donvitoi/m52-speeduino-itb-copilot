@@ -151,41 +151,49 @@ class CopilotController:
             if self.mode == 3:
                 raise HTTPException(status_code=400, detail="Switch to Mode 1 or Mode 2 before connecting ECU")
 
-            if self.mode == 2:
-                from copilot.speeduino_protocol import SimulatedSpeeduinoECU
+            try:
+                if self.mode == 2:
+                    from copilot.speeduino_protocol import SimulatedSpeeduinoECU
 
-                sim = SimulatedSpeeduinoECU(scenario=scenario) if port.startswith("sim://") else None
-                client = SpeeduinoCRCClient(port=port, sim_ecu=sim)
-                try:
-                    await asyncio.to_thread(client.open)
-                    sig, prod = await asyncio.to_thread(client.ping_signature)
-                    ve_table, rpm_bins, load_bins = await asyncio.to_thread(client.read_ve_page)
-                except Exception:
-                    client.close()
-                    raise
-                self.client = client
-                self.ecu_signature = f"{prod or sig}"
-                with self._state_lock:
-                    self.copilot = M52TunerCoPilot(cfg=EngineConfig(), voice_enabled=self.voice_enabled)
-                    self.copilot.load_ve_table(ve_table, rpm_bins=rpm_bins, load_bins=load_bins)
-                self.connected = True
-                self._poll_task = asyncio.create_task(self._poll_loop())
-            elif self.mode == 1:
-                from copilot.speeduino_protocol import SimulatedSpeeduinoECU
+                    sim = SimulatedSpeeduinoECU(scenario=scenario) if port.startswith("sim://") else None
+                    client = SpeeduinoCRCClient(port=port, sim_ecu=sim)
+                    try:
+                        await asyncio.to_thread(client.open)
+                        sig, prod = await asyncio.to_thread(client.ping_signature)
+                        ve_table, rpm_bins, load_bins = await asyncio.to_thread(client.read_ve_page)
+                    except Exception:
+                        client.close()
+                        raise
+                    self.client = client
+                    self.ecu_signature = f"{prod or sig}"
+                    with self._state_lock:
+                        self.copilot = M52TunerCoPilot(cfg=EngineConfig(), voice_enabled=self.voice_enabled)
+                        self.copilot.load_ve_table(ve_table, rpm_bins=rpm_bins, load_bins=load_bins)
+                    self.connected = True
+                    self._poll_task = asyncio.create_task(self._poll_loop())
+                elif self.mode == 1:
+                    from copilot.speeduino_protocol import SimulatedSpeeduinoECU
 
-                sim = SimulatedSpeeduinoECU(scenario=scenario) if port.startswith("sim://") else None
-                with self._state_lock:
-                    self.copilot = M52TunerCoPilot(cfg=EngineConfig(), voice_enabled=self.voice_enabled)
-                self.proxy = SerialTCPProxy(
-                    port=port,
-                    tcp_port=self.tcp_proxy_port,
-                    on_sample=self._on_proxy_sample,
-                    sim_ecu=sim,
-                )
-                await self.proxy.start()
-                self.ecu_signature = f"TCP Proxy 127.0.0.1:{self.proxy.tcp_port} -> {port}"
-                self.connected = True
-                self._poll_task = asyncio.create_task(self._proxy_broadcast_loop())
+                    sim = SimulatedSpeeduinoECU(scenario=scenario) if port.startswith("sim://") else None
+                    with self._state_lock:
+                        self.copilot = M52TunerCoPilot(cfg=EngineConfig(), voice_enabled=self.voice_enabled)
+                    self.proxy = SerialTCPProxy(
+                        port=port,
+                        tcp_port=self.tcp_proxy_port,
+                        on_sample=self._on_proxy_sample,
+                        sim_ecu=sim,
+                    )
+                    await self.proxy.start()
+                    self.ecu_signature = f"TCP Proxy 127.0.0.1:{self.proxy.tcp_port} -> {port}"
+                    self.connected = True
+                    self._poll_task = asyncio.create_task(self._proxy_broadcast_loop())
+            except HTTPException:
+                raise
+            except Exception as exc:
+                self.connected = False
+                self.last_error = f"{type(exc).__name__}: {exc}"
+                await self.broadcast()
+                raise HTTPException(status_code=502, detail=self.last_error) from exc
         await self.broadcast()
 
     def _on_proxy_sample(self, sample: TelemetrySample) -> None:
