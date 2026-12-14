@@ -157,13 +157,13 @@ def decode_live_data(buf: bytes, t_sec: float, fuel_load_scale: float = 1.0) -> 
 
 
 def open_safe_serial(port: str, baudrate: int, timeout: float) -> serial.Serial:
-    """Open serial port without pulsing DTR/RTS and disable HUPCL so close() will not reset Mega2560."""
+    """Open serial port with standard DTR/RTS (required by BlackBoard Mega) and clear HUPCL so close() will not reset Mega2560."""
     ser = serial.Serial()
     ser.port = port
     ser.baudrate = baudrate
     ser.timeout = timeout
-    ser.dtr = False
-    ser.rts = False
+    ser.dtr = True
+    ser.rts = True
     ser.open()
     if termios is not None:
         try:
@@ -383,7 +383,7 @@ class SpeeduinoCRCClient:
             self._ser = open_safe_serial(self.port, self.baudrate, self.timeout)
         except Exception as exc:
             raise ConnectionError(f"Cannot open serial port '{self.port}' (close TunerStudio or check USB): {exc}") from exc
-        time.sleep(0.25)  # Brief settle without forcing Mega2560 bootloader wait
+        time.sleep(2.2)  # Allow Mega2560 bootloader finish if DTR reset occurred on open
         self._ser.reset_input_buffer()
 
     def close(self) -> None:
