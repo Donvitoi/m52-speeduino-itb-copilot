@@ -64,7 +64,7 @@ def decode_crc_frame(read_exact: Callable[[int], bytes]) -> bytes:
         raise TimeoutError("Timed out reading Speeduino frame length")
     (length,) = struct.unpack(">H", hdr)
     if length == 0 or length > 4096:
-        raise ValueError(f"Invalid Speeduino frame length: {length}")
+        raise ValueError(f"Invalid Speeduino frame length: {length} (hdr={hdr.hex()})")
     payload = read_exact(length)
     if len(payload) != length:
         raise TimeoutError(f"Timed out reading payload ({len(payload)}/{length})")
@@ -379,7 +379,10 @@ class SpeeduinoCRCClient:
             if self.sim_ecu is None:
                 self.sim_ecu = SimulatedSpeeduinoECU()
             return
-        self._ser = open_safe_serial(self.port, self.baudrate, self.timeout)
+        try:
+            self._ser = open_safe_serial(self.port, self.baudrate, self.timeout)
+        except Exception as exc:
+            raise ConnectionError(f"Cannot open serial port '{self.port}' (close TunerStudio or check USB): {exc}") from exc
         time.sleep(0.25)  # Brief settle without forcing Mega2560 bootloader wait
         self._ser.reset_input_buffer()
 
@@ -426,18 +429,30 @@ class SpeeduinoCRCClient:
             return decode_crc_frame(self._read_exact)
 
     def ping_signature(self) -> Tuple[str, str]:
+        q_resp: bytes = b""
+        retry_delays = (0.6, 1.2, 1.5, 0.0)
+        for attempt, delay in enumerate(retry_delays, 1):
+            try:
+                q_resp = self.send_command(b"Q")
+                if not q_resp or q_resp[0] != SERIAL_RC_OK:
+                    raise RuntimeError(f"Unexpected Q response: {q_resp!r}")
+                break
+            except (TimeoutError, ValueError, RuntimeError):
+                if self._ser is None or attempt >= len(retry_delays):
+                    raise
+                # Wait for Mega2560 bootloader / flush stray 0xF0 / framing noise and retry
+                time.sleep(delay)
+                self._ser.reset_input_buffer()
+
         try:
-            q_resp = self.send_command(b"Q")
-        except TimeoutError:
+            s_resp = self.send_command(b"S")
+        except (TimeoutError, ValueError):
             if self._ser is None:
                 raise
-            # If USB plug-in rebooted Mega2560 before open(), wait once for bootloader and retry
-            time.sleep(1.6)
+            time.sleep(0.2)
             self._ser.reset_input_buffer()
-            q_resp = self.send_command(b"Q")
-        s_resp = self.send_command(b"S")
-        if not q_resp or q_resp[0] != SERIAL_RC_OK:
-            raise RuntimeError(f"Unexpected Q response: {q_resp!r}")
+            s_resp = self.send_command(b"S")
+
         sig = q_resp[1:].decode("ascii", errors="ignore").strip()
         prod = s_resp[1:].decode("ascii", errors="ignore").strip() if s_resp and s_resp[0] == SERIAL_RC_OK else ""
         return sig, prod

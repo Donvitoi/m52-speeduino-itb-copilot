@@ -337,7 +337,9 @@
         opts.body = JSON.stringify(body);
       }
       const r = await fetch(url, opts);
-      const data = await r.json();
+      const raw = await r.text();
+      let data = {};
+      try { data = raw ? JSON.parse(raw) : {}; } catch (_) { data = { detail: raw || `HTTP ${r.status}` }; }
       if (!r.ok) throw new Error(data.detail || JSON.stringify(data));
       return data;
     }
@@ -355,18 +357,36 @@
     }
 
     async function setMode(m) {
-      await api("/api/mode", "POST", { mode: m });
-      await refreshStatus();
+      try {
+        await api("/api/mode", "POST", { mode: m });
+        await refreshStatus();
+      } catch (e) {
+        alert("Erro ao trocar modo: " + e.message);
+      }
     }
 
     async function toggleConnect() {
-      if (lastState && lastState.connected) {
-        await api("/api/disconnect", "POST", {});
-      } else {
-        const port = document.getElementById("port-select").value || "sim://m52";
-        await api("/api/connect", "POST", { port });
+      const connBtn = document.getElementById("btn-connect");
+      connBtn.disabled = true;
+      if (!(lastState && lastState.connected)) {
+        connBtn.textContent = "Conectando...";
       }
-      await refreshStatus();
+      try {
+        if (lastState && lastState.connected) {
+          await api("/api/disconnect", "POST", {});
+        } else {
+          const port = document.getElementById("port-select").value || "sim://m52";
+          await api("/api/connect", "POST", { port });
+        }
+      } catch (e) {
+        const errBadge = document.getElementById("err-badge");
+        errBadge.textContent = `Serial: ${e.message}`;
+        errBadge.classList.remove("hidden");
+        alert("Erro ao conectar ECU: " + e.message);
+      } finally {
+        connBtn.disabled = false;
+        await refreshStatus();
+      }
     }
 
     async function toggleVoice() {
