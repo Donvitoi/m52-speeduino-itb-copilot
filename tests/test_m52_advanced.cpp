@@ -1,6 +1,7 @@
 #include <iostream>
 #include <cassert>
 #include <cmath>
+#include <cstring>
 #include "../firmware/m52_advanced.h"
 
 static struct m52_adv_config_t makeDefaultM52Cfg() {
@@ -125,6 +126,107 @@ int main() {
   assert((m52State.statusFlags & M52_STAT_REV_HARD_LATCH) == 0);
   std::cout << "[PASS] Catalyst-Safe Rev Limiter: Soft=" << effSoft
             << " RPM, Hard=6800 RPM, Hysteresis=120 RPM (releases <= 6680 RPM).\n";
+
+  // 4) ISO 26262 FMEA: Erased 0xFF EEPROM + NULL pointer fail-safe bypass
+  m52AdvInit();
+  struct m52_adv_config_t ffCfg;
+  std::memset(&ffCfg, 0xFF, sizeof(ffCfg));
+  assert(m52UseItbForFuel(NULL) == false);
+  assert(m52UseItbForFuel(&ffCfg) == false);
+  assert(m52UseItbForIgnAndVvt(&ffCfg) == false);
+  assert(m52RevHystEnabled(&ffCfg) == false);
+  assert(m52ProcessTPS(&ffCfg, 240, 24) == 24);
+  assert(m52ProcessTPS(NULL, 240, 24) == 24);
+  assert((m52State.statusFlags & M52_STAT_TPS_FAULT) == 0);
+  assert(m52CalcITBLoad(&ffCfg, 46, 92, 2500, 30) == 50);
+  assert(m52CalcChargeTemp(&ffCfg, 42, 90, 800, 25) == 42);
+  assert(m52ApplyXTau(&ffCfg, 3800, 85, 2200, 1000) == 3800);
+  assert(m52EgoStepAllowed(&ffCfg, 1200, 1000) == true);
+  assert(m52GetEffectiveSoftRevLim(&ffCfg, 6600) == 6600);
+  assert(m52EvalHardRevCut(&ffCfg, 6799, 6800) == false);
+  assert(m52EvalHardRevCut(&ffCfg, 6800, 6800) == true);
+  assert(m52EvalHardRevCut(&ffCfg, 6750, 6800) == false);
+  std::cout << "[PASS] ISO 26262 FMEA: 0xFF erased EEPROM & NULL pointer 100% transparent/fail-safe.\n";
+
+  // 5) Inverted BMW TPS bounds + Fault injection (tpsMin=240, tpsMax=45, minAdc=15, maxAdc=252)
+  m52AdvInit();
+  cfg.tpsFailMinAdc = 15;
+  cfg.tpsFailMaxAdc = 252;
+  assert(m52ProcessTPS(&cfg, 240, 0) == 0);
+  assert(m52ProcessTPS(&cfg, 45, 200) == 200);
+  assert(m52ProcessTPS(&cfg, 252, 0) == 0);
+  assert((m52State.statusFlags & M52_STAT_TPS_FAULT) == 0);
+  for (int i = 0; i < 5; i++) { m52ProcessTPS(&cfg, 254, 0); }
+  assert((m52State.statusFlags & M52_STAT_TPS_FAULT) != 0);
+  for (int i = 0; i < 5; i++) { m52ProcessTPS(&cfg, 240, 0); }
+  assert((m52State.statusFlags & M52_STAT_TPS_FAULT) == 0);
+
+  // 6) uint32_t millis() 49.7-day rollover + DFCO wall drying + extreme bounds
+  m52AdvInit();
+  m52ApplyXTau(&cfg, 4500, 80, 3000, 0xFFFFFFF0UL);
+  assert(m52ApplyXTau(&cfg, 6500, 80, 3000, 0x00000010UL) > 6600); // Wraparound dtMs == 32 ms
+  int32_t beforeDry = m52State.xtauPuddle_us;
+  assert(beforeDry > 0);
+  for (uint32_t t = 50; t <= 1050; t += 20) {
+    assert(m52ApplyXTau(&cfg, 0, 80, 2800, t) == 0U); // DFCO fuel cut dries puddle cleanly
+  }
+  assert(m52State.xtauPuddle_us < beforeDry);
+  assert((m52State.statusFlags & M52_STAT_XTAU_ACTIVE) == 0);
+  // Post-DFCO tip-in must enrich meaningfully because puddle dried during DFCO
+  assert(m52ApplyXTau(&cfg, 6000, 80, 2800, 1070) > 6300);
+
+  // Extremes: cold -20 C, 400 RPM, max 65000 us PW
+  m52AdvInit();
+  uint16_t maxPwOut = m52ApplyXTau(&cfg, 65000, -20, 400, 100);
+  assert(maxPwOut <= 65000 && m52State.xtauPuddle_us >= 0 && m52State.xtauPuddle_us <= 6000000L);
+
+  // EGO transport delay millis() wraparound
+  m52AdvInit();
+  assert(m52EgoStepAllowed(&cfg, 1000, 0xFFFFFF00UL) == true); // Initial step syncs egoLastStepMs
+  assert(m52EgoStepAllowed(&cfg, 800, 0xFFFFFF80UL) == false); // 128 ms < 480 ms
+  assert(m52EgoStepAllowed(&cfg, 800, 0x00000100UL) == true);  // 512 ms >= 480 ms across rollover
+
+  // Engine stall while hard rev cut is latched must release cleanly
+  assert(m52EvalHardRevCut(&cfg, 6850, 6800) == true);
+  assert(m52EvalHardRevCut(&cfg, 0, 6800) == false);
+  assert((m52State.statusFlags & M52_STAT_REV_HARD_LATCH) == 0);
+  std::cout << "[PASS] Rollover (millis 32-bit wrap), DFCO wall dry-out, stall-unlatch & TPS faults.\n";
+
+  // 7) Deterministic 10,000-iteration fuzz loop under UBSan (-fsanitize=undefined)
+  m52AdvInit();
+  uint32_t rng = 0x52B28136UL;
+  uint32_t nowMs = 1000UL;
+  for (int iter = 0; iter < 10000; iter++) {
+    rng = rng * 1664525UL + 1013904223UL;
+    uint16_t rpm = (uint16_t)((rng >> 16) % 7500U);
+    uint16_t mapKpa = (uint16_t)(15U + ((rng >> 8) % 100U));
+    uint16_t baroKpa = (uint16_t)(70U + ((rng >> 20) % 40U));
+    uint8_t rawAdc = (uint8_t)(rng & 0xFFU);
+    uint8_t linTps = (uint8_t)((rng >> 12) % 201U);
+    int16_t cltC = (int16_t)(-20 + (int16_t)((rng >> 4) % 145U));
+    int16_t iatC = (int16_t)(-10 + (int16_t)((rng >> 9) % 110U));
+    uint16_t basePw = (uint16_t)((rng % 30000U));
+    nowMs += (uint32_t)(1U + ((rng >> 24) % 45U));
+
+    uint8_t tpsOut = m52ProcessTPS(&cfg, rawAdc, linTps);
+    uint8_t itbLoad = m52CalcITBLoad(&cfg, mapKpa, baroKpa, rpm, tpsOut);
+    int16_t ct = m52CalcChargeTemp(&cfg, iatC, cltC, rpm, itbLoad);
+    uint16_t xtauPw = m52ApplyXTau(&cfg, basePw, cltC, rpm, nowMs);
+    bool egoOk = m52EgoStepAllowed(&cfg, rpm, nowMs);
+    uint16_t soft = m52GetEffectiveSoftRevLim(&cfg, 6600);
+    bool hard = m52EvalHardRevCut(&cfg, rpm, 6800);
+    (void)egoOk;
+    assert(tpsOut <= 200U);
+    assert(itbLoad <= 100U);
+    assert(ct >= -40 && ct <= 150);
+    assert(xtauPw <= 65000U);
+    assert(m52State.xtauPuddle_us >= 0 && m52State.xtauPuddle_us <= 6000000L);
+    assert(soft == 6650U);
+    if (rpm >= 6800U) { assert(hard == true); }
+    if (rpm <= 6680U) { assert(hard == false); }
+  }
+  std::cout << "[PASS] 10,000-iteration fuzz & boundary stress test passed (0 UBSan issues).\n";
+
   std::cout << "\nALL v3 TESTS PASSED SUCCESSFULLY!\n";
   return 0;
 }

@@ -52,6 +52,11 @@ class TelemetrySample:
     tps_dot: float = 0.0
     map_dot: float = 0.0
     rpm_dot: float = 0.0
+    soft_limit_active: bool = False
+    hard_limit_active: bool = False
+    tps_adc: int = 0
+    reset_prevent_active: bool = False
+    has_sync: bool = True
     m52_itb_load: float = 0.0
     m52_charge_temp: float = 0.0
     m52_xtau_corr_pct: float = 0.0
@@ -127,8 +132,8 @@ class VoiceCoach:
         self.voice = voice
         self.rate = rate
         self._last_spoken: Dict[str, float] = {}
-        self.transcript: List[Tuple[float, str, str]] = []
-        self.alert_keys: List[str] = []
+        self.transcript: Deque[Tuple[float, str, str]] = deque(maxlen=200)
+        self.alert_keys: Deque[str] = deque(maxlen=200)
         self.set_enabled(enabled)
 
     def set_enabled(self, enabled: bool) -> None:
@@ -168,12 +173,12 @@ class M52TunerCoPilot:
         self.sample_cnt: List[List[int]] = [[0] * n_rpm for _ in range(n_load)]
 
         self.itb_rpm_buckets = [800, 1500, 2500, 4000, 5500, 6800]
-        self.itb_switch_hits: Dict[int, List[float]] = {r: [] for r in self.itb_rpm_buckets}
-        self.pending_transients: List[Dict] = []
-        self.tipin_errors: List[float] = []
-        self.tipout_errors: List[float] = []
-        self.heat_soak_points: List[Tuple[float, float]] = []
-        self.idle_rpms: List[float] = []
+        self.itb_switch_hits: Dict[int, Deque[float]] = {r: deque(maxlen=500) for r in self.itb_rpm_buckets}
+        self.pending_transients: Deque[Dict] = deque(maxlen=200)
+        self.tipin_errors: Deque[float] = deque(maxlen=500)
+        self.tipout_errors: Deque[float] = deque(maxlen=500)
+        self.heat_soak_points: Deque[Tuple[float, float]] = deque(maxlen=2000)
+        self.idle_rpms: Deque[float] = deque(maxlen=2000)
         self.vanos_low_tps_hits: int = 0
         self.phase: int = 1
         self.last_sample: Optional[TelemetrySample] = None
@@ -239,6 +244,8 @@ class M52TunerCoPilot:
             or s.pw_ms <= 0.15
             or s.tps < 2.0
             or s.tps_dot < -25.0
+            or s.soft_limit_active
+            or s.hard_limit_active
             or (s.rpm >= self.cfg.soft_limit_rpm)  # Em Soft Limit (6650) ou Hard Fuel Cut (6800) -> suprime falso alarme pobre
         )
 
@@ -311,7 +318,7 @@ class M52TunerCoPilot:
         elif ev.tps_dot < -40.0 and s.clt >= 65.0 and ev.rpm > 1800 and (not s.dfco_active) and s.pw_ms > 0.2:
             self.pending_transients.append({"type": "tipout", "t_eval": s.t_sec + 0.05, "target": ev.afr_target})
 
-        still_pending = []
+        still_pending: Deque[Dict] = deque(maxlen=200)
         for tr in self.pending_transients:
             if s.t_sec >= tr["t_eval"]:
                 afr_err = s.afr - tr["target"]
@@ -504,8 +511,8 @@ class M52TunerCoPilot:
             alerts["overheat"] = s.clt > self.cfg.max_clt_alert_c
             alerts["low_batt"] = (s.battery_v < self.cfg.min_battery_v) and (s.rpm > 1000)
             alerts["low_ram"] = 0 < s.free_ram_bytes < self.cfg.min_free_ram_bytes
-            alerts["soft_limit"] = s.rpm >= self.cfg.soft_limit_rpm
-            alerts["hard_limit"] = s.rpm >= self.cfg.max_guided_rpm
+            alerts["soft_limit"] = s.soft_limit_active or (s.rpm >= self.cfg.soft_limit_rpm)
+            alerts["hard_limit"] = s.hard_limit_active or (s.rpm >= self.cfg.max_guided_rpm)
             alerts["lean_danger"] = (
                 (not self.in_cutoff_suppression)
                 and (s.load > self.cfg.lean_alert_load_min)
@@ -535,6 +542,9 @@ class M52TunerCoPilot:
                 "m52_xtau_corr_pct": round(s.m52_xtau_corr_pct, 1),
                 "m52_status_flags": s.m52_status_flags,
                 "free_ram_bytes": int(s.free_ram_bytes),
+                "tps_adc": int(s.tps_adc),
+                "reset_prevent_active": bool(s.reset_prevent_active),
+                "has_sync": bool(s.has_sync),
             }
 
         itb_summary = {
@@ -568,9 +578,9 @@ class M52TunerCoPilot:
             "tipout_avg_err": round(sum(self.tipout_errors) / len(self.tipout_errors), 2) if self.tipout_errors else None,
             "transcript": [
                 {"t_sec": round(t, 1), "tag": tag, "text": txt}
-                for t, tag, txt in self.voice.transcript[-25:]
+                for t, tag, txt in list(self.voice.transcript)[-25:]
             ],
-            "alert_keys": list(self.voice.alert_keys[-15:]),
+            "alert_keys": list(self.voice.alert_keys)[-15:],
             "limits": {
                 "soft_limit_rpm": self.cfg.soft_limit_rpm,
                 "hard_limit_rpm": self.cfg.max_guided_rpm,

@@ -401,7 +401,11 @@
     }
 
     async function burnEeprom() {
-      if (!confirm("CONFIRMAÇÃO MANUAL: Deseja gravar (BURN) a tabela VE da RAM para a EEPROM da Speeduino agora?")) {
+      let extra = "";
+      if (lastState && lastState.latest && (lastState.latest.rpm > 1500 || lastState.latest.tps > 15)) {
+        extra = `\n\nAVISO DE VIAGEM: Motor em ${Math.round(lastState.latest.rpm)} RPM / TPS ${lastState.latest.tps}%. Prefira gravar EEPROM em marcha lenta ou com o motor desligado (chave ligada).`;
+      }
+      if (!confirm("CONFIRMAÇÃO MANUAL: Deseja gravar (BURN) a tabela VE da RAM para a EEPROM da Speeduino agora?" + extra)) {
         return;
       }
       try {
@@ -551,7 +555,7 @@
         document.getElementById("g-afr").textContent = s.afr.toFixed(2);
         document.getElementById("g-afr-tgt").textContent = `Alvo: ${s.afr_target.toFixed(2)} | EGO: ${s.ego_corr}%`;
         document.getElementById("g-map").textContent = `${s.map_kpa} kPa`;
-        document.getElementById("g-baro").textContent = `Baro: ${s.baro_kpa} | TPS: ${s.tps}%`;
+        document.getElementById("g-baro").textContent = `Baro: ${s.baro_kpa} | TPS: ${s.tps}% (ADC ${s.tps_adc ?? "--"})`;
         document.getElementById("g-clt").textContent = `${s.clt} °C`;
         document.getElementById("g-ct").textContent = `Charge: ${s.m52_charge_temp} °C | IAT: ${s.iat} °C`;
         document.getElementById("g-batt").textContent = `${s.battery_v.toFixed(2)} V`;

@@ -665,18 +665,18 @@
          7500.0 
       </constant>
 <constant cols="1" digits="0" name="fuelLoadBins" rows="16" units="kPa">
- 15.0
+ 16.0
 20.0
-25.0
+26.0
 30.0
-35.0
+36.0
 40.0
-45.0
+46.0
 50.0
 56.0
 62.0
 68.0
-75.0
+74.0
 82.0
 88.0
 94.0
@@ -968,18 +968,18 @@
          7000.0 
       </constant>
 <constant cols="1" digits="0" name="loadBinsAFR" rows="16" units="kPa">
- 15.0
+ 16.0
 20.0
-25.0
+26.0
 30.0
-35.0
+36.0
 40.0
-45.0
+46.0
 50.0
 56.0
 62.0
 68.0
-75.0
+74.0
 82.0
 88.0
 94.0
@@ -2101,16 +2101,6 @@
          100.0 
          200.0 
       </constant>
-<constant cols="1" digits="0" name="UNALLOCATED_TOP_11" rows="8" units="RAW">
-         0.0 
-         0.0 
-         0.0 
-         0.0 
-         0.0 
-         0.0 
-         0.0 
-         0.0 
-      </constant>
 </page>
 <page number="12" size="128">
 <constant name="outputInverted0">"Active low"</constant>
@@ -2542,8 +2532,8 @@
 120.0
 100.0
 </constant>
-  <constant digits="0" name="tpsFailMinAdc" units="ADC">20.0</constant>
-  <constant digits="0" name="tpsFailMaxAdc" units="ADC">250.0</constant>
+  <constant digits="0" name="tpsFailMinAdc" units="ADC">15.0</constant>
+  <constant digits="0" name="tpsFailMaxAdc" units="ADC">252.0</constant>
   <constant digits="1" name="tpsFailFallbackPct" units="%TPS">0.0</constant>
   <constant digits="0" name="m52SoftLimFineRpm" units="RPM">50.0</constant>
   <constant digits="0" name="m52RevLimHystRpm" units="RPM">120.0</constant>

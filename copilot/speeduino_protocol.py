@@ -78,7 +78,7 @@ def decode_crc_frame(read_exact: Callable[[int], bytes]) -> bytes:
     return payload
 
 
-def decode_live_data(buf: bytes, t_sec: float) -> TelemetrySample:
+def decode_live_data(buf: bytes, t_sec: float, fuel_load_scale: float = 1.0) -> TelemetrySample:
     """Decode Speeduino 202501.7 liveData (130 base bytes + optional 4 M52 v3 bytes)."""
     if len(buf) < 100:
         raise ValueError(f"liveData buffer too short: {len(buf)} bytes")
@@ -98,10 +98,18 @@ def decode_live_data(buf: bytes, t_sec: float) -> TelemetrySample:
     tps_dot = float(struct.unpack_from("<h", buf, 22)[0])
     tps = float(buf[25]) * 0.5
     free_ram_bytes = int(struct.unpack_from("<H", buf, 28)[0])
+    status2 = buf[32]
+    hard_limit_active = bool(status2 & (1 << 2))
+    soft_limit_active = bool(status2 & (1 << 3))
+    has_sync = bool(status2 & (1 << 7))
     rpm_dot = float(struct.unpack_from("<h", buf, 33)[0])
     baro_kpa = float(buf[41])
+    tps_adc = int(buf[74])
     pw1_ms = float(struct.unpack_from("<H", buf, 76)[0]) * 0.001
-    fuel_load = float(struct.unpack_from("<H", buf, 86)[0])
+    status3 = buf[84]
+    reset_prevent_active = bool(status3 & (1 << 0))
+    fuel_load = float(struct.unpack_from("<h", buf, 86)[0]) * fuel_load_scale
+    map_dot = float(struct.unpack_from("<h", buf, 93)[0])
     vvt1_duty = float(buf[98]) * 0.5
 
     m52_itb_load = 0.0
@@ -133,8 +141,13 @@ def decode_live_data(buf: bytes, t_sec: float) -> TelemetrySample:
         vvt_duty=vvt1_duty,
         battery_v=battery_v,
         tps_dot=tps_dot,
-        map_dot=0.0,
+        map_dot=map_dot,
         rpm_dot=rpm_dot,
+        soft_limit_active=soft_limit_active,
+        hard_limit_active=hard_limit_active,
+        tps_adc=tps_adc,
+        reset_prevent_active=reset_prevent_active,
+        has_sync=has_sync,
         m52_itb_load=m52_itb_load,
         m52_charge_temp=m52_charge_temp,
         m52_xtau_corr_pct=m52_xtau_corr,
@@ -264,8 +277,11 @@ class SimulatedSpeeduinoECU:
         struct.pack_into("<H", buf, 28, 760)  # ECU freeRAM bytes
         buf[32] = (1 << 7) | ((1 << 3) if rpm >= 6650 else 0) | ((1 << 2) if rpm >= 6800 else 0)
         buf[41] = 92  # Sao Paulo Baro
+        buf[74] = max(45, min(240, int(round(240.0 - (tps / 100.0) * (240.0 - 45.0)))))  # Inverted BMW TPS ADC
         struct.pack_into("<H", buf, 76, int(pw_uS))
-        struct.pack_into("<H", buf, 86, int(load))
+        buf[84] = 0x01  # resetLockOn
+        struct.pack_into("<h", buf, 86, int(load))
+        struct.pack_into("<h", buf, 93, 0)  # MAPdot
         buf[98] = 200 if (1500 <= rpm <= 4800 and tps >= 5.0) else 0
         # 4 M52 v3 channels
         buf[130] = int(load)
@@ -355,6 +371,8 @@ class SpeeduinoCRCClient:
         self._lock = threading.Lock()
         self._ser: Optional[serial.Serial] = None
         self.sim_ecu: Optional[SimulatedSpeeduinoECU] = sim_ecu
+        self._och_length: int = 134
+        self._fuel_load_feedback_scale: float = 1.0
 
     def open(self) -> None:
         if self.port.startswith("sim://"):
@@ -425,22 +443,32 @@ class SpeeduinoCRCClient:
         return sig, prod
 
     def read_live_data(self, t_sec: float) -> TelemetrySample:
-        resp = self.send_command(b"A")
+        cmd = b"r\x00\x30" + struct.pack("<HH", 0, self._och_length)
+        resp = self.send_command(cmd)
+        if resp and resp[0] == SERIAL_RC_RANGE_ERR and self._och_length == 134:
+            # Fallback automatically once to stock 130-byte liveData if ECU runs non-M52 firmware
+            self._och_length = 130
+            cmd = b"r\x00\x30" + struct.pack("<HH", 0, self._och_length)
+            resp = self.send_command(cmd)
         if not resp or resp[0] != SERIAL_RC_OK:
-            raise RuntimeError(f"liveData 'A' failed: rc=0x{resp[0]:02x}" if resp else "Empty liveData")
-        return decode_live_data(resp[1:], t_sec=t_sec)
+            raise RuntimeError(f"liveData 'r\\x30' failed: rc=0x{resp[0]:02x}" if resp else "Empty liveData")
+        return decode_live_data(resp[1:], t_sec=t_sec, fuel_load_scale=self._fuel_load_feedback_scale)
 
     def read_ve_page(self) -> Tuple[List[List[int]], List[int], List[int]]:
         """Read Page 2 (288 bytes) + Page 1 fuelAlgorithm: returns (16x16 ve_table, 16 rpm_bins, 16 load_bins)."""
         load_scale = 2.0
+        self._fuel_load_feedback_scale = 1.0
         try:
             algo_cmd = b"p" + struct.pack(">H", CONFIG2_PAGE_NUM) + struct.pack("<H", FUEL_ALGO_OFFSET) + struct.pack("<H", 1)
             algo_resp = self.send_command(algo_cmd)
             if algo_resp and algo_resp[0] == SERIAL_RC_OK and len(algo_resp) >= 2:
                 algo = algo_resp[1] & 0x07
-                load_scale = 2.0 if algo in (0, 2) else 0.5
+                is_map_or_imap = algo in (0, 2)
+                load_scale = 2.0 if is_map_or_imap else 0.5
+                self._fuel_load_feedback_scale = 1.0 if is_map_or_imap else 0.25
         except Exception:
             load_scale = 2.0
+            self._fuel_load_feedback_scale = 1.0
 
         buf = bytearray()
         chunk_size = 64

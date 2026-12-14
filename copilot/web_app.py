@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import tempfile
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -66,12 +67,15 @@ class CopilotController:
         self.proxy: Optional[SerialTCPProxy] = None
         self._poll_task: Optional[asyncio.Task[None]] = None
         self._ws_clients: Set[WebSocket] = set()
+        self._state_lock = threading.RLock()
+        self._op_lock = asyncio.Lock()
         self._t0 = time.monotonic()
         self._last_csv_path: Optional[Path] = None
         self._last_csv_analysis: Optional[Dict[str, Any]] = None
 
     def get_status(self) -> Dict[str, Any]:
-        snap = self.copilot.snapshot_state()
+        with self._state_lock:
+            snap = self.copilot.snapshot_state()
         snap.update({
             "mode": self.mode,
             "port": self.port,
@@ -108,8 +112,9 @@ class CopilotController:
             self._ws_clients.discard(ws)
 
     def set_voice(self, enabled: bool) -> None:
-        self.voice_enabled = enabled
-        self.copilot.voice.set_enabled(enabled)
+        with self._state_lock:
+            self.voice_enabled = enabled
+            self.copilot.voice.set_enabled(enabled)
 
     async def disconnect(self) -> None:
         if self._poll_task is not None:
@@ -130,57 +135,62 @@ class CopilotController:
     async def set_mode(self, mode: int) -> None:
         if mode not in (1, 2, 3):
             raise HTTPException(status_code=400, detail="Mode must be 1, 2, or 3")
-        if self.mode != mode:
-            await self.disconnect()
-            self.mode = mode
+        async with self._op_lock:
+            if self.mode != mode:
+                await self.disconnect()
+                self.mode = mode
         await self.broadcast()
 
     async def connect(self, port: str, scenario: str = "drive_cycle") -> None:
-        await self.disconnect()
-        self.port = port
-        self.last_error = None
-        self._t0 = time.monotonic()
+        async with self._op_lock:
+            await self.disconnect()
+            self.port = port
+            self.last_error = None
+            self._t0 = time.monotonic()
 
-        if self.mode == 3:
-            raise HTTPException(status_code=400, detail="Switch to Mode 1 or Mode 2 before connecting ECU")
+            if self.mode == 3:
+                raise HTTPException(status_code=400, detail="Switch to Mode 1 or Mode 2 before connecting ECU")
 
-        if self.mode == 2:
-            from copilot.speeduino_protocol import SimulatedSpeeduinoECU
+            if self.mode == 2:
+                from copilot.speeduino_protocol import SimulatedSpeeduinoECU
 
-            sim = SimulatedSpeeduinoECU(scenario=scenario) if port.startswith("sim://") else None
-            client = SpeeduinoCRCClient(port=port, sim_ecu=sim)
-            try:
-                await asyncio.to_thread(client.open)
-                sig, prod = await asyncio.to_thread(client.ping_signature)
-                ve_table, rpm_bins, load_bins = await asyncio.to_thread(client.read_ve_page)
-            except Exception:
-                client.close()
-                raise
-            self.client = client
-            self.ecu_signature = f"{prod or sig}"
-            self.copilot = M52TunerCoPilot(cfg=EngineConfig(), voice_enabled=self.voice_enabled)
-            self.copilot.load_ve_table(ve_table, rpm_bins=rpm_bins, load_bins=load_bins)
-            self.connected = True
-            self._poll_task = asyncio.create_task(self._poll_loop())
-        elif self.mode == 1:
-            from copilot.speeduino_protocol import SimulatedSpeeduinoECU
+                sim = SimulatedSpeeduinoECU(scenario=scenario) if port.startswith("sim://") else None
+                client = SpeeduinoCRCClient(port=port, sim_ecu=sim)
+                try:
+                    await asyncio.to_thread(client.open)
+                    sig, prod = await asyncio.to_thread(client.ping_signature)
+                    ve_table, rpm_bins, load_bins = await asyncio.to_thread(client.read_ve_page)
+                except Exception:
+                    client.close()
+                    raise
+                self.client = client
+                self.ecu_signature = f"{prod or sig}"
+                with self._state_lock:
+                    self.copilot = M52TunerCoPilot(cfg=EngineConfig(), voice_enabled=self.voice_enabled)
+                    self.copilot.load_ve_table(ve_table, rpm_bins=rpm_bins, load_bins=load_bins)
+                self.connected = True
+                self._poll_task = asyncio.create_task(self._poll_loop())
+            elif self.mode == 1:
+                from copilot.speeduino_protocol import SimulatedSpeeduinoECU
 
-            sim = SimulatedSpeeduinoECU(scenario=scenario) if port.startswith("sim://") else None
-            self.copilot = M52TunerCoPilot(cfg=EngineConfig(), voice_enabled=self.voice_enabled)
-            self.proxy = SerialTCPProxy(
-                port=port,
-                tcp_port=self.tcp_proxy_port,
-                on_sample=self._on_proxy_sample,
-                sim_ecu=sim,
-            )
-            await self.proxy.start()
-            self.ecu_signature = f"TCP Proxy 127.0.0.1:{self.proxy.tcp_port} -> {port}"
-            self.connected = True
-            self._poll_task = asyncio.create_task(self._proxy_broadcast_loop())
+                sim = SimulatedSpeeduinoECU(scenario=scenario) if port.startswith("sim://") else None
+                with self._state_lock:
+                    self.copilot = M52TunerCoPilot(cfg=EngineConfig(), voice_enabled=self.voice_enabled)
+                self.proxy = SerialTCPProxy(
+                    port=port,
+                    tcp_port=self.tcp_proxy_port,
+                    on_sample=self._on_proxy_sample,
+                    sim_ecu=sim,
+                )
+                await self.proxy.start()
+                self.ecu_signature = f"TCP Proxy 127.0.0.1:{self.proxy.tcp_port} -> {port}"
+                self.connected = True
+                self._poll_task = asyncio.create_task(self._proxy_broadcast_loop())
         await self.broadcast()
 
     def _on_proxy_sample(self, sample: TelemetrySample) -> None:
-        self.copilot.process_sample(sample)
+        with self._state_lock:
+            self.copilot.process_sample(sample)
 
     async def _poll_loop(self) -> None:
         try:
@@ -188,7 +198,8 @@ class CopilotController:
                 t_sec = time.monotonic() - self._t0
                 try:
                     sample = await asyncio.to_thread(self.client.read_live_data, t_sec)
-                    self.copilot.process_sample(sample)
+                    with self._state_lock:
+                        self.copilot.process_sample(sample)
                     self.last_error = None
                 except Exception as exc:
                     self.last_error = str(exc)
@@ -208,11 +219,15 @@ class CopilotController:
     async def apply_ve_ram(self) -> Dict[str, Any]:
         if self.mode != 2:
             raise HTTPException(status_code=400, detail="RAM write is only available in Mode 2 (Standalone Super-AutoTune)")
-        target_ve, changes, _ = self.copilot.compute_target_ve_table()
-        if self.connected and self.client is not None:
-            await asyncio.to_thread(self.client.write_ve_table_ram, target_ve)
-            self.ram_write_count += 1
-        self.copilot.apply_ve_to_local_state(target_ve, label=f"RAM Clamp ±8% ({len(changes)} cél.)")
+        async with self._op_lock:
+            with self._state_lock:
+                target_ve, changes, _ = self.copilot.compute_target_ve_table()
+            if self.connected and self.client is not None:
+                await asyncio.to_thread(self.client.write_ve_table_ram, target_ve)
+                self.ram_write_count += 1
+            with self._state_lock:
+                self.copilot.apply_ve_to_local_state(target_ve, label=f"RAM Clamp ±8% ({len(changes)} cél.)")
+                snap_count = len(self.copilot.ve_snapshots)
         await self.broadcast()
         return {
             "ok": True,
@@ -220,36 +235,50 @@ class CopilotController:
             "changes": changes,
             "ram_write_count": self.ram_write_count,
             "burn_count": self.burn_count,
-            "snapshot_count": len(self.copilot.ve_snapshots),
+            "snapshot_count": snap_count,
         }
 
     async def push_snapshot(self) -> Dict[str, Any]:
-        info = self.copilot.push_snapshot(label="Snapshot Manual")
+        with self._state_lock:
+            info = self.copilot.push_snapshot(label="Snapshot Manual")
         await self.broadcast()
         return {"ok": True, **info}
 
     async def undo_ve(self) -> Dict[str, Any]:
-        restored = self.copilot.undo_ve()
-        if self.mode == 2 and self.connected and self.client is not None:
-            await asyncio.to_thread(self.client.write_ve_table_ram, restored)
-            self.ram_write_count += 1
+        async with self._op_lock:
+            with self._state_lock:
+                restored = self.copilot.undo_ve()
+                snap_count = len(self.copilot.ve_snapshots)
+            if self.mode == 2 and self.connected and self.client is not None:
+                await asyncio.to_thread(self.client.write_ve_table_ram, restored)
+                self.ram_write_count += 1
         await self.broadcast()
         return {
             "ok": True,
-            "snapshot_count": len(self.copilot.ve_snapshots),
+            "snapshot_count": snap_count,
             "ram_write_count": self.ram_write_count,
         }
 
     async def burn_manual(self, confirm: bool) -> Dict[str, Any]:
         if not confirm:
             raise HTTPException(status_code=400, detail="Manual EEPROM burn requires explicit confirm=true")
-        if self.mode != 2 or not self.connected or self.client is None:
-            raise HTTPException(status_code=400, detail="Connect ECU in Mode 2 before burning EEPROM")
-        await asyncio.to_thread(self.client.burn_ve_page_manual)
-        self.burn_count += 1
-        self.copilot.last_burn_ts = time.time()
+        async with self._op_lock:
+            if self.mode != 2 or not self.connected or self.client is None:
+                raise HTTPException(status_code=400, detail="Connect ECU in Mode 2 before burning EEPROM")
+            with self._state_lock:
+                last_s = self.copilot.last_sample
+            if last_s is not None and 0 < last_s.free_ram_bytes < self.copilot.cfg.min_free_ram_bytes:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Refused EEPROM Burn: ECU freeRAM too low ({last_s.free_ram_bytes} B < {self.copilot.cfg.min_free_ram_bytes} B)",
+                )
+            await asyncio.to_thread(self.client.burn_ve_page_manual)
+            self.burn_count += 1
+            with self._state_lock:
+                self.copilot.last_burn_ts = time.time()
+                burn_ts = self.copilot.last_burn_ts
         await self.broadcast()
-        return {"ok": True, "burn_count": self.burn_count, "last_burn_ts": self.copilot.last_burn_ts}
+        return {"ok": True, "burn_count": self.burn_count, "last_burn_ts": burn_ts}
 
     def analyze_csv_bytes(self, filename: str, raw_bytes: bytes) -> Dict[str, Any]:
         text = raw_bytes.decode("utf-8", errors="ignore")

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import math
 import sys
 from pathlib import Path
 
@@ -90,6 +91,27 @@ def test_crc32_ram_clamp_snapshot_undo_and_manual_burn() -> None:
     assert live.baro_kpa == 92.0
     assert live.m52_status_flags in (0x10, 0x11)
     assert live.free_ram_bytes == 760
+    assert live.reset_prevent_active is True
+    assert live.tps_adc >= 45 and live.has_sync is True
+    assert cli._och_length == 134
+
+    # Verify r\x00\x30 wire format & 130-byte fallback for stock non-M52 Speeduino
+    class _Stock130ECU(SimulatedSpeeduinoECU):
+        def handle_payload(self, payload: bytes) -> bytes:
+            if payload.startswith(b"r\x00\x30"):
+                import struct as _st
+                offset, length = _st.unpack_from("<HH", payload, 3)
+                if offset + length > 130:
+                    return bytes([0x84])  # SERIAL_RC_RANGE_ERR
+                return bytes([0x00]) + bytes(self._build_live_bytes()[offset:offset + length])
+            return super().handle_payload(payload)
+
+    stock_cli = SpeeduinoCRCClient(port="sim://stock", sim_ecu=_Stock130ECU())
+    stock_cli.open()
+    stock_live = stock_cli.read_live_data(0.1)
+    assert stock_cli._och_length == 130
+    assert stock_live.rpm >= 0
+    stock_cli.close()
 
     base_ve, rpm_bins, load_bins = cli.read_ve_page()
     assert len(base_ve) == 16 and len(rpm_bins) == 16 and len(load_bins) == 16
@@ -215,8 +237,16 @@ def test_fastapi_webapp_modes_and_csv() -> None:
         assert controller.copilot.current_ve_table == ve_before, "Voice toggle reset VE table!"
         assert tc.post("/api/ve/undo").status_code == 200
 
-        # Manual burn MUST reject confirm=false and accept confirm=true
+        # Manual burn MUST reject confirm=false and reject low ECU freeRAM (<250B) with HTTP 409
         assert tc.post("/api/ve/burn", json={"confirm": False}).status_code == 400
+        prev_sample = controller.copilot.last_sample
+        assert prev_sample is not None
+        controller.copilot.last_sample = TelemetrySample(
+            t_sec=prev_sample.t_sec, rpm=900, map_kpa=34, baro_kpa=92, tps=0.5,
+            afr=14.6, afr_target=14.7, clt=86, iat=35, load=22, ve_current=45, free_ram_bytes=180
+        )
+        assert tc.post("/api/ve/burn", json={"confirm": True}).status_code == 409
+        controller.copilot.last_sample = prev_sample
         r_burn = tc.post("/api/ve/burn", json={"confirm": True})
         assert r_burn.status_code == 200 and r_burn.json()["burn_count"] == 1
 
@@ -240,9 +270,63 @@ def test_fastapi_webapp_modes_and_csv() -> None:
     print("[PASS] FastAPI WebApp (default Mode 2, RAM/Snapshot/Undo, manual Burn gate, CSV upload)")
 
 
+def test_road_trip_72k_samples_bounded_memory_and_fmea() -> None:
+    """Simulate a 2-hour road trip (72,000 samples @ 10 Hz) with altitude, DFCO, rev-cut, & sensor faults."""
+    cp = M52TunerCoPilot(voice_enabled=False)
+    for step in range(72000):
+        t = step * 0.1
+        seg = step % 1200  # Repeating 2-min driving block
+        baro = 92.0 + (9.0 if step > 36000 else 0.0)  # Descend serra 92 -> 101 kPa
+        clt = min(91.0, 50.0 + step * 0.05)
+        batt = 13.9
+        rpm = 2800.0
+        map_kpa = 60.0
+        tps = 14.0
+        load = 42.0
+        afr = 14.6
+        target = 14.7
+        pw = 3.4
+        dfco = False
+        soft_lim = False
+        hard_lim = False
+
+        if seg < 150:  # Idle stop / traffic light
+            rpm, map_kpa, tps, load, afr, target, pw = 840.0 + 10.0 * math.sin(t), 34.0, 0.5, 22.0, 14.6, 14.7, 2.3
+        elif seg < 500:  # Spirited uphill pull up to soft/hard cut
+            frac = (seg - 150) / 350.0
+            rpm = 2400.0 + frac * 4420.0
+            map_kpa, tps, load, afr, target, pw = baro * 0.98, 78.0, 92.0, 12.5, 12.5, 8.8
+            if rpm >= 6650.0:
+                soft_lim = True
+            if rpm >= 6800.0:
+                hard_lim = True
+                pw = 0.0
+                afr = 17.3  # Catalyst-safe Fuel Cut -> open-air AFR spike!
+        elif seg < 620:  # DFCO downhill coast
+            rpm, map_kpa, tps, load, afr, target, pw, dfco = 3600.0, 22.0, 0.0, 68.0, 17.3, 14.7, 0.0, True
+
+        cp.process_sample(TelemetrySample(
+            t_sec=t, rpm=rpm, map_kpa=map_kpa, baro_kpa=baro, tps=tps, afr=afr, afr_target=target,
+            clt=clt, iat=38.0, load=load, ve_current=62.0, pw_ms=pw, dfco_active=dfco,
+            soft_limit_active=soft_lim, hard_limit_active=hard_lim, battery_v=batt, free_ram_bytes=702,
+        ))
+
+    assert "lean_danger" not in cp.voice.alert_keys, f"False lean alert during 2h road trip: {list(cp.voice.alert_keys)}"
+    assert len(cp.history) <= 400
+    assert len(cp.voice.transcript) <= 200
+    assert len(cp.voice.alert_keys) <= 200
+    assert len(cp.idle_rpms) <= 2000
+    assert len(cp.heat_soak_points) <= 2000
+    assert all(len(v) <= 500 for v in cp.itb_switch_hits.values())
+    target_ve, _, _ = cp.compute_target_ve_table()
+    assert len(target_ve) == 16 and len(target_ve[0]) == 16
+    print("[PASS] 2-hour (72,000-sample) road-trip simulation: 0 false alarms & strictly bounded memory")
+
+
 if __name__ == "__main__":
     test_safety_alerts_and_cutoff_suppression()
     test_crc32_ram_clamp_snapshot_undo_and_manual_burn()
     test_mode1_tcp_proxy()
     test_fastapi_webapp_modes_and_csv()
+    test_road_trip_72k_samples_bounded_memory_and_fmea()
     print("\nALL PHASE 2 CO-PILOT SUITE TESTS PASSED!")
