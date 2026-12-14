@@ -159,10 +159,82 @@ PAGE15_M52_STAGE_A = """  <constant name="m52NlTpsEnable">"Disabled"</constant>
   <constant cols="1" digits="0" name="Unused15_200_255" rows="56" units="%">
 """ + "\n".join(["0.0"] * 56) + "\n</constant>"
 
-ITB_LOAD_BINS_16 = "\n".join([
-    " 16.0", "20.0", "26.0", "30.0", "36.0", "40.0", "46.0", "50.0",
-    "56.0", "62.0", "68.0", "74.0", "82.0", "88.0", "94.0", "100.0"
-])
+ITB_LOAD_BINS_FLOAT = [
+    16.0, 20.0, 26.0, 30.0, 36.0, 40.0, 46.0, 50.0,
+    56.0, 62.0, 68.0, 74.0, 82.0, 88.0, 94.0, 100.0,
+]
+
+ITB_LOAD_BINS_16 = "\n".join(
+    [f" {x:.1f}" if i == 0 else f"{x:.1f}" for i, x in enumerate(ITB_LOAD_BINS_FLOAT)]
+)
+
+
+def _extract_constant(xml_txt: str, name: str) -> str:
+    m = re.search(rf'<constant[^>]*\bname="{re.escape(name)}"[^>]*>(.*?)</constant>', xml_txt, re.S)
+    if not m:
+        return ""
+    return m.group(1)
+
+
+def _interp1d_vals(x: float, xs: list[float], ys: list[float]) -> float:
+    if x <= xs[0]:
+        return ys[0]
+    if x >= xs[-1]:
+        return ys[-1]
+    for i in range(len(xs) - 1):
+        if x <= xs[i + 1]:
+            span = xs[i + 1] - xs[i]
+            if span <= 0.0:
+                return ys[i]
+            return ys[i] + ((x - xs[i]) / span) * (ys[i + 1] - ys[i])
+    return ys[-1]
+
+
+def _resample_table_to_itb_load(
+    xml_txt: str,
+    table_name: str,
+    src_load_name: str,
+    dst_loads: list[float],
+    safety_mult_high: float = 1.0,
+    min_val: float = 1.0,
+    max_val: float = 255.0,
+    digits: int = 0,
+) -> str:
+    """
+    Resample a 16x16 Speeduino table from Stage A MAP (kPa) bins onto Stage B ITB %Load bins.
+    Mapping matches Sao Paulo Baro (~91 kPa, 90% switchpoint = 82 kPa @ 50 %Load) and maps
+    50..100 %Load smoothly across 82..96 kPa so Stage B starts/idles/drives cleanly out of the box.
+    """
+    raw_tbl = _extract_constant(xml_txt, table_name)
+    raw_src = _extract_constant(xml_txt, src_load_name)
+    if not raw_tbl or not raw_src:
+        return xml_txt
+    vals = [float(x) for x in raw_tbl.split() if x]
+    src_loads = [float(x) for x in raw_src.split() if x]
+    if len(vals) != 256 or len(src_loads) != 16:
+        return xml_txt
+
+    rows_out = []
+    for lb in dst_loads:
+        if lb <= 50.0:
+            map_eq = lb * (82.0 / 50.0)
+        else:
+            map_eq = 82.0 + ((lb - 50.0) / 50.0) * 14.0
+        row_vals = []
+        for col in range(16):
+            col_series = [vals[r * 16 + col] for r in range(16)]
+            v = _interp1d_vals(map_eq, src_loads, col_series)
+            if lb >= 62.0:
+                v *= safety_mult_high
+            v = max(min_val, min(max_val, v))
+            if digits == 0:
+                row_vals.append(f"{int(round(v))}.0")
+            else:
+                row_vals.append(f"{v:.{digits}f}")
+        rows_out.append("         " + " ".join(row_vals))
+
+    formatted = "\n " + "\n".join(rows_out).lstrip() + "\n"
+    return replace_scalar(xml_txt, table_name, formatted)
 
 
 def replace_scalar(xml_txt: str, name: str, new_val: str) -> str:
@@ -195,6 +267,15 @@ def apply_common_v3(xml_txt: str, stage_b: bool = False) -> str:
         ).replace(
             '<constant name="m52ItbLoadEnable">"Disabled"</constant>',
             '<constant name="m52ItbLoadEnable">"Enabled"</constant>'
+        )
+        # Resample VE & AFR tables onto the Stage B ITB %Load axis BEFORE overwriting bin constants
+        xml_txt = _resample_table_to_itb_load(
+            xml_txt, "veTable", "fuelLoadBins", ITB_LOAD_BINS_FLOAT,
+            safety_mult_high=1.03, min_val=20.0, max_val=250.0, digits=0,
+        )
+        xml_txt = _resample_table_to_itb_load(
+            xml_txt, "afrTable", "loadBinsAFR", ITB_LOAD_BINS_FLOAT,
+            safety_mult_high=1.0, min_val=11.0, max_val=15.0, digits=1,
         )
         xml_txt = replace_scalar(xml_txt, "useExtBaro", '"Yes"')
         xml_txt = replace_scalar(xml_txt, "fuelLoadBins", "\n" + ITB_LOAD_BINS_16 + "\n")

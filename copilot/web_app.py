@@ -50,6 +50,10 @@ class BurnRequest(BaseModel):
     confirm: bool = False
 
 
+class TutorialPhaseRequest(BaseModel):
+    phase: int
+
+
 class CopilotController:
     def __init__(self) -> None:
         self.mode: int = 2  # Mode 2 is DEFAULT
@@ -115,6 +119,16 @@ class CopilotController:
         with self._state_lock:
             self.voice_enabled = enabled
             self.copilot.voice.set_enabled(enabled)
+
+    def set_tutorial_phase(self, phase: int) -> None:
+        if phase < 1 or phase > 6:
+            raise HTTPException(status_code=400, detail="Phase must be between 1 and 6")
+        with self._state_lock:
+            self.copilot.set_phase_manual(phase)
+
+    def reset_tutorial_phase(self) -> None:
+        with self._state_lock:
+            self.copilot.reset_current_phase_validation()
 
     async def disconnect(self) -> None:
         if self._poll_task is not None:
@@ -434,6 +448,20 @@ async def api_undo():
 @app.post("/api/ve/burn")
 async def api_burn(req: BurnRequest):
     return await controller.burn_manual(confirm=req.confirm)
+
+
+@app.post("/api/tutorial/phase")
+async def api_tutorial_phase(req: TutorialPhaseRequest):
+    controller.set_tutorial_phase(req.phase)
+    await controller.broadcast()
+    return {"ok": True, "phase": controller.copilot.phase}
+
+
+@app.post("/api/tutorial/reset-phase")
+async def api_tutorial_reset_phase():
+    controller.reset_tutorial_phase()
+    await controller.broadcast()
+    return {"ok": True, "phase": controller.copilot.phase}
 
 
 @app.post("/api/csv/upload")
