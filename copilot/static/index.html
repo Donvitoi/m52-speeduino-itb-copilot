@@ -1,0 +1,606 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>M52 Virtual Tuner Co-Pilot v3 — E36 M52B28 ITB</title>
+  <style>
+    :root {
+      --bg: #090d12;
+      --panel: #111822;
+      --panel-2: #16202d;
+      --border: #233245;
+      --text: #e6eef7;
+      --muted: #8aa0b8;
+      --blue: #1e90ff;
+      --cyan: #22d3ee;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --m-blue: #0066b1;
+      --m-violet: #432874;
+      --m-red: #e21c2a;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 13px;
+    }
+    .m-stripe {
+      height: 4px;
+      background: linear-gradient(90deg, var(--m-blue) 0 33%, var(--m-violet) 33% 66%, var(--m-red) 66% 100%);
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 18px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand h1 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: 0.3px; }
+    .brand small { color: var(--muted); display: block; font-size: 11px; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    select, button, input[type="file"] {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--blue); }
+    button.active { background: var(--m-blue); border-color: var(--blue); font-weight: 600; }
+    button.primary { background: #0d5c9e; border-color: var(--blue); font-weight: 600; }
+    button.warn { background: #6b4005; border-color: var(--amber); }
+    button.danger { background: #7f1d1d; border-color: var(--red); font-weight: 700; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .badge {
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+    }
+    .badge.ok { color: var(--green); border-color: #14532d; background: #052e16; }
+    .badge.warn { color: var(--amber); border-color: #78350f; background: #2d1600; }
+    .badge.crit { color: #fecaca; border-color: var(--red); background: #450a0a; animation: pulse 1s infinite; }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.65; } }
+    .safety-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      padding: 8px 18px;
+      background: #0c121a;
+      border-bottom: 1px solid var(--border);
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    main {
+      padding: 14px 18px;
+      display: grid;
+      grid-template-columns: 1.45fr 1fr;
+      gap: 14px;
+    }
+    @media (max-width: 1120px) { main { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .card h2 {
+      margin: 0 0 10px 0;
+      font-size: 13px;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: var(--cyan);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .gauges {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(120px, 1fr));
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    @media (max-width: 760px) { .gauges { grid-template-columns: repeat(2, 1fr); } }
+    .gauge {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+    .gauge .lbl { font-size: 10.5px; color: var(--muted); text-transform: uppercase; }
+    .gauge .val { font-size: 20px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+    .gauge .sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .rpm-bar-wrap {
+      height: 8px;
+      background: #0b1017;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 6px;
+      border: 1px solid var(--border);
+    }
+    .rpm-bar { height: 100%; width: 0%; background: var(--blue); transition: width 0.08s linear; }
+    .heatmap-wrap { overflow-x: auto; }
+    table.ve-grid { border-collapse: collapse; width: 100%; font-size: 10.5px; font-variant-numeric: tabular-nums; }
+    table.ve-grid th, table.ve-grid td {
+      border: 1px solid #1b2736;
+      text-align: center;
+      padding: 3px 2px;
+      min-width: 28px;
+    }
+    table.ve-grid th { background: #0c121a; color: var(--muted); font-weight: 600; }
+    table.ve-grid td.active-cell { outline: 2px solid #ffffff; outline-offset: -2px; font-weight: 800; }
+    .controls-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; align-items: center; }
+    .phases { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-bottom: 10px; }
+    .phase-pill {
+      padding: 6px 4px;
+      text-align: center;
+      border-radius: 6px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .phase-pill.done { border-color: #166534; color: var(--green); background: #052e16; }
+    .phase-pill.current { border-color: var(--cyan); color: var(--text); background: #0c2a3a; font-weight: 700; }
+    .log-box {
+      background: #080b10;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px;
+      height: 170px;
+      overflow-y: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+    }
+    .hidden { display: none !important; }
+    .csv-drop {
+      border: 1.5px dashed var(--border);
+      border-radius: 8px;
+      padding: 14px;
+      text-align: center;
+      background: var(--panel-2);
+      margin-bottom: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div class="m-stripe"></div>
+  <header>
+    <div class="brand">
+      <div>
+        <h1>M52 Virtual Tuner Co-Pilot v3</h1>
+        <small>BMW E36 328i M52B28 ITB • Etanol • Catalisador Seguro • Speeduino 202501.7 (Pazi88 6+3)</small>
+      </div>
+    </div>
+    <div class="toolbar">
+      <button id="btn-mode-2" class="active" onclick="setMode(2)">Modo 2: AutoTune RAM (Padrão)</button>
+      <button id="btn-mode-1" onclick="setMode(1)">Modo 1: Proxy TCP :2000</button>
+      <button id="btn-mode-3" onclick="setMode(3)">Modo 3: CSV Offline</button>
+      <select id="port-select"></select>
+      <button id="btn-connect" class="primary" onclick="toggleConnect()">Conectar ECU</button>
+      <button id="btn-voice" onclick="toggleVoice()">Voz Luciana: OFF</button>
+      <span id="ws-badge" class="badge">WS: --</span>
+    </div>
+  </header>
+
+  <div class="safety-bar">
+    <span id="ecu-sig-badge" class="badge">ECU: Desconectada</span>
+    <span id="freeram-badge" class="badge">ECU freeRAM: -- B</span>
+    <span>Corte Catalisador: <strong>Fuel Only</strong> | Soft <strong>6650 RPM</strong> | Hard <strong>6800 RPM</strong> (Hyst 120 RPM)</span>
+    <span>Burn: <strong style="color:var(--amber)">MANUAL ESTRITO (Auto-Burn OFF)</strong></span>
+    <span id="cutoff-badge" class="badge hidden">CUTOFF/DFCO SUPRIMIDO</span>
+    <span id="alert-badges"></span>
+  </div>
+
+  <main>
+    <section style="display:flex; flex-direction:column; gap:14px;">
+      <div class="card">
+        <h2>
+          <span>Telemetria em Tempo Real</span>
+          <span id="ram-counters" style="font-size:11px; color:var(--muted);">RAM Writes: 0 | EEPROM Burns: 0</span>
+        </h2>
+        <div class="gauges">
+          <div class="gauge">
+            <div class="lbl">RPM</div>
+            <div id="g-rpm" class="val">0</div>
+            <div class="rpm-bar-wrap"><div id="g-rpm-bar" class="rpm-bar"></div></div>
+          </div>
+          <div class="gauge">
+            <div class="lbl">AFR / Alvo (Gas Scale)</div>
+            <div id="g-afr" class="val">--</div>
+            <div id="g-afr-tgt" class="sub">Alvo: -- | EGO: --%</div>
+          </div>
+          <div class="gauge">
+            <div class="lbl">MAP / Baro</div>
+            <div id="g-map" class="val">-- kPa</div>
+            <div id="g-baro" class="sub">Baro: -- | TPS: --%</div>
+          </div>
+          <div class="gauge">
+            <div class="lbl">CLT / Charge Temp</div>
+            <div id="g-clt" class="val">-- °C</div>
+            <div id="g-ct" class="sub">Charge: -- °C | IAT: -- °C</div>
+          </div>
+          <div class="gauge">
+            <div class="lbl">Bateria / PW1</div>
+            <div id="g-batt" class="val">-- V</div>
+            <div id="g-pw" class="sub">PW1: -- ms | VVT: --%</div>
+          </div>
+          <div class="gauge">
+            <div class="lbl">M52 ITB Load</div>
+            <div id="g-itb" class="val">--%</div>
+            <div id="g-load" class="sub">FuelLoad: --%</div>
+          </div>
+          <div class="gauge">
+            <div class="lbl">M52 X-Tau Corr</div>
+            <div id="g-xtau" class="val">0%</div>
+            <div class="sub">Filme parede etanol</div>
+          </div>
+          <div class="gauge">
+            <div class="lbl">M52 Status Flags</div>
+            <div id="g-flags" class="val">0x00</div>
+            <div id="g-flags-txt" class="sub">Aguardando ECU</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>
+          <span>Mapa VE 16×16 (RAM) &amp; Cobertura</span>
+          <span>
+            <button id="view-ve" class="active" onclick="setHeatmapView('ve')">VE + Δ(±8%)</button>
+            <button id="view-cnt" onclick="setHeatmapView('cnt')">Amostras</button>
+          </span>
+        </h2>
+        <div class="heatmap-wrap">
+          <table id="ve-table" class="ve-grid"></table>
+        </div>
+        <div class="controls-row">
+          <button id="btn-apply-ram" class="primary" onclick="applyRam()">Aplicar Ajuste em RAM (±8% Clamp)</button>
+          <button onclick="takeSnapshot()">Snapshot Manual</button>
+          <button id="btn-undo" class="warn" onclick="undoVe()">Undo (1-Clique)</button>
+          <button id="btn-burn" class="danger" onclick="burnEeprom()">BURN EEPROM (Manual)</button>
+          <span id="snap-info" style="color:var(--muted); font-size:11.5px;">Snapshots: 0 | Alterações pendentes: 0</span>
+        </div>
+      </div>
+    </section>
+
+    <section style="display:flex; flex-direction:column; gap:14px;">
+      <div id="proxy-card" class="card hidden">
+        <h2><span>Modo 1: Proxy Serial-TCP Transparente</span></h2>
+        <p style="margin:0 0 8px 0; color:var(--muted);">
+          Configure o TunerStudio MS para conectar via <strong>TCP/IP</strong> em <code>127.0.0.1:2000</code>.
+          O Co-Piloto repassa 100% dos frames CRC32 e observa a telemetria em paralelo com o VEAL.
+        </p>
+        <div id="proxy-stats" class="badge">Proxy parado</div>
+      </div>
+
+      <div id="csv-card" class="card hidden">
+        <h2><span>Modo 3: Análise Offline CSV (MegaLogViewer)</span></h2>
+        <div class="csv-drop">
+          <input type="file" id="csv-file" accept=".csv,.msl,.tsv,.txt" />
+          <button class="primary" onclick="uploadCsv()">Analisar CSV</button>
+          <button id="btn-colab-csv" onclick="analyzeCsvColab()">Analisar com Colab GPU</button>
+        </div>
+        <div id="csv-report" class="log-box">Envie um arquivo .csv exportado do MegaLogViewer para análise offline.</div>
+      </div>
+
+      <div class="card">
+        <h2>
+          <span>Coaching Guiado (6 Fases)</span>
+          <span id="cov-badge" class="badge">0/256 células</span>
+        </h2>
+        <div id="phases-row" class="phases">
+          <div class="phase-pill">1. Aquec.</div>
+          <div class="phase-pill">2. Lenta</div>
+          <div class="phase-pill">3. Neutro</div>
+          <div class="phase-pill">4. ITB SW</div>
+          <div class="phase-pill">5. Carga</div>
+          <div class="phase-pill">6. X-Tau</div>
+        </div>
+        <div id="itb-switch-box" style="margin-bottom:8px; color:var(--muted); font-size:11.5px;">
+          ITB Switchpoints detectados: aguardando amostras ~90% Baro...
+        </div>
+        <h2 style="margin-top:8px;"><span>Transcrição do Co-Piloto &amp; Alertas</span></h2>
+        <div id="transcript-box" class="log-box">Aguardando telemetria...</div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let currentMode = 2;
+    let heatmapView = "ve";
+    let lastState = null;
+    let ws = null;
+
+    async function api(url, method = "GET", body = null) {
+      const opts = { method, headers: {} };
+      if (body !== null) {
+        opts.headers["Content-Type"] = "application/json";
+        opts.body = JSON.stringify(body);
+      }
+      const r = await fetch(url, opts);
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.detail || JSON.stringify(data));
+      return data;
+    }
+
+    async function loadPorts() {
+      const data = await api("/api/ports");
+      const sel = document.getElementById("port-select");
+      sel.innerHTML = "";
+      for (const p of data.ports) {
+        const opt = document.createElement("option");
+        opt.value = p.device;
+        opt.textContent = `${p.device} — ${p.description}`;
+        sel.appendChild(opt);
+      }
+    }
+
+    async function setMode(m) {
+      await api("/api/mode", "POST", { mode: m });
+      await refreshStatus();
+    }
+
+    async function toggleConnect() {
+      if (lastState && lastState.connected) {
+        await api("/api/disconnect", "POST", {});
+      } else {
+        const port = document.getElementById("port-select").value || "sim://m52";
+        await api("/api/connect", "POST", { port });
+      }
+      await refreshStatus();
+    }
+
+    async function toggleVoice() {
+      const next = !(lastState && lastState.voice_enabled);
+      await api("/api/voice", "POST", { enabled: next });
+      await refreshStatus();
+    }
+
+    function setHeatmapView(v) {
+      heatmapView = v;
+      document.getElementById("view-ve").classList.toggle("active", v === "ve");
+      document.getElementById("view-cnt").classList.toggle("active", v === "cnt");
+      if (lastState) renderVeGrid(lastState);
+    }
+
+    async function applyRam() {
+      try {
+        const res = await api("/api/ve/apply-ram", "POST", {});
+        alert(`Aplicado em RAM (${res.changed_cells} células alteradas, clamp ±8%). EEPROM NÃO gravada.`);
+        await refreshStatus();
+      } catch (e) { alert("Erro: " + e.message); }
+    }
+
+    async function takeSnapshot() {
+      await api("/api/ve/snapshot", "POST", {});
+      await refreshStatus();
+    }
+
+    async function undoVe() {
+      await api("/api/ve/undo", "POST", {});
+      await refreshStatus();
+    }
+
+    async function burnEeprom() {
+      if (!confirm("CONFIRMAÇÃO MANUAL: Deseja gravar (BURN) a tabela VE da RAM para a EEPROM da Speeduino agora?")) {
+        return;
+      }
+      try {
+        const res = await api("/api/ve/burn", "POST", { confirm: true });
+        alert(`EEPROM gravada manualmente com sucesso (burn #${res.burn_count}).`);
+        await refreshStatus();
+      } catch (e) { alert("Erro no Burn: " + e.message); }
+    }
+
+    async function uploadCsv() {
+      const inp = document.getElementById("csv-file");
+      if (!inp.files.length) { alert("Selecione um arquivo .csv primeiro."); return; }
+      const fd = new FormData();
+      fd.append("file", inp.files[0]);
+      const r = await fetch("/api/csv/upload", { method: "POST", body: fd });
+      const data = await r.json();
+      if (!r.ok) { alert("Erro CSV: " + (data.detail || r.status)); return; }
+      document.getElementById("csv-report").textContent =
+        `Arquivo: ${data.filename} (${data.rows_processed} linhas, ${data.tuned_cells}/256 células)\n\n${data.report}`;
+      await refreshStatus();
+    }
+
+    async function analyzeCsvColab() {
+      const box = document.getElementById("csv-report");
+      box.textContent = "Enviando amostra para GPU Worker no Colab (Zero Trust Tailscale)...";
+      try {
+        const res = await api("/api/csv/colab-analyze", "POST", {});
+        box.textContent = `[${res.model} | ${res.elapsed_sec}s | ${res.tokens_per_sec} tok/s]\n\n${res.analysis}`;
+      } catch (e) {
+        box.textContent = "Colab offline/indisponível: " + e.message;
+      }
+    }
+
+    function renderVeGrid(st) {
+      const tbl = document.getElementById("ve-table");
+      const rpmBins = st.rpm_bins || [];
+      const loadBins = st.load_bins || [];
+      const cur = st.current_ve_table || [];
+      const prop = st.proposed_ve_table || [];
+      const cnt = st.sample_cnt || [];
+      const act = st.active_cell || [-1, -1];
+
+      let html = "<tr><th>Load\\RPM</th>";
+      for (const r of rpmBins) html += `<th>${Math.round(r)}</th>`;
+      html += "</tr>";
+
+      for (let li = loadBins.length - 1; li >= 0; li--) {
+        html += `<tr><th>${Math.round(loadBins[li])}</th>`;
+        for (let ri = 0; ri < rpmBins.length; ri++) {
+          const isAct = (act[0] === li && act[1] === ri);
+          const v = (cur[li] && cur[li][ri]) ?? 0;
+          const p = (prop[li] && prop[li][ri]) ?? v;
+          const c = (cnt[li] && cnt[li][ri]) ?? 0;
+          let bg = "#101720";
+          let txt = `${v}`;
+          if (heatmapView === "ve") {
+            const diff = p - v;
+            if (diff > 0) { bg = "#102d1d"; txt = `${v}<span style="color:#4ade80">+${diff}</span>`; }
+            else if (diff < 0) { bg = "#35151a"; txt = `${v}<span style="color:#f87171">${diff}</span>`; }
+          } else {
+            const alpha = Math.min(1, c / 12);
+            bg = c >= 8 ? `rgba(34,197,94,${0.18 + alpha * 0.45})` : `rgba(30,144,255,${alpha * 0.35})`;
+            txt = `${c}`;
+          }
+          html += `<td class="${isAct ? "active-cell" : ""}" style="background:${bg}">${txt}</td>`;
+        }
+        html += "</tr>";
+      }
+      tbl.innerHTML = html;
+    }
+
+    function renderStatus(st) {
+      lastState = st;
+      currentMode = st.mode;
+
+      [1, 2, 3].forEach(m => {
+        document.getElementById(`btn-mode-${m}`).classList.toggle("active", st.mode === m);
+      });
+      document.getElementById("proxy-card").classList.toggle("hidden", st.mode !== 1);
+      document.getElementById("csv-card").classList.toggle("hidden", st.mode !== 3);
+
+      const connBtn = document.getElementById("btn-connect");
+      connBtn.textContent = st.connected ? "Desconectar" : "Conectar ECU";
+      connBtn.className = st.connected ? "danger" : "primary";
+
+      const vBtn = document.getElementById("btn-voice");
+      vBtn.textContent = `Voz Luciana: ${st.voice_enabled ? "ON" : "OFF"}`;
+      vBtn.classList.toggle("active", st.voice_enabled);
+
+      const sigBadge = document.getElementById("ecu-sig-badge");
+      sigBadge.textContent = st.connected ? `ECU: ${st.ecu_signature || "Conectada"}` : "ECU: Desconectada";
+      sigBadge.className = "badge " + (st.connected ? "ok" : "");
+
+      document.getElementById("ram-counters").textContent =
+        `RAM Writes: ${st.ram_write_count || 0} | EEPROM Burns: ${st.burn_count || 0}`;
+      document.getElementById("snap-info").textContent =
+        `Snapshots: ${st.snapshot_count || 0} | Alterações pendentes: ${(st.pending_changes || []).length}`;
+
+      document.getElementById("btn-apply-ram").disabled = (st.mode !== 2);
+      document.getElementById("btn-burn").disabled = (st.mode !== 2 || !st.connected);
+
+      if (st.tcp_proxy) {
+        const pBadge = document.getElementById("proxy-stats");
+        pBadge.textContent = st.tcp_proxy.running
+          ? `ATIVO em ${st.tcp_proxy.host}:${st.tcp_proxy.port} | Clientes: ${st.tcp_proxy.active_clients} | Bytes: ${st.tcp_proxy.bytes_forwarded}`
+          : "Proxy parado";
+        pBadge.className = "badge " + (st.tcp_proxy.running ? "ok" : "");
+      }
+
+      const al = st.alerts || {};
+      document.getElementById("cutoff-badge").classList.toggle("hidden", !al.cutoff_suppressed);
+      const ab = document.getElementById("alert-badges");
+      let bHtml = "";
+      if (al.overheat) bHtml += `<span class="badge crit">CLT > 100°C</span> `;
+      if (al.low_batt) bHtml += `<span class="badge warn">BAT < 12.2V</span> `;
+      if (al.low_ram) bHtml += `<span class="badge crit">LOW ECU RAM (&lt;250B)</span> `;
+      if (al.lean_danger) bHtml += `<span class="badge crit">MISTURA POBRE >65% LOAD</span> `;
+      if (al.hard_limit) bHtml += `<span class="badge crit">HARD FUEL CUT 6800</span> `;
+      else if (al.soft_limit) bHtml += `<span class="badge warn">SOFT LIMIT 6650</span> `;
+      ab.innerHTML = bHtml;
+
+      const s = st.latest;
+      const frBadge = document.getElementById("freeram-badge");
+      if (s && s.free_ram_bytes > 0) {
+        frBadge.textContent = `ECU freeRAM: ${s.free_ram_bytes} B`;
+        frBadge.className = "badge " + (s.free_ram_bytes < 250 ? "crit" : (s.free_ram_bytes < 400 ? "warn" : "ok"));
+      } else {
+        frBadge.textContent = "ECU freeRAM: -- B";
+        frBadge.className = "badge";
+      }
+      if (s) {
+        document.getElementById("g-rpm").textContent = Math.round(s.rpm);
+        const pct = Math.min(100, Math.max(0, (s.rpm / 7000) * 100));
+        const bar = document.getElementById("g-rpm-bar");
+        bar.style.width = `${pct}%`;
+        bar.style.background = s.rpm >= 6800 ? "var(--red)" : (s.rpm >= 6650 ? "var(--amber)" : "var(--blue)");
+
+        document.getElementById("g-afr").textContent = s.afr.toFixed(2);
+        document.getElementById("g-afr-tgt").textContent = `Alvo: ${s.afr_target.toFixed(2)} | EGO: ${s.ego_corr}%`;
+        document.getElementById("g-map").textContent = `${s.map_kpa} kPa`;
+        document.getElementById("g-baro").textContent = `Baro: ${s.baro_kpa} | TPS: ${s.tps}%`;
+        document.getElementById("g-clt").textContent = `${s.clt} °C`;
+        document.getElementById("g-ct").textContent = `Charge: ${s.m52_charge_temp} °C | IAT: ${s.iat} °C`;
+        document.getElementById("g-batt").textContent = `${s.battery_v.toFixed(2)} V`;
+        document.getElementById("g-pw").textContent = `PW1: ${s.pw_ms.toFixed(2)} ms | VVT: ${s.vvt_duty}%`;
+        document.getElementById("g-itb").textContent = `${s.m52_itb_load || s.load}%`;
+        document.getElementById("g-load").textContent = `FuelLoad: ${s.load}% | VE: ${s.ve_current}%`;
+        document.getElementById("g-xtau").textContent = `${s.m52_xtau_corr_pct > 0 ? "+" : ""}${s.m52_xtau_corr_pct}%`;
+        const hex = "0x" + (s.m52_status_flags || 0).toString(16).padStart(2, "0").toUpperCase();
+        document.getElementById("g-flags").textContent = hex;
+        const fTxt = [];
+        if (s.m52_status_flags & 1) fTxt.push("ITB-AN");
+        if (s.m52_status_flags & 2) fTxt.push("TPS-FAULT");
+        if (s.m52_status_flags & 4) fTxt.push("XTAU");
+        if (s.m52_status_flags & 16) fTxt.push("ITB-IGN/VVT");
+        if (s.m52_status_flags & 32) fTxt.push("REV-HYST");
+        document.getElementById("g-flags-txt").textContent = fTxt.join(" | ") || "Normal";
+      }
+
+      document.getElementById("cov-badge").textContent = `${st.tuned_cells}/${st.total_cells} células`;
+      const pills = document.querySelectorAll("#phases-row .phase-pill");
+      pills.forEach((el, idx) => {
+        const p = idx + 1;
+        el.classList.toggle("done", p < st.phase);
+        el.classList.toggle("current", p === st.phase);
+      });
+
+      const sw = st.itb_switchpoints || {};
+      const swKeys = Object.keys(sw);
+      document.getElementById("itb-switch-box").textContent = swKeys.length
+        ? "ITB Switchpoints (~90% Baro): " + swKeys.map(k => `${k} RPM → ${sw[k]}% TPS`).join(" | ")
+        : "ITB Switchpoints detectados: aguardando amostras ~90% Baro...";
+
+      const tr = st.transcript || [];
+      if (tr.length) {
+        document.getElementById("transcript-box").textContent =
+          tr.map(x => `[${x.t_sec.toFixed(1)}s] [${x.tag}] ${x.text}`).join("\n");
+      }
+
+      renderVeGrid(st);
+    }
+
+    async function refreshStatus() {
+      const st = await api("/api/status");
+      renderStatus(st);
+    }
+
+    function connectWs() {
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      ws = new WebSocket(`${proto}://${location.host}/ws/telemetry`);
+      const badge = document.getElementById("ws-badge");
+      ws.onopen = () => { badge.textContent = "WS: LIVE"; badge.className = "badge ok"; };
+      ws.onmessage = (ev) => { renderStatus(JSON.parse(ev.data)); };
+      ws.onclose = () => {
+        badge.textContent = "WS: RECONNECT";
+        badge.className = "badge warn";
+        setTimeout(connectWs, 1500);
+      };
+    }
+
+    loadPorts().then(refreshStatus).then(connectWs);
+  </script>
+</body>
+</html>

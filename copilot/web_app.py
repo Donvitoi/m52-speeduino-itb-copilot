@@ -1,0 +1,436 @@
+#!/usr/bin/env python3
+"""
+copilot/web_app.py
+M52 Virtual Tuner Co-Pilot — Local FastAPI + WebSocket server (127.0.0.1:8080).
+
+Modes:
+  - Mode 2 (DEFAULT): Standalone Super-AutoTune writing directly to Speeduino RAM
+                      (CRC32 202501.7, +/-8% clamp, 2D regularization, Snapshot/Undo, manual Burn).
+  - Mode 1: Transparent Serial-to-TCP Proxy (127.0.0.1:2000) for TunerStudio + VEAL.
+  - Mode 3: Offline MegaLogViewer .csv upload & analysis (with optional Colab GPU offload).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import tempfile
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set
+
+from fastapi import FastAPI, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from copilot.m52_copilot_engine import EngineConfig, M52TunerCoPilot, TelemetrySample
+from copilot.serial_tcp_proxy import SerialTCPProxy
+from copilot.speeduino_protocol import SpeeduinoCRCClient, list_serial_ports
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+class ModeRequest(BaseModel):
+    mode: int
+
+
+class ConnectRequest(BaseModel):
+    port: str = "sim://m52"
+    scenario: str = "drive_cycle"
+
+
+class VoiceRequest(BaseModel):
+    enabled: bool
+
+
+class BurnRequest(BaseModel):
+    confirm: bool = False
+
+
+class CopilotController:
+    def __init__(self) -> None:
+        self.mode: int = 2  # Mode 2 is DEFAULT
+        self.port: str = "sim://m52"
+        self.connected: bool = False
+        self.voice_enabled: bool = False
+        self.ecu_signature: str = ""
+        self.burn_count: int = 0
+        self.ram_write_count: int = 0
+        self.tcp_proxy_port: int = 2000
+        self.last_error: Optional[str] = None
+
+        self.copilot = M52TunerCoPilot(cfg=EngineConfig(), voice_enabled=False)
+        self.client: Optional[SpeeduinoCRCClient] = None
+        self.proxy: Optional[SerialTCPProxy] = None
+        self._poll_task: Optional[asyncio.Task[None]] = None
+        self._ws_clients: Set[WebSocket] = set()
+        self._t0 = time.monotonic()
+        self._last_csv_path: Optional[Path] = None
+        self._last_csv_analysis: Optional[Dict[str, Any]] = None
+
+    def get_status(self) -> Dict[str, Any]:
+        snap = self.copilot.snapshot_state()
+        snap.update({
+            "mode": self.mode,
+            "port": self.port,
+            "connected": self.connected,
+            "voice_enabled": self.voice_enabled,
+            "voice_available": self.copilot.voice.enabled or True,
+            "ecu_signature": self.ecu_signature,
+            "burn_count": self.burn_count,
+            "ram_write_count": self.ram_write_count,
+            "auto_burn": False,  # Strictly disabled by safety policy
+            "tcp_proxy": {
+                "host": "127.0.0.1",
+                "port": self.proxy.tcp_port if self.proxy else self.tcp_proxy_port,
+                "running": bool(self.proxy and self.proxy.is_running),
+                "active_clients": self.proxy.active_clients if self.proxy else 0,
+                "bytes_forwarded": self.proxy.bytes_forwarded if self.proxy else 0,
+            },
+            "last_error": self.last_error,
+            "csv_analysis": self._last_csv_analysis,
+        })
+        return snap
+
+    async def broadcast(self) -> None:
+        if not self._ws_clients:
+            return
+        payload = self.get_status()
+        dead: List[WebSocket] = []
+        for ws in list(self._ws_clients):
+            try:
+                await ws.send_json(payload)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self._ws_clients.discard(ws)
+
+    def set_voice(self, enabled: bool) -> None:
+        self.voice_enabled = enabled
+        self.copilot = M52TunerCoPilot(cfg=self.copilot.cfg, voice_enabled=enabled)
+
+    async def disconnect(self) -> None:
+        if self._poll_task is not None:
+            self._poll_task.cancel()
+            try:
+                await self._poll_task
+            except asyncio.CancelledError:
+                pass
+            self._poll_task = None
+        if self.proxy is not None:
+            await self.proxy.stop()
+            self.proxy = None
+        if self.client is not None:
+            self.client.close()
+            self.client = None
+        self.connected = False
+
+    async def set_mode(self, mode: int) -> None:
+        if mode not in (1, 2, 3):
+            raise HTTPException(status_code=400, detail="Mode must be 1, 2, or 3")
+        if self.mode != mode:
+            await self.disconnect()
+            self.mode = mode
+        await self.broadcast()
+
+    async def connect(self, port: str, scenario: str = "drive_cycle") -> None:
+        await self.disconnect()
+        self.port = port
+        self.last_error = None
+        self._t0 = time.monotonic()
+
+        if self.mode == 3:
+            raise HTTPException(status_code=400, detail="Switch to Mode 1 or Mode 2 before connecting ECU")
+
+        if self.mode == 2:
+            from copilot.speeduino_protocol import SimulatedSpeeduinoECU
+
+            sim = SimulatedSpeeduinoECU(scenario=scenario) if port.startswith("sim://") else None
+            client = SpeeduinoCRCClient(port=port, sim_ecu=sim)
+            await asyncio.to_thread(client.open)
+            sig, prod = await asyncio.to_thread(client.ping_signature)
+            ve_table, rpm_bins, load_bins = await asyncio.to_thread(client.read_ve_page)
+            self.client = client
+            self.ecu_signature = f"{prod or sig}"
+            self.copilot = M52TunerCoPilot(cfg=EngineConfig(), voice_enabled=self.voice_enabled)
+            self.copilot.load_ve_table(ve_table, rpm_bins=rpm_bins, load_bins=load_bins)
+            self.connected = True
+            self._poll_task = asyncio.create_task(self._poll_loop())
+        elif self.mode == 1:
+            from copilot.speeduino_protocol import SimulatedSpeeduinoECU
+
+            sim = SimulatedSpeeduinoECU(scenario=scenario) if port.startswith("sim://") else None
+            self.copilot = M52TunerCoPilot(cfg=EngineConfig(), voice_enabled=self.voice_enabled)
+            self.proxy = SerialTCPProxy(
+                port=port,
+                tcp_port=self.tcp_proxy_port,
+                on_sample=self._on_proxy_sample,
+                sim_ecu=sim,
+            )
+            await self.proxy.start()
+            self.ecu_signature = f"TCP Proxy 127.0.0.1:{self.proxy.tcp_port} -> {port}"
+            self.connected = True
+            self._poll_task = asyncio.create_task(self._proxy_broadcast_loop())
+        await self.broadcast()
+
+    def _on_proxy_sample(self, sample: TelemetrySample) -> None:
+        self.copilot.process_sample(sample)
+
+    async def _poll_loop(self) -> None:
+        try:
+            while self.connected and self.client is not None:
+                t_sec = time.monotonic() - self._t0
+                try:
+                    sample = await asyncio.to_thread(self.client.read_live_data, t_sec)
+                    self.copilot.process_sample(sample)
+                except Exception as exc:
+                    self.last_error = str(exc)
+                await self.broadcast()
+                await asyncio.sleep(0.1)
+        except asyncio.CancelledError:
+            pass
+
+    async def _proxy_broadcast_loop(self) -> None:
+        try:
+            while self.connected and self.proxy is not None:
+                await self.broadcast()
+                await asyncio.sleep(0.2)
+        except asyncio.CancelledError:
+            pass
+
+    async def apply_ve_ram(self) -> Dict[str, Any]:
+        if self.mode != 2:
+            raise HTTPException(status_code=400, detail="RAM write is only available in Mode 2 (Standalone Super-AutoTune)")
+        target_ve, changes, _ = self.copilot.compute_target_ve_table()
+        if self.connected and self.client is not None:
+            await asyncio.to_thread(self.client.write_ve_table_ram, target_ve)
+            self.ram_write_count += 1
+        self.copilot.apply_ve_to_local_state(target_ve, label=f"RAM Clamp ±8% ({len(changes)} cél.)")
+        await self.broadcast()
+        return {
+            "ok": True,
+            "changed_cells": len(changes),
+            "changes": changes,
+            "ram_write_count": self.ram_write_count,
+            "burn_count": self.burn_count,
+            "snapshot_count": len(self.copilot.ve_snapshots),
+        }
+
+    async def push_snapshot(self) -> Dict[str, Any]:
+        info = self.copilot.push_snapshot(label="Snapshot Manual")
+        await self.broadcast()
+        return {"ok": True, **info}
+
+    async def undo_ve(self) -> Dict[str, Any]:
+        restored = self.copilot.undo_ve()
+        if self.mode == 2 and self.connected and self.client is not None:
+            await asyncio.to_thread(self.client.write_ve_table_ram, restored)
+            self.ram_write_count += 1
+        await self.broadcast()
+        return {
+            "ok": True,
+            "snapshot_count": len(self.copilot.ve_snapshots),
+            "ram_write_count": self.ram_write_count,
+        }
+
+    async def burn_manual(self, confirm: bool) -> Dict[str, Any]:
+        if not confirm:
+            raise HTTPException(status_code=400, detail="Manual EEPROM burn requires explicit confirm=true")
+        if self.mode != 2 or not self.connected or self.client is None:
+            raise HTTPException(status_code=400, detail="Connect ECU in Mode 2 before burning EEPROM")
+        await asyncio.to_thread(self.client.burn_ve_page_manual)
+        self.burn_count += 1
+        self.copilot.last_burn_ts = time.time()
+        await self.broadcast()
+        return {"ok": True, "burn_count": self.burn_count, "last_burn_ts": self.copilot.last_burn_ts}
+
+    def analyze_csv_bytes(self, filename: str, raw_bytes: bytes) -> Dict[str, Any]:
+        text = raw_bytes.decode("utf-8", errors="ignore")
+        lines = text.splitlines()
+        if not lines:
+            raise HTTPException(status_code=400, detail="Empty CSV file")
+
+        tmp_dir = Path(tempfile.gettempdir()) / "m52_copilot_csv"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        saved_path = tmp_dir / Path(filename or "log.csv").name
+        saved_path.write_bytes(raw_bytes)
+        self._last_csv_path = saved_path
+
+        header_idx = next((i for i, l in enumerate(lines[:15]) if "RPM" in l and ("Time" in l or "TPS" in l)), 0)
+        delim = "\t" if "\t" in lines[header_idx] else (";" if ";" in lines[header_idx] else ",")
+        reader = csv.DictReader(lines[header_idx:], delimiter=delim)
+
+        def get_f(row: Dict[str, str], keys: List[str], default: float = 0.0) -> float:
+            for k in keys:
+                if k in row and row[k] not in (None, ""):
+                    try:
+                        return float(row[k].replace(",", "."))
+                    except ValueError:
+                        pass
+            return default
+
+        offline = M52TunerCoPilot(cfg=EngineConfig(), voice_enabled=False)
+        rows_processed = 0
+        for row in reader:
+            rpm = get_f(row, ["RPM", "rpm"], -1.0)
+            if rpm < 0:
+                continue
+            pw = get_f(row, ["PW", "PW1", "PulseWidth"], 2.5)
+            offline.process_sample(TelemetrySample(
+                t_sec=get_f(row, ["Time", "time"], rows_processed * 0.05),
+                rpm=rpm,
+                map_kpa=get_f(row, ["MAP", "map"], 35.0),
+                baro_kpa=get_f(row, ["Baro", "Barometer", "baro"], 92.0),
+                tps=get_f(row, ["TPS", "tps"], 0.0),
+                afr=get_f(row, ["AFR", "O2", "AFR1"], 14.7),
+                afr_target=get_f(row, ["AFR Target", "AFRTarget", "afrTarget"], 14.7),
+                clt=get_f(row, ["CLT", "Coolant", "coolant"], 85.0),
+                iat=get_f(row, ["IAT", "MAT", "iat"], 35.0),
+                load=get_f(row, ["FuelLoad", "Fuel Load", "MAP"], 35.0),
+                ve_current=get_f(row, ["VE", "VE1"], 60.0),
+                pw_ms=pw,
+                dfco_active=(pw <= 0.15),
+                ego_corr=get_f(row, ["Gego", "EGO cor"], 100.0),
+                accel_enrich=get_f(row, ["Accel Enrich", "Gae"], 100.0),
+                vvt_duty=get_f(row, ["VVT1 Duty", "VVT Duty"], 0.0),
+                battery_v=get_f(row, ["Battery V", "Batt V"], 13.8),
+            ))
+            rows_processed += 1
+
+        report = offline.generate_report()
+        snap = offline.snapshot_state()
+        self._last_csv_analysis = {
+            "filename": Path(filename or "log.csv").name,
+            "rows_processed": rows_processed,
+            "tuned_cells": snap["tuned_cells"],
+            "report": report,
+            "sample_cnt": snap["sample_cnt"],
+            "smooth_delta": snap["smooth_delta"],
+            "itb_switchpoints": snap["itb_switchpoints"],
+            "alert_keys": snap["alert_keys"],
+        }
+        return self._last_csv_analysis
+
+
+controller = CopilotController()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    try:
+        yield
+    finally:
+        await controller.disconnect()
+
+
+app = FastAPI(title="M52 Virtual Tuner Co-Pilot v3", lifespan=lifespan)
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.get("/", response_class=HTMLResponse)
+async def index():
+    idx = STATIC_DIR / "index.html"
+    if not idx.exists():
+        return HTMLResponse("<h1>M52 Virtual Tuner Co-Pilot</h1><p>index.html not found.</p>")
+    return FileResponse(idx)
+
+
+@app.get("/api/status")
+async def api_status():
+    return controller.get_status()
+
+
+@app.get("/api/ports")
+async def api_ports():
+    return {"ports": list_serial_ports()}
+
+
+@app.post("/api/mode")
+async def api_mode(req: ModeRequest):
+    await controller.set_mode(req.mode)
+    return {"ok": True, "mode": controller.mode}
+
+
+@app.post("/api/connect")
+async def api_connect(req: ConnectRequest):
+    await controller.connect(req.port, scenario=req.scenario)
+    return {"ok": True, "status": controller.get_status()}
+
+
+@app.post("/api/disconnect")
+async def api_disconnect():
+    await controller.disconnect()
+    await controller.broadcast()
+    return {"ok": True}
+
+
+@app.post("/api/voice")
+async def api_voice(req: VoiceRequest):
+    controller.set_voice(req.enabled)
+    await controller.broadcast()
+    return {"ok": True, "voice_enabled": controller.voice_enabled}
+
+
+@app.post("/api/ve/apply-ram")
+async def api_apply_ram():
+    return await controller.apply_ve_ram()
+
+
+@app.post("/api/ve/snapshot")
+async def api_snapshot():
+    return await controller.push_snapshot()
+
+
+@app.post("/api/ve/undo")
+async def api_undo():
+    return await controller.undo_ve()
+
+
+@app.post("/api/ve/burn")
+async def api_burn(req: BurnRequest):
+    return await controller.burn_manual(confirm=req.confirm)
+
+
+@app.post("/api/csv/upload")
+async def api_csv_upload(file: UploadFile = File(...)):
+    raw = await file.read()
+    res = controller.analyze_csv_bytes(file.filename or "log.csv", raw)
+    await controller.broadcast()
+    return res
+
+
+@app.post("/api/csv/colab-analyze")
+async def api_csv_colab_analyze():
+    if controller._last_csv_path is None or not controller._last_csv_path.exists():
+        raise HTTPException(status_code=400, detail="Upload a CSV log first in Mode 3")
+    try:
+        from colab.offload_client import ColabOffloadClient
+
+        cli = ColabOffloadClient()
+        res = await asyncio.to_thread(cli.analyze_csv, str(controller._last_csv_path))
+        return {
+            "ok": True,
+            "model": res.model,
+            "elapsed_sec": round(res.elapsed_sec, 2),
+            "tokens_per_sec": round(res.tokens_per_sec, 1),
+            "analysis": res.content,
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Colab GPU offload unavailable: {exc}")
+
+
+@app.websocket("/ws/telemetry")
+async def ws_telemetry(ws: WebSocket):
+    await ws.accept()
+    controller._ws_clients.add(ws)
+    try:
+        await ws.send_json(controller.get_status())
+        while True:
+            await ws.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        controller._ws_clients.discard(ws)
