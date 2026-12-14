@@ -54,6 +54,15 @@ class TutorialPhaseRequest(BaseModel):
     phase: int
 
 
+class TableApplyRequest(BaseModel):
+    table_id: str
+
+
+class MultiBurnRequest(BaseModel):
+    confirm: bool = False
+    pages: Optional[List[int]] = None
+
+
 class CopilotController:
     def __init__(self) -> None:
         self.mode: int = 2  # Mode 2 is DEFAULT
@@ -63,6 +72,7 @@ class CopilotController:
         self.ecu_signature: str = ""
         self.burn_count: int = 0
         self.ram_write_count: int = 0
+        self.dirty_pages: Set[int] = set()
         self.tcp_proxy_port: int = 2000
         self.last_error: Optional[str] = None
 
@@ -89,6 +99,7 @@ class CopilotController:
             "ecu_signature": self.ecu_signature,
             "burn_count": self.burn_count,
             "ram_write_count": self.ram_write_count,
+            "dirty_pages": sorted(self.dirty_pages),
             "auto_burn": False,  # Strictly disabled by safety policy
             "tcp_proxy": {
                 "host": "127.0.0.1",
@@ -120,6 +131,112 @@ class CopilotController:
             self.voice_enabled = enabled
             self.copilot.voice.set_enabled(enabled)
 
+    async def apply_table_ram(self, table_id: str) -> Dict[str, Any]:
+        valid = {"itb_switch", "nl_tps", "charge_temp", "xtau", "ego_delay", "ign", "vvt", "all_m52"}
+        if table_id not in valid:
+            raise HTTPException(status_code=400, detail=f"Unknown table_id '{table_id}'")
+        if self.mode != 2:
+            raise HTTPException(status_code=400, detail="Multi-table RAM writes require Mode 2")
+
+        p15_ids = {"itb_switch", "nl_tps", "charge_temp", "xtau", "ego_delay", "all_m52"}
+        async with self._op_lock:
+            with self._state_lock:
+                mt = self.copilot.multitable
+                if table_id in p15_ids and self.connected and not mt.page15_writable:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Page 15 bloqueada nesta ECU ({self.ecu_signature}). Grave o firmware 2025.01.7 M52 v3 e carregue Stage A/B antes.",
+                    )
+                props = mt.compute_proposals()["proposed"]
+                new_p15 = mt.build_patched_page15(table_id) if table_id in p15_ids else None
+                new_ign = props["ign"] if table_id == "ign" else None
+                new_vvt = props["vvt"] if table_id == "vvt" else None
+
+            if self.connected and self.client is not None:
+                if new_p15 is not None:
+                    await asyncio.to_thread(self.client.write_m52_page15_ram, new_p15)
+                    self.ram_write_count += 1
+                    self.dirty_pages.add(15)
+                if new_ign is not None:
+                    await asyncio.to_thread(self.client.write_ign_table_ram, new_ign)
+                    self.ram_write_count += 1
+                    self.dirty_pages.add(3)
+                if new_vvt is not None:
+                    await asyncio.to_thread(self.client.write_vvt_table_ram, new_vvt)
+                    self.ram_write_count += 1
+                    self.dirty_pages.add(7)
+
+            with self._state_lock:
+                mt = self.copilot.multitable
+                mt.push_snapshot(label=f"Pre-{table_id}")
+                if new_p15 is not None:
+                    mt.page15_cfg = new_p15
+                if new_ign is not None:
+                    mt.ign_table = [row[:] for row in new_ign]
+                if new_vvt is not None:
+                    mt.vvt_table = [row[:] for row in new_vvt]
+
+        await self.broadcast()
+        return {
+            "ok": True,
+            "table_id": table_id,
+            "dirty_pages": sorted(self.dirty_pages),
+            "ram_write_count": self.ram_write_count,
+            "burn_count": self.burn_count,
+        }
+
+    async def undo_all_tables(self) -> Dict[str, Any]:
+        async with self._op_lock:
+            with self._state_lock:
+                ve_restored = self.copilot.undo_ve()
+                mt_snap = self.copilot.multitable.undo()
+                p15_writable = self.copilot.multitable.page15_writable
+                ign_loaded = self.copilot.multitable.ign_loaded
+                vvt_loaded = self.copilot.multitable.vvt_loaded
+            if self.mode == 2 and self.connected and self.client is not None:
+                await asyncio.to_thread(self.client.write_ve_table_ram, ve_restored)
+                self.ram_write_count += 1
+                if ign_loaded:
+                    await asyncio.to_thread(self.client.write_ign_table_ram, mt_snap["ign"])
+                    self.ram_write_count += 1
+                if vvt_loaded:
+                    await asyncio.to_thread(self.client.write_vvt_table_ram, mt_snap["vvt"])
+                    self.ram_write_count += 1
+                if p15_writable:
+                    await asyncio.to_thread(self.client.write_m52_page15_ram, mt_snap["page15"])
+                    self.ram_write_count += 1
+        await self.broadcast()
+        return {"ok": True, "ram_write_count": self.ram_write_count, "dirty_pages": sorted(self.dirty_pages)}
+
+    async def burn_tables_manual(self, confirm: bool, pages: Optional[List[int]] = None) -> Dict[str, Any]:
+        if not confirm:
+            raise HTTPException(status_code=400, detail="Manual EEPROM burn requires explicit confirm=true")
+        async with self._op_lock:
+            if self.mode != 2 or not self.connected or self.client is None:
+                raise HTTPException(status_code=400, detail="Connect ECU in Mode 2 before burning EEPROM")
+            with self._state_lock:
+                last_s = self.copilot.last_sample
+            if last_s is not None and 0 < last_s.free_ram_bytes < self.copilot.cfg.min_free_ram_bytes:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Refused EEPROM Burn: ECU freeRAM too low ({last_s.free_ram_bytes} B < {self.copilot.cfg.min_free_ram_bytes} B)",
+                )
+            target_pages = sorted(set(pages) if pages else (self.dirty_pages or {2}))
+            for pg in target_pages:
+                if pg not in (2, 3, 7, 15):
+                    raise HTTPException(status_code=400, detail=f"Unsupported burn page {pg}")
+                if pg == 15 and not self.copilot.multitable.page15_writable:
+                    raise HTTPException(status_code=409, detail="Refused Page 15 burn on non-v3 firmware")
+            for pg in target_pages:
+                await asyncio.to_thread(self.client.burn_page_manual, pg)
+                self.dirty_pages.discard(pg)
+                self.burn_count += 1
+            with self._state_lock:
+                self.copilot.last_burn_ts = time.time()
+                burn_ts = self.copilot.last_burn_ts
+        await self.broadcast()
+        return {"ok": True, "burned_pages": target_pages, "burn_count": self.burn_count, "last_burn_ts": burn_ts}
+
     def set_tutorial_phase(self, phase: int) -> None:
         if phase < 1 or phase > 6:
             raise HTTPException(status_code=400, detail="Phase must be between 1 and 6")
@@ -145,6 +262,7 @@ class CopilotController:
             self.client.close()
             self.client = None
         self.connected = False
+        self.dirty_pages.clear()
 
     async def set_mode(self, mode: int) -> None:
         if mode not in (1, 2, 3):
@@ -175,14 +293,47 @@ class CopilotController:
                         await asyncio.to_thread(client.open)
                         sig, prod = await asyncio.to_thread(client.ping_signature)
                         ve_table, rpm_bins, load_bins = await asyncio.to_thread(client.read_ve_page)
+                        try:
+                            ign_table, ign_rpm, ign_load = await asyncio.to_thread(client.read_ign_page)
+                        except Exception:
+                            ign_table, ign_rpm, ign_load = None, None, None
+                        try:
+                            vvt_table, vvt_rpm, vvt_load = await asyncio.to_thread(client.read_vvt_page)
+                        except Exception:
+                            vvt_table, vvt_rpm, vvt_load = None, None, None
+                        p15_cfg = None
+                        p15_writable = False
+                        p15_note = ""
+                        ecu_sig_str = f"{prod or sig}"
+                        is_v3_fw = "2025.01.7" in ecu_sig_str
+                        try:
+                            p15_cfg = await asyncio.to_thread(client.read_m52_page15)
+                            erased = p15_cfg.is_erased_or_uninitialized()
+                            p15_writable = bool(is_v3_fw and not erased)
+                            if is_v3_fw and erased:
+                                p15_note = "2025.01.7 detectada mas Page 15 zerada/apagada: carregue Stage A ou B antes de otimizar Page 15."
+                        except Exception:
+                            p15_cfg = None
                     except Exception:
                         client.close()
                         raise
                     self.client = client
-                    self.ecu_signature = f"{prod or sig}"
+                    self.ecu_signature = ecu_sig_str
+                    self.dirty_pages.clear()
                     with self._state_lock:
                         self.copilot = M52TunerCoPilot(cfg=EngineConfig(), voice_enabled=self.voice_enabled)
                         self.copilot.load_ve_table(ve_table, rpm_bins=rpm_bins, load_bins=load_bins)
+                        self.copilot.multitable.load_tables(
+                            page15_cfg=p15_cfg,
+                            page15_writable=p15_writable,
+                            page15_note=p15_note,
+                            ign_table=ign_table,
+                            ign_rpm_bins=[float(x) for x in ign_rpm] if ign_rpm else None,
+                            ign_load_bins=ign_load,
+                            vvt_table=vvt_table,
+                            vvt_rpm_bins=[float(x) for x in vvt_rpm] if vvt_rpm else None,
+                            vvt_load_bins=vvt_load,
+                        )
                     self.connected = True
                     self._poll_task = asyncio.create_task(self._poll_loop())
                 elif self.mode == 1:
@@ -247,6 +398,7 @@ class CopilotController:
             if self.connected and self.client is not None:
                 await asyncio.to_thread(self.client.write_ve_table_ram, target_ve)
                 self.ram_write_count += 1
+                self.dirty_pages.add(2)
             with self._state_lock:
                 self.copilot.apply_ve_to_local_state(target_ve, label=f"RAM Clamp ±8% ({len(changes)} cél.)")
                 snap_count = len(self.copilot.ve_snapshots)
@@ -274,6 +426,7 @@ class CopilotController:
             if self.mode == 2 and self.connected and self.client is not None:
                 await asyncio.to_thread(self.client.write_ve_table_ram, restored)
                 self.ram_write_count += 1
+                self.dirty_pages.add(2)
         await self.broadcast()
         return {
             "ok": True,
@@ -295,6 +448,7 @@ class CopilotController:
                     detail=f"Refused EEPROM Burn: ECU freeRAM too low ({last_s.free_ram_bytes} B < {self.copilot.cfg.min_free_ram_bytes} B)",
                 )
             await asyncio.to_thread(self.client.burn_ve_page_manual)
+            self.dirty_pages.discard(2)
             self.burn_count += 1
             with self._state_lock:
                 self.copilot.last_burn_ts = time.time()
@@ -448,6 +602,21 @@ async def api_undo():
 @app.post("/api/ve/burn")
 async def api_burn(req: BurnRequest):
     return await controller.burn_manual(confirm=req.confirm)
+
+
+@app.post("/api/tables/apply-ram")
+async def api_tables_apply_ram(req: TableApplyRequest):
+    return await controller.apply_table_ram(req.table_id)
+
+
+@app.post("/api/tables/undo")
+async def api_tables_undo():
+    return await controller.undo_all_tables()
+
+
+@app.post("/api/tables/burn")
+async def api_tables_burn(req: MultiBurnRequest):
+    return await controller.burn_tables_manual(confirm=req.confirm, pages=req.pages)
 
 
 @app.post("/api/tutorial/phase")

@@ -33,6 +33,7 @@ import serial
 from serial.tools import list_ports
 
 from copilot.m52_copilot_engine import TelemetrySample
+from copilot.m52_multitable_optimizer import M52Page15Config
 
 SERIAL_RC_OK = 0x00
 SERIAL_RC_BURN_OK = 0x04
@@ -42,13 +43,30 @@ SERIAL_RC_UKWN_ERR = 0x83
 SERIAL_RC_RANGE_ERR = 0x84
 SERIAL_RC_BUSY_ERR = 0x85
 
-VE_PAGE_NUM = 2
 CONFIG2_PAGE_NUM = 1
+VE_PAGE_NUM = 2
+IGN_PAGE_NUM = 3
+CONFIG6_PAGE_NUM = 6
+VVT_PAGE_NUM = 7
+M52_PAGE_NUM = 15
+
 FUEL_ALGO_OFFSET = 37
+IGN_ALGO_OFFSET = 26
+VVT_LOAD_SRC_OFFSET = 6
 VE_TABLE_BYTES = 256
 RPM_BINS_OFFSET = 256
 LOAD_BINS_OFFSET = 272
 VE_PAGE_SIZE = 288
+IGN_PAGE_SIZE = 288
+IGN_OFFSET_DEG = 40
+VVT_PAGE_SIZE = 240
+VVT_TABLE_OFFSET = 80
+VVT_TABLE_BYTES = 64
+VVT_RPM_OFFSET = 144
+VVT_LOAD_OFFSET = 152
+M52_PAGE_SIZE = 256
+M52_CFG_OFFSET = 106
+M52_CFG_SIZE = 94
 
 
 def encode_crc_frame(payload: bytes) -> bytes:
@@ -96,6 +114,7 @@ def decode_live_data(buf: bytes, t_sec: float, fuel_load_scale: float = 1.0) -> 
     ve_current = float(buf[19])
     afr_target = float(buf[21]) * 0.1
     tps_dot = float(struct.unpack_from("<h", buf, 22)[0])
+    advance_deg = float(struct.unpack_from("<b", buf, 24)[0])
     tps = float(buf[25]) * 0.5
     free_ram_bytes = int(struct.unpack_from("<H", buf, 28)[0])
     status2 = buf[32]
@@ -109,8 +128,12 @@ def decode_live_data(buf: bytes, t_sec: float, fuel_load_scale: float = 1.0) -> 
     status3 = buf[84]
     reset_prevent_active = bool(status3 & (1 << 0))
     fuel_load = float(struct.unpack_from("<h", buf, 86)[0]) * fuel_load_scale
+    ign_load = float(struct.unpack_from("<h", buf, 88)[0])
     map_dot = float(struct.unpack_from("<h", buf, 93)[0])
     vvt1_duty = float(buf[98]) * 0.5
+    knock_active = bool(buf[127] & (1 << 3)) if len(buf) >= 130 else False
+    knock_count = int(buf[128]) if len(buf) >= 130 else 0
+    knock_retard = float(buf[129]) if len(buf) >= 130 else 0.0
 
     m52_itb_load = 0.0
     m52_charge_temp = iat_c
@@ -148,6 +171,11 @@ def decode_live_data(buf: bytes, t_sec: float, fuel_load_scale: float = 1.0) -> 
         tps_adc=tps_adc,
         reset_prevent_active=reset_prevent_active,
         has_sync=has_sync,
+        advance_deg=advance_deg,
+        ign_load=ign_load,
+        knock_count=knock_count,
+        knock_retard=knock_retard,
+        knock_active=knock_active,
         m52_itb_load=m52_itb_load,
         m52_charge_temp=m52_charge_temp,
         m52_xtau_corr_pct=m52_xtau_corr,
@@ -216,6 +244,40 @@ class SimulatedSpeeduinoECU:
             self.page2_ram[LOAD_BINS_OFFSET + idx] = int(round(lv / 2.0))
         self.page2_eeprom = bytearray(self.page2_ram)
 
+        # Page 3 (Ignition 288 B: 16x16 advance+40 + 16 rpmBins + 16 ignLoadBins)
+        self.page3_ram = bytearray(IGN_PAGE_SIZE)
+        for li in range(16):
+            for ri in range(16):
+                deg = int(min(36, max(16, 16 + ri * 1.1 - max(0, li - 6) * 1.1)))
+                self.page3_ram[li * 16 + ri] = deg + IGN_OFFSET_DEG
+        for idx, rv in enumerate(rpm_bins):
+            self.page3_ram[RPM_BINS_OFFSET + idx] = rv // 100
+        for idx, lv in enumerate(load_bins):
+            self.page3_ram[LOAD_BINS_OFFSET + idx] = int(round(lv / 2.0))
+        self.page3_eeprom = bytearray(self.page3_ram)
+
+        # Page 6 (128 B): vvtLoadSource = MAP (0)
+        self.page6_ram = bytearray(128)
+
+        # Page 7 (240 B): 8x8 VVT (offsets 80..143) + bins (144..159)
+        self.page7_ram = bytearray(VVT_PAGE_SIZE)
+        vvt_rpms = [900, 1000, 2000, 3000, 4000, 4100, 5000, 6000]
+        vvt_loads = [20, 30, 40, 50, 60, 70, 80, 100]
+        for li in range(8):
+            for ri in range(8):
+                on = (li >= 4 and 1 <= ri <= 4)
+                self.page7_ram[VVT_TABLE_OFFSET + li * 8 + ri] = 200 if on else 0
+        for idx, rv in enumerate(vvt_rpms):
+            self.page7_ram[VVT_RPM_OFFSET + idx] = rv // 100
+        for idx, lv in enumerate(vvt_loads):
+            self.page7_ram[VVT_LOAD_OFFSET + idx] = int(round(lv / 2.0))
+        self.page7_eeprom = bytearray(self.page7_ram)
+
+        # Page 15 (256 B): M52 v3 advanced parameters at bytes 106..199
+        self.page15_ram = bytearray(M52_PAGE_SIZE)
+        self.page15_ram[M52_CFG_OFFSET:M52_CFG_OFFSET + M52_CFG_SIZE] = M52Page15Config().to_bytes()
+        self.page15_eeprom = bytearray(self.page15_ram)
+
     def _build_live_bytes(self) -> bytearray:
         t = time.monotonic() - self.t0
         phase = t % 24.0
@@ -281,7 +343,9 @@ class SimulatedSpeeduinoECU:
         struct.pack_into("<H", buf, 76, int(pw_uS))
         buf[84] = 0x01  # resetLockOn
         struct.pack_into("<h", buf, 86, int(load))
+        struct.pack_into("<h", buf, 88, int(map_kpa))
         struct.pack_into("<h", buf, 93, 0)  # MAPdot
+        buf[24] = 22
         buf[98] = 200 if (1500 <= rpm <= 4800 and tps >= 5.0) else 0
         # 4 M52 v3 channels
         buf[130] = int(load)
@@ -309,26 +373,47 @@ class SimulatedSpeeduinoECU:
             page = struct.unpack_from(">H", payload, 1)[0]
             offset = struct.unpack_from("<H", payload, 3)[0]
             length = struct.unpack_from("<H", payload, 5)[0]
-            if page == CONFIG2_PAGE_NUM and offset + length <= len(self.page1_ram):
-                return bytes([SERIAL_RC_OK]) + bytes(self.page1_ram[offset:offset + length])
-            if page == VE_PAGE_NUM and offset + length <= VE_PAGE_SIZE:
-                return bytes([SERIAL_RC_OK]) + bytes(self.page2_ram[offset:offset + length])
+            page_map = {
+                CONFIG2_PAGE_NUM: self.page1_ram,
+                VE_PAGE_NUM: self.page2_ram,
+                IGN_PAGE_NUM: self.page3_ram,
+                CONFIG6_PAGE_NUM: self.page6_ram,
+                VVT_PAGE_NUM: self.page7_ram,
+                M52_PAGE_NUM: self.page15_ram,
+            }
+            buf = page_map.get(page)
+            if buf is not None and offset + length <= len(buf):
+                return bytes([SERIAL_RC_OK]) + bytes(buf[offset:offset + length])
             return bytes([SERIAL_RC_RANGE_ERR])
         if cmd == "M" and len(payload) >= 7:
             page = struct.unpack_from(">H", payload, 1)[0]
             offset = struct.unpack_from("<H", payload, 3)[0]
             length = struct.unpack_from("<H", payload, 5)[0]
             data = payload[7:7 + length]
-            if page != VE_PAGE_NUM or len(data) != length or offset + length > VE_PAGE_SIZE:
+            ram_map = {
+                VE_PAGE_NUM: self.page2_ram,
+                IGN_PAGE_NUM: self.page3_ram,
+                VVT_PAGE_NUM: self.page7_ram,
+                M52_PAGE_NUM: self.page15_ram,
+            }
+            buf = ram_map.get(page)
+            if buf is None or len(data) != length or offset + length > len(buf):
                 return bytes([SERIAL_RC_RANGE_ERR])
-            self.page2_ram[offset:offset + length] = data
+            buf[offset:offset + length] = data
             self.ram_write_count += 1
             return bytes([SERIAL_RC_OK])
         if cmd == "b" and len(payload) >= 3:
             page = struct.unpack_from(">H", payload, 1)[0]
-            if page != VE_PAGE_NUM:
+            burn_map = {
+                VE_PAGE_NUM: (self.page2_ram, self.page2_eeprom),
+                IGN_PAGE_NUM: (self.page3_ram, self.page3_eeprom),
+                VVT_PAGE_NUM: (self.page7_ram, self.page7_eeprom),
+                M52_PAGE_NUM: (self.page15_ram, self.page15_eeprom),
+            }
+            pair = burn_map.get(page)
+            if pair is None:
                 return bytes([SERIAL_RC_RANGE_ERR])
-            self.page2_eeprom[:] = self.page2_ram[:]
+            pair[1][:] = pair[0][:]
             self.burn_count += 1
             return bytes([SERIAL_RC_BURN_OK])
         return bytes([SERIAL_RC_UKWN_ERR])
@@ -469,62 +554,128 @@ class SpeeduinoCRCClient:
             raise RuntimeError(f"liveData 'r\\x30' failed: rc=0x{resp[0]:02x}" if resp else "Empty liveData")
         return decode_live_data(resp[1:], t_sec=t_sec, fuel_load_scale=self._fuel_load_feedback_scale)
 
+    def read_page_raw(self, page: int, offset: int, length: int) -> bytes:
+        buf = bytearray()
+        chunk_size = 64
+        pos = 0
+        while pos < length:
+            ln = min(chunk_size, length - pos)
+            cmd = b"p" + struct.pack(">H", page) + struct.pack("<H", offset + pos) + struct.pack("<H", ln)
+            resp = self.send_command(cmd)
+            if not resp or resp[0] != SERIAL_RC_OK:
+                raise RuntimeError(f"Page {page} read failed at offset {offset + pos}: {resp!r}")
+            buf.extend(resp[1:])
+            pos += ln
+        return bytes(buf)
+
+    def write_page_ram_raw(self, page: int, offset: int, data: bytes) -> None:
+        chunk_size = 64
+        pos = 0
+        while pos < len(data):
+            chunk = data[pos:pos + chunk_size]
+            cmd = (
+                b"M"
+                + struct.pack(">H", page)
+                + struct.pack("<H", offset + pos)
+                + struct.pack("<H", len(chunk))
+                + chunk
+            )
+            resp = self.send_command(cmd)
+            if not resp or resp[0] != SERIAL_RC_OK:
+                raise RuntimeError(f"Page {page} RAM write failed at offset {offset + pos}: {resp!r}")
+            pos += len(chunk)
+
+    def burn_page_manual(self, page: int) -> None:
+        """Explicitly burn one page RAM -> EEPROM ('b' command). Only call on explicit user confirmation."""
+        cmd = b"b" + struct.pack(">H", page)
+        resp = self.send_command(cmd)
+        if not resp or resp[0] != SERIAL_RC_BURN_OK:
+            raise RuntimeError(f"Manual burn on page {page} failed: {resp!r}")
+
     def read_ve_page(self) -> Tuple[List[List[int]], List[int], List[int]]:
         """Read Page 2 (288 bytes) + Page 1 fuelAlgorithm: returns (16x16 ve_table, 16 rpm_bins, 16 load_bins)."""
         load_scale = 2.0
         self._fuel_load_feedback_scale = 1.0
         try:
-            algo_cmd = b"p" + struct.pack(">H", CONFIG2_PAGE_NUM) + struct.pack("<H", FUEL_ALGO_OFFSET) + struct.pack("<H", 1)
-            algo_resp = self.send_command(algo_cmd)
-            if algo_resp and algo_resp[0] == SERIAL_RC_OK and len(algo_resp) >= 2:
-                algo = algo_resp[1] & 0x07
-                is_map_or_imap = algo in (0, 2)
-                load_scale = 2.0 if is_map_or_imap else 0.5
-                self._fuel_load_feedback_scale = 1.0 if is_map_or_imap else 0.25
+            algo_b = self.read_page_raw(CONFIG2_PAGE_NUM, FUEL_ALGO_OFFSET, 1)
+            algo = algo_b[0] & 0x07
+            is_map_or_imap = algo in (0, 2)
+            load_scale = 2.0 if is_map_or_imap else 0.5
+            self._fuel_load_feedback_scale = 1.0 if is_map_or_imap else 0.25
         except Exception:
             load_scale = 2.0
             self._fuel_load_feedback_scale = 1.0
 
-        buf = bytearray()
-        chunk_size = 64
-        for offset in range(0, VE_PAGE_SIZE, chunk_size):
-            ln = min(chunk_size, VE_PAGE_SIZE - offset)
-            cmd = b"p" + struct.pack(">H", VE_PAGE_NUM) + struct.pack("<H", offset) + struct.pack("<H", ln)
-            resp = self.send_command(cmd)
-            if not resp or resp[0] != SERIAL_RC_OK:
-                raise RuntimeError(f"Page read failed at offset {offset}: {resp!r}")
-            buf.extend(resp[1:])
+        buf = self.read_page_raw(VE_PAGE_NUM, 0, VE_PAGE_SIZE)
         ve_table = [[int(buf[li * 16 + ri]) for ri in range(16)] for li in range(16)]
         rpm_bins = [int(buf[RPM_BINS_OFFSET + i]) * 100 for i in range(16)]
         load_bins = [int(round(buf[LOAD_BINS_OFFSET + i] * load_scale)) for i in range(16)]
         return ve_table, rpm_bins, load_bins
 
+    def read_ign_page(self) -> Tuple[List[List[int]], List[int], List[float]]:
+        """Read Page 3 (288 bytes) + Page 1 ignAlgorithm: returns (16x16 advance deg, 16 rpm_bins, 16 load_bins)."""
+        load_scale = 2.0
+        try:
+            b = self.read_page_raw(CONFIG2_PAGE_NUM, IGN_ALGO_OFFSET, 1)[0]
+            algo = (b >> 4) & 0x07
+            load_scale = 2.0 if algo in (0, 2) else 0.5
+        except Exception:
+            load_scale = 2.0
+        buf = self.read_page_raw(IGN_PAGE_NUM, 0, IGN_PAGE_SIZE)
+        ign_table = [[int(buf[li * 16 + ri]) - IGN_OFFSET_DEG for ri in range(16)] for li in range(16)]
+        rpm_bins = [int(buf[RPM_BINS_OFFSET + i]) * 100 for i in range(16)]
+        load_bins = [float(round(buf[LOAD_BINS_OFFSET + i] * load_scale, 1)) for i in range(16)]
+        return ign_table, rpm_bins, load_bins
+
+    def write_ign_table_ram(self, table_16x16: List[List[int]]) -> None:
+        flat = bytes(
+            max(0, min(255, int(round(table_16x16[li][ri])) + IGN_OFFSET_DEG))
+            for li in range(16) for ri in range(16)
+        )
+        self.write_page_ram_raw(IGN_PAGE_NUM, 0, flat)
+
+    def read_vvt_page(self) -> Tuple[List[List[float]], List[int], List[float]]:
+        """Read Page 7 VVT 8x8 table (offsets 80..159) + Page 6 vvtLoadSource."""
+        load_scale = 2.0
+        try:
+            b = self.read_page_raw(CONFIG6_PAGE_NUM, VVT_LOAD_SRC_OFFSET, 1)[0]
+            src = (b >> 2) & 0x03
+            load_scale = 2.0 if src == 0 else 0.5
+        except Exception:
+            load_scale = 2.0
+        buf = self.read_page_raw(VVT_PAGE_NUM, VVT_TABLE_OFFSET, 80)
+        vvt_table = [[round(buf[li * 8 + ri] * 0.5, 1) for ri in range(8)] for li in range(8)]
+        rpm_bins = [int(buf[64 + i]) * 100 for i in range(8)]
+        load_bins = [float(round(buf[72 + i] * load_scale, 1)) for i in range(8)]
+        return vvt_table, rpm_bins, load_bins
+
+    def write_vvt_table_ram(self, table_8x8: List[List[float]]) -> None:
+        flat = bytes(
+            max(0, min(200, int(round(table_8x8[li][ri] * 2.0))))
+            for li in range(8) for ri in range(8)
+        )
+        self.write_page_ram_raw(VVT_PAGE_NUM, VVT_TABLE_OFFSET, flat)
+
+    def read_m52_page15(self) -> M52Page15Config:
+        raw = self.read_page_raw(M52_PAGE_NUM, M52_CFG_OFFSET, M52_CFG_SIZE)
+        return M52Page15Config.from_bytes(raw)
+
+    def write_m52_page15_ram(self, cfg: M52Page15Config) -> None:
+        self.write_page_ram_raw(M52_PAGE_NUM, M52_CFG_OFFSET, cfg.to_bytes())
+
     def write_ve_chunk(self, offset: int, data: bytes) -> None:
         """Write bytes to Page 2 RAM ONLY (command 'M'). Does NOT burn EEPROM."""
         if offset < 0 or offset + len(data) > VE_TABLE_BYTES:
             raise ValueError(f"VE RAM write out of bounds: offset={offset}, len={len(data)}")
-        cmd = (
-            b"M"
-            + struct.pack(">H", VE_PAGE_NUM)
-            + struct.pack("<H", offset)
-            + struct.pack("<H", len(data))
-            + data
-        )
-        resp = self.send_command(cmd)
-        if not resp or resp[0] != SERIAL_RC_OK:
-            raise RuntimeError(f"VE RAM write failed at offset {offset}: {resp!r}")
+        self.write_page_ram_raw(VE_PAGE_NUM, offset, data)
 
     def write_ve_table_ram(self, table_16x16: List[List[int]]) -> None:
         """Write full 16x16 VE table to RAM in 64-byte chunks (NEVER auto-burns)."""
         if len(table_16x16) != 16 or any(len(row) != 16 for row in table_16x16):
             raise ValueError("VE table must be 16x16")
         flat = bytes(max(1, min(255, int(round(table_16x16[li][ri])))) for li in range(16) for ri in range(16))
-        for offset in range(0, VE_TABLE_BYTES, 64):
-            self.write_ve_chunk(offset, flat[offset:offset + 64])
+        self.write_page_ram_raw(VE_PAGE_NUM, 0, flat)
 
     def burn_ve_page_manual(self) -> None:
         """Explicitly burn Page 2 RAM -> EEPROM ('b' command). Only call on explicit user confirmation."""
-        cmd = b"b" + struct.pack(">H", VE_PAGE_NUM)
-        resp = self.send_command(cmd)
-        if not resp or resp[0] != SERIAL_RC_BURN_OK:
-            raise RuntimeError(f"Manual burn failed: {resp!r}")
+        self.burn_page_manual(VE_PAGE_NUM)

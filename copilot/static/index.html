@@ -349,6 +349,22 @@
     </section>
   </main>
 
+  <section style="padding:0 18px 18px 18px;">
+    <div class="card">
+      <h2>
+        <span>Otimizador Multi-Tabela Avançado (Ignição, VANOS &amp; Page 15 M52 v3)</span>
+        <span style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+          <span id="mt-p15-badge" class="badge">Page 15: Aguardando ECU</span>
+          <span id="mt-dirty-badge" class="badge">RAM limpa</span>
+          <button id="btn-mt-all" class="primary" onclick="applyTableRam('all_m52')">Aplicar Todas M52 (Page 15) em RAM</button>
+          <button class="warn" onclick="undoAllTables()">Undo Multi-Tabela</button>
+          <button id="btn-mt-burn" class="danger" onclick="burnDirtyTables()">BURN Manual (Páginas Alteradas)</button>
+        </span>
+      </h2>
+      <div id="mt-cards-grid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:10px;"></div>
+    </div>
+  </section>
+
   <script>
     let currentMode = 2;
     let heatmapView = "ve";
@@ -470,6 +486,80 @@
         alert(`EEPROM gravada manualmente com sucesso (burn #${res.burn_count}).`);
         await refreshStatus();
       } catch (e) { alert("Erro no Burn: " + e.message); }
+    }
+
+    async function applyTableRam(tableId) {
+      try {
+        const res = await api("/api/tables/apply-ram", "POST", { table_id: tableId });
+        alert(`Tabela '${tableId}' gravada em RAM (Páginas alteradas: [${(res.dirty_pages || []).join(", ")}]). EEPROM NÃO gravada.`);
+        await refreshStatus();
+      } catch (e) { alert("Erro ao aplicar tabela em RAM: " + e.message); }
+    }
+
+    async function undoAllTables() {
+      try {
+        await api("/api/tables/undo", "POST", {});
+        await refreshStatus();
+      } catch (e) { alert("Erro no Undo Multi-Tabela: " + e.message); }
+    }
+
+    async function burnDirtyTables() {
+      const dirty = (lastState && lastState.dirty_pages && lastState.dirty_pages.length) ? lastState.dirty_pages : [2];
+      let extra = "";
+      if (lastState && lastState.latest && (lastState.latest.rpm > 1500 || lastState.latest.tps > 15)) {
+        extra = `\n\nAVISO: Motor em ${Math.round(lastState.latest.rpm)} RPM. Prefira gravar EEPROM em marcha lenta ou chave ligada/motor parado.`;
+      }
+      if (!confirm(`CONFIRMAÇÃO MANUAL: Gravar (BURN) para EEPROM as páginas [${dirty.join(", ")}] agora?` + extra)) {
+        return;
+      }
+      try {
+        const res = await api("/api/tables/burn", "POST", { confirm: true, pages: dirty });
+        alert(`EEPROM gravada manualmente para páginas [${res.burned_pages.join(", ")}] (burn total #${res.burn_count}).`);
+        await refreshStatus();
+      } catch (e) { alert("Erro no Burn Multi-Tabela: " + e.message); }
+    }
+
+    function renderMultiTable(st) {
+      const mt = st.multitable;
+      const grid = document.getElementById("mt-cards-grid");
+      if (!mt || !grid) return;
+
+      const p15Badge = document.getElementById("mt-p15-badge");
+      p15Badge.textContent = mt.page15_note || (mt.page15_writable ? "Page 15 M52 v3 ATIVA" : "Page 15 bloqueada");
+      p15Badge.className = "badge " + (mt.page15_writable ? "ok" : "warn");
+
+      const dirty = st.dirty_pages || [];
+      const dBadge = document.getElementById("mt-dirty-badge");
+      dBadge.textContent = dirty.length ? `RAM não gravada: Pages [${dirty.join(", ")}]` : "RAM limpa";
+      dBadge.className = "badge " + (dirty.length ? "warn" : "");
+
+      const btnAll = document.getElementById("btn-mt-all");
+      btnAll.disabled = (st.mode !== 2 || (st.connected && !mt.page15_writable));
+      document.getElementById("btn-mt-burn").disabled = (st.mode !== 2 || !st.connected);
+
+      let html = "";
+      for (const c of (mt.tables || [])) {
+        const dis = (st.mode !== 2 || (c.page === 15 && st.connected && !mt.page15_writable) || c.changed_count === 0);
+        const cls = c.changed_count > 0 ? "warn" : (c.confidence_pct >= 80 ? "ok" : "");
+        const diffsHtml = (c.diffs || []).slice(0, 6).map(d =>
+          `<div><code>${d.label}</code>: ${d.old} → <strong style="color:var(--cyan)">${d.new}</strong> (${d.delta})</div>`
+        ).join("");
+        html += `
+          <div style="background:var(--panel-2); border:1px solid var(--border); border-radius:8px; padding:10px; display:flex; flex-direction:column; justify-content:space-between; gap:6px;">
+            <div>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:4px;">
+                <strong style="font-size:12px;">${c.name}</strong>
+                <span class="badge ${cls}">Conf: ${c.confidence_pct}% (${c.samples})</span>
+              </div>
+              <div style="font-size:11px; color:var(--muted); margin-bottom:6px;">${c.reason}</div>
+              <div style="font-size:11.5px; color:var(--amber); margin-bottom:4px;">${c.summary}</div>
+              <div style="font-size:11px; color:var(--text); font-family:ui-monospace,Menlo,monospace;">${diffsHtml || "<span style='color:var(--muted)'>Sem alterações pendentes</span>"}</div>
+            </div>
+            <button class="primary" ${dis ? "disabled" : ""} title="${(c.page === 15 && st.connected && !mt.page15_writable) ? 'Grave firmware 2025.01.7 M52 v3 primeiro' : ''}" onclick="applyTableRam('${c.id}')">Aplicar em RAM (Page ${c.page})</button>
+          </div>
+        `;
+      }
+      grid.innerHTML = html;
     }
 
     async function uploadCsv() {
@@ -675,6 +765,7 @@
       }
 
       renderVeGrid(st);
+      renderMultiTable(st);
     }
 
     async function refreshStatus() {

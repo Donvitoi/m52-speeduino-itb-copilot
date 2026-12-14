@@ -29,6 +29,11 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
+try:
+    from copilot.m52_multitable_optimizer import MultiTableOptimizer
+except ImportError:
+    from m52_multitable_optimizer import MultiTableOptimizer
+
 
 @dataclass
 class TelemetrySample:
@@ -57,6 +62,11 @@ class TelemetrySample:
     tps_adc: int = 0
     reset_prevent_active: bool = False
     has_sync: bool = True
+    advance_deg: float = 16.0
+    ign_load: float = 0.0
+    knock_count: int = 0
+    knock_retard: float = 0.0
+    knock_active: bool = False
     m52_itb_load: float = 0.0
     m52_charge_temp: float = 0.0
     m52_xtau_corr_pct: float = 0.0
@@ -258,6 +268,7 @@ class M52TunerCoPilot:
         self.ve_snapshots: List[Dict[str, Any]] = []
         self.last_ram_apply_ts: Optional[float] = None
         self.last_burn_ts: Optional[float] = None
+        self.multitable = MultiTableOptimizer()
 
     def load_ve_table(
         self,
@@ -359,6 +370,7 @@ class M52TunerCoPilot:
             self.in_cutoff_suppression = self._is_cutoff_or_lift(s) or ((s.t_sec - self.last_cutoff_t) < self.cfg.cutoff_holdoff_sec)
             self.last_gate_ok = False
             self.last_gate_reason = "Aguardando alinhamento transport delay"
+            self.multitable.observe_sample(s, ev=None, is_steady=False)
             self._update_guided_coaching(s, ev=None, is_steady=False, dt_step=dt_step)
             return
 
@@ -461,6 +473,7 @@ class M52TunerCoPilot:
                 if ev.load <= 35.0:
                     self.heat_soak_points.append((ev.iat, ve_mult))
 
+        self.multitable.observe_sample(s, ev=ev, is_steady=is_steady)
         self._update_guided_coaching(s, ev=ev, is_steady=is_steady, dt_step=dt_step)
 
     def _region_filled_cells(self, load_min: float, load_max: float, rpm_min: float, rpm_max: float) -> int:
@@ -743,6 +756,9 @@ class M52TunerCoPilot:
                 "tps_adc": int(s.tps_adc),
                 "reset_prevent_active": bool(s.reset_prevent_active),
                 "has_sync": bool(s.has_sync),
+                "advance_deg": round(s.advance_deg, 1),
+                "knock_count": int(s.knock_count),
+                "knock_active": bool(s.knock_active),
             }
 
         itb_summary = {
@@ -804,6 +820,7 @@ class M52TunerCoPilot:
                 "gate_reason": self.last_gate_reason,
                 "validated_phases": {str(k): bool(v) for k, v in self.phase_validated.items()},
             },
+            "multitable": self.multitable.snapshot_state(),
             "limits": {
                 "soft_limit_rpm": self.cfg.soft_limit_rpm,
                 "hard_limit_rpm": self.cfg.max_guided_rpm,

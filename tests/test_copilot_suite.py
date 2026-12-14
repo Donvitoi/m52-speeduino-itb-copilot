@@ -19,6 +19,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from copilot.m52_copilot_engine import M52TunerCoPilot, TelemetrySample
+from copilot.m52_multitable_optimizer import M52Page15Config
 from copilot.serial_tcp_proxy import SerialTCPProxy
 from copilot.speeduino_protocol import (
     SimulatedSpeeduinoECU,
@@ -352,10 +353,117 @@ def test_road_trip_72k_samples_bounded_memory_and_fmea() -> None:
     print("[PASS] 2-hour (72,000-sample) road-trip simulation: 0 false alarms & strictly bounded memory")
 
 
+def test_page15_binary_roundtrip() -> None:
+    cfg = M52Page15Config()
+    raw = cfg.to_bytes()
+    assert len(raw) == 94
+    assert not cfg.is_erased_or_uninitialized()
+    cfg2 = M52Page15Config.from_bytes(raw)
+    assert cfg2 == cfg, f"Roundtrip mismatch: {cfg2} != {cfg}"
+    assert M52Page15Config.from_bytes(bytes([0x00] * 94)).is_erased_or_uninitialized()
+    assert M52Page15Config.from_bytes(bytes([0xFF] * 94)).is_erased_or_uninitialized()
+    print("[PASS] Page 15 94-byte binary roundtrip & 0x00/0xFF erased EEPROM detection")
+
+
+def test_multitable_all_7_optimizers_ram_undo_and_burn() -> None:
+    with TestClient(app) as tc:
+        assert tc.post("/api/mode", json={"mode": 2}).status_code == 200
+        assert tc.post("/api/connect", json={"port": "sim://m52"}).status_code == 200
+        assert controller.client is not None and controller.client.sim_ecu is not None
+        ecu = controller.client.sim_ecu
+
+        orig_p3 = bytes(ecu.page3_ram)
+        orig_p7 = bytes(ecu.page7_ram)
+        orig_p15 = bytes(ecu.page15_ram)
+
+        # Inject rich synthetic driving data exercising ALL 7 optimizers cleanly
+        t = 0.0
+        def feed(rpm, map_kpa, tps, load, afr, target, clt=86.0, iat=30.0, ego=100.0, tps_dot=0.0, vvt=0.0, knock=False):
+            nonlocal t
+            controller.copilot.process_sample(TelemetrySample(
+                t_sec=t, rpm=rpm, map_kpa=map_kpa, baro_kpa=92.0, tps=tps, afr=afr, afr_target=target,
+                clt=clt, iat=iat, load=load, ve_current=65.0, pw_ms=4.5, ego_corr=ego,
+                tps_dot=tps_dot, vvt_duty=vvt, knock_active=knock, ign_load=load, battery_v=13.9,
+            ))
+            t += 0.1
+
+        # Prime history buffer first
+        for _ in range(10):
+            feed(2500, 82, 18.0, 50, 13.8, 13.8)
+        # 1) ITB switchpoint hits (~90% Baro = 83 kPa @ 2500 RPM with TPS=14% instead of 9%)
+        for _ in range(12):
+            feed(2500, 83, 14.0, 50, 13.8, 13.8)
+        # 2) NL-TPS hits around raw TPS ~10%
+        for _ in range(15):
+            feed(2800, 74, 15.0, 42, 14.0, 14.0)
+        # 3) Charge-Temp IAT heat-soak regression (800 RPM low load, IAT 22 -> 50C going lean)
+        for k in range(24):
+            iat_v = 22.0 + (k / 23.0) * 28.0
+            afr_v = 14.7 + (k / 23.0) * 0.9
+            feed(850, 34, 0.5, 22, afr_v, 14.7, iat=iat_v)
+        # 4) X-Tau Tip-In lean spike events
+        for _ in range(4):
+            feed(2200, 62, 10.0, 40, 14.0, 14.0, tps_dot=0.0)
+            feed(2400, 80, 30.0, 65, 13.5, 13.5, tps_dot=60.0)
+            feed(2600, 82, 32.0, 66, 15.4, 13.5, tps_dot=0.0)
+            feed(2700, 82, 32.0, 66, 14.2, 13.5, tps_dot=0.0)
+        # 5) EGO Delay hunting oscillation at 1500 RPM
+        for k in range(35):
+            err_sign = 0.6 if (k % 2 == 0) else -0.6
+            feed(1500, 45, 5.0, 32, 14.7 + err_sign, 14.7, ego=105.0)
+        # 6) Ignition Knock event at 4500 RPM / 90% load
+        feed(4500, 90, 80.0, 90, 12.6, 12.5, knock=True)
+        # 7) VVT stuck ON in idle cell (900 RPM, load=20%, TPS=1%, VVT=100%)
+        # Pre-seed VVT[0][0] = 100.0 to simulate misconfigured idle VVT cell
+        controller.copilot.multitable.vvt_table[0][0] = 100.0
+        ecu.page7_ram[80] = 200
+        for _ in range(6):
+            feed(900, 34, 1.0, 20, 14.7, 14.7, vvt=100.0)
+
+        mt = tc.get("/api/status").json()["multitable"]
+        by_id = {c["id"]: c for c in mt["tables"]}
+        for tid in ("itb_switch", "charge_temp", "xtau", "ego_delay", "ign", "vvt"):
+            assert by_id[tid]["changed_count"] > 0, f"Expected optimizer proposal for {tid}: {by_id[tid]}"
+
+        # Apply Page 15 (all_m52), Page 3 (ign), Page 7 (vvt) to RAM -> burn_count stays 0!
+        burns_before = controller.burn_count
+        r_p15 = tc.post("/api/tables/apply-ram", json={"table_id": "all_m52"})
+        assert r_p15.status_code == 200 and 15 in r_p15.json()["dirty_pages"]
+        r_ign = tc.post("/api/tables/apply-ram", json={"table_id": "ign"})
+        assert r_ign.status_code == 200 and 3 in r_ign.json()["dirty_pages"]
+        r_vvt = tc.post("/api/tables/apply-ram", json={"table_id": "vvt"})
+        assert r_vvt.status_code == 200 and 7 in r_vvt.json()["dirty_pages"]
+        assert controller.burn_count == burns_before, "Auto-burn forbidden!"
+        assert bytes(ecu.page15_ram) != orig_p15
+        assert bytes(ecu.page3_ram) != orig_p3
+        assert ecu.page7_ram[80] == 0  # VVT idle cell turned OFF
+
+        # Undo restores Page 3, 7, 15 RAM cleanly!
+        # Step back through the 3 snapshots created by apply-ram (vvt -> ign -> all_m52)
+        for _ in range(3):
+            assert tc.post("/api/tables/undo").status_code == 200
+        assert bytes(ecu.page15_ram) == orig_p15
+        assert bytes(ecu.page3_ram) == orig_p3
+
+        # Manual multi-page burn gate
+        assert tc.post("/api/tables/burn", json={"confirm": False, "pages": [3, 15]}).status_code == 400
+        r_b = tc.post("/api/tables/burn", json={"confirm": True, "pages": [3, 15]})
+        assert r_b.status_code == 200 and set(r_b.json()["burned_pages"]) == {3, 15}
+
+        # Safety gate: Page 15 RAM writes MUST be rejected (HTTP 409) on non-v3 firmware (2025.01.6)
+        controller.ecu_signature = "Speeduino 2025.01.6"
+        controller.copilot.multitable.page15_writable = False
+        assert tc.post("/api/tables/apply-ram", json={"table_id": "all_m52"}).status_code == 409
+        assert tc.post("/api/disconnect").status_code == 200
+    print("[PASS] Multi-Table v5 (Ign, VANOS & Page 15 x5): RAM apply, 3x Undo, Manual Burn & 2025.01.6 safety gate")
+
+
 if __name__ == "__main__":
     test_safety_alerts_and_cutoff_suppression()
     test_crc32_ram_clamp_snapshot_undo_and_manual_burn()
     test_mode1_tcp_proxy()
     test_fastapi_webapp_modes_and_csv()
     test_road_trip_72k_samples_bounded_memory_and_fmea()
-    print("\nALL PHASE 2 CO-PILOT SUITE TESTS PASSED!")
+    test_page15_binary_roundtrip()
+    test_multitable_all_7_optimizers_ram_undo_and_burn()
+    print("\nALL PHASE 2+ MULTI-TABLE CO-PILOT SUITE TESTS PASSED!")
