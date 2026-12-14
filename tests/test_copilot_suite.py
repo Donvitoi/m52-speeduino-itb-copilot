@@ -93,6 +93,7 @@ def test_crc32_ram_clamp_snapshot_undo_and_manual_burn() -> None:
 
     base_ve, rpm_bins, load_bins = cli.read_ve_page()
     assert len(base_ve) == 16 and len(rpm_bins) == 16 and len(load_bins) == 16
+    assert load_bins[0] == 16 and load_bins[-1] == 100, f"Unexpected scaled load_bins: {load_bins}"
 
     cp = M52TunerCoPilot(voice_enabled=False)
     cp.load_ve_table(base_ve, rpm_bins=rpm_bins, load_bins=load_bins)
