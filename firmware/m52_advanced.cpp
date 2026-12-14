@@ -241,11 +241,16 @@ uint16_t m52ApplyXTau(const struct m52_adv_config_t *cfg, uint16_t basePw_us,
   if (cycleMs < 15U) { cycleMs = 15U; }
 
   if (m52State.xtauPuddle_us == 0) {
-    m52State.xtauPuddle_us = (int32_t)(((uint32_t)basePw_us * (uint32_t)xPct * tauMs) / (100UL * cycleMs));
+    uint32_t initDep = ((uint32_t)basePw_us * (uint32_t)xPct) / 100UL;
+    uint32_t initPuddle = (initDep * tauMs) / cycleMs;
+    if (initPuddle > 6000000UL) { initPuddle = 6000000UL; }
+    m52State.xtauPuddle_us = (int32_t)initPuddle;
   }
 
-  int32_t evap_us = (int32_t)(((int64_t)m52State.xtauPuddle_us * (int64_t)cycleMs) / (int64_t)tauMs);
+  if (m52State.xtauPuddle_us > 6000000L) { m52State.xtauPuddle_us = 6000000L; }
+  int32_t evap_us = (m52State.xtauPuddle_us * (int32_t)cycleMs) / (int32_t)tauMs;
   if (evap_us < 0) { evap_us = 0; }
+  if (evap_us > 1000000L) { evap_us = 1000000L; }
 
   int32_t denom  = (int32_t)(100U - xPct);
   int32_t reqInj = (((int32_t)basePw_us - evap_us) * 100L) / denom;
@@ -261,9 +266,10 @@ uint16_t m52ApplyXTau(const struct m52_adv_config_t *cfg, uint16_t basePw_us,
   if (reqInj < 0)        { reqInj = 0; }
 
   int32_t deposited_us = (reqInj * (int32_t)xPct) / 100L;
-  int32_t dM = (int32_t)(((int64_t)(deposited_us - evap_us) * (int64_t)dtMs) / (int64_t)cycleMs);
+  int32_t dM = ((deposited_us - evap_us) * (int32_t)dtMs) / (int32_t)cycleMs;
   m52State.xtauPuddle_us += dM;
   if (m52State.xtauPuddle_us < 0) { m52State.xtauPuddle_us = 0; }
+  if (m52State.xtauPuddle_us > 6000000L) { m52State.xtauPuddle_us = 6000000L; }
 
   int32_t corrPct = ((reqInj - (int32_t)basePw_us) * 100L) / (int32_t)basePw_us;
   if (corrPct > 127L)  { corrPct = 127L; }

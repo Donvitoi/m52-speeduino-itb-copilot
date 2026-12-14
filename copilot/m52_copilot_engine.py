@@ -123,12 +123,16 @@ def find_bracket(val: float, bins: List[float]) -> Tuple[int, int, float]:
 
 class VoiceCoach:
     def __init__(self, enabled: bool = False, voice: str = "Luciana", rate: int = 195):
-        self.enabled = enabled and (platform.system() == "Darwin") and (shutil.which("say") is not None)
+        self.enabled = False
         self.voice = voice
         self.rate = rate
         self._last_spoken: Dict[str, float] = {}
         self.transcript: List[Tuple[float, str, str]] = []
         self.alert_keys: List[str] = []
+        self.set_enabled(enabled)
+
+    def set_enabled(self, enabled: bool) -> None:
+        self.enabled = enabled and (platform.system() == "Darwin") and (shutil.which("say") is not None)
 
     def speak(self, key: str, text: str, now_sec: float, cooldown_sec: float = 12.0, priority: bool = False):
         last = self._last_spoken.get(key, -1e9)

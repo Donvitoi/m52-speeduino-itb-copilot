@@ -204,6 +204,15 @@ def test_fastapi_webapp_modes_and_csv() -> None:
         assert tc.post("/api/ve/snapshot").status_code == 200
         assert tc.post("/api/ve/apply-ram").status_code == 200
         assert controller.burn_count == 0
+        controller.copilot.sample_cnt[0][0] = 17
+        snap_before = tc.get("/api/status").json()["snapshot_count"]
+        ve_before = [row[:] for row in controller.copilot.current_ve_table]
+        assert tc.post("/api/voice", json={"enabled": True}).status_code == 200
+        assert tc.post("/api/voice", json={"enabled": False}).status_code == 200
+        st_after_voice = tc.get("/api/status").json()
+        assert st_after_voice["snapshot_count"] == snap_before, "Voice toggle lost snapshots!"
+        assert controller.copilot.sample_cnt[0][0] == 17, "Voice toggle wiped telemetry sample_cnt!"
+        assert controller.copilot.current_ve_table == ve_before, "Voice toggle reset VE table!"
         assert tc.post("/api/ve/undo").status_code == 200
 
         # Manual burn MUST reject confirm=false and accept confirm=true

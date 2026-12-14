@@ -24,6 +24,11 @@ import time
 import zlib
 from typing import Callable, List, Optional, Tuple
 
+try:
+    import termios
+except ImportError:
+    termios = None  # type: ignore[assignment]
+
 import serial
 from serial.tools import list_ports
 
@@ -136,6 +141,26 @@ def decode_live_data(buf: bytes, t_sec: float) -> TelemetrySample:
         m52_status_flags=m52_flags,
         free_ram_bytes=free_ram_bytes,
     )
+
+
+def open_safe_serial(port: str, baudrate: int, timeout: float) -> serial.Serial:
+    """Open serial port without pulsing DTR/RTS and disable HUPCL so close() will not reset Mega2560."""
+    ser = serial.Serial()
+    ser.port = port
+    ser.baudrate = baudrate
+    ser.timeout = timeout
+    ser.dtr = False
+    ser.rts = False
+    ser.open()
+    if termios is not None:
+        try:
+            fd = ser.fileno()
+            attrs = termios.tcgetattr(fd)
+            attrs[2] = attrs[2] & ~termios.HUPCL
+            termios.tcsetattr(fd, termios.TCSANOW, attrs)
+        except Exception:
+            pass
+    return ser
 
 
 def list_serial_ports() -> List[dict]:
@@ -336,8 +361,8 @@ class SpeeduinoCRCClient:
             if self.sim_ecu is None:
                 self.sim_ecu = SimulatedSpeeduinoECU()
             return
-        self._ser = serial.Serial(self.port, baudrate=self.baudrate, timeout=self.timeout)
-        time.sleep(1.5)  # Allow Mega2560 bootloader / USB-serial settle
+        self._ser = open_safe_serial(self.port, self.baudrate, self.timeout)
+        time.sleep(0.25)  # Brief settle without forcing Mega2560 bootloader wait
         self._ser.reset_input_buffer()
 
     def close(self) -> None:
@@ -383,7 +408,15 @@ class SpeeduinoCRCClient:
             return decode_crc_frame(self._read_exact)
 
     def ping_signature(self) -> Tuple[str, str]:
-        q_resp = self.send_command(b"Q")
+        try:
+            q_resp = self.send_command(b"Q")
+        except TimeoutError:
+            if self._ser is None:
+                raise
+            # If USB plug-in rebooted Mega2560 before open(), wait once for bootloader and retry
+            time.sleep(1.6)
+            self._ser.reset_input_buffer()
+            q_resp = self.send_command(b"Q")
         s_resp = self.send_command(b"S")
         if not q_resp or q_resp[0] != SERIAL_RC_OK:
             raise RuntimeError(f"Unexpected Q response: {q_resp!r}")
