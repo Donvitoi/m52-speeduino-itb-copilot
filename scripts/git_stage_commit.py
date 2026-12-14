@@ -28,6 +28,7 @@ DENY_PREFIXES = (
     ".git/",
     ".venv/",
     ".pio/",
+    ".tailscale_state/",
     "speeduino-m52-adv/",
 )
 DENY_SUFFIXES = (
@@ -36,6 +37,7 @@ DENY_SUFFIXES = (
     ".p12",
     ".crt",
     ".token",
+    ".state",
     ".orig",
     ".log",
     ".pyc",

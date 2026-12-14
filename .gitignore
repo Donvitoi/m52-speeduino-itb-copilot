@@ -9,6 +9,8 @@
 *.crt
 *_authkey*
 *.token
+.tailscale_state/
+*.state
 
 # Python & virtual environment
 .venv/

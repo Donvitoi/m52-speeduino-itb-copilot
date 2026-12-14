@@ -41,18 +41,26 @@ def _check_gitignore() -> None:
 
 
 def _print_tailscale_status() -> None:
-    ts_bin = shutil.which("tailscale") or "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
-    if not Path(ts_bin).exists():
-        print("[INFO] Tailscale CLI not found")
-        return
+    userspace_sock = Path("/tmp/m52_tailscaled.sock")
+    userspace_cli = ROOT_DIR / ".venv" / "bin" / "tailscale"
+    if userspace_sock.exists() and userspace_cli.exists():
+        ts_cmd = [str(userspace_cli), f"--socket={userspace_sock}"]
+        mode = "userspace"
+    else:
+        ts_bin = shutil.which("tailscale") or "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+        if not Path(ts_bin).exists():
+            print("[INFO] Tailscale CLI not found")
+            return
+        ts_cmd = [ts_bin]
+        mode = "system"
     try:
-        ip_res = subprocess.run([ts_bin, "ip", "-4"], capture_output=True, text=True, timeout=5)
-        st_res = subprocess.run([ts_bin, "status"], capture_output=True, text=True, timeout=5)
+        ip_res = subprocess.run([*ts_cmd, "ip", "-4"], capture_output=True, text=True, timeout=5)
+        st_res = subprocess.run([*ts_cmd, "status"], capture_output=True, text=True, timeout=5)
         if ip_res.returncode == 0 and ip_res.stdout.strip():
-            print(f"[PASS] Tailscale Mac WireGuard IPv4: {ip_res.stdout.strip().splitlines()[0]}")
+            print(f"[PASS] Tailscale ({mode}) Mac WireGuard IPv4: {ip_res.stdout.strip().splitlines()[0]}")
         else:
             msg = (ip_res.stderr or ip_res.stdout).strip().splitlines()[0] if (ip_res.stderr or ip_res.stdout).strip() else "disconnected"
-            print(f"[INFO] Tailscale status: {msg}")
+            print(f"[INFO] Tailscale ({mode}) status: {msg}")
         if st_res.returncode == 0:
             for line in st_res.stdout.splitlines()[:10]:
                 if "m52" in line.lower() or "colab" in line.lower():

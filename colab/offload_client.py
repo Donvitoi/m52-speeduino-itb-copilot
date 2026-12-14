@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import argparse
 import csv
+import ipaddress
 import json
 import os
+import socket
 import stat
 import sys
 import time
@@ -28,6 +30,38 @@ import httpx
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_ENV_PATH = ROOT_DIR / ".env.colab"
+USERSPACE_HTTP_PROXY = "http://127.0.0.1:1056"
+_TAILNET_CIDR = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _is_tailscale_host(url: str) -> bool:
+    if not url:
+        return False
+    host = (urlparse(url).hostname or "").strip().lower()
+    if not host:
+        return False
+    if host.endswith(".ts.net"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip in _TAILNET_CIDR
+    except ValueError:
+        return False
+
+
+def _detect_userspace_proxy(api_url: str, configured_proxy: str = "") -> Optional[str]:
+    cfg_p = configured_proxy.strip()
+    if cfg_p.lower() in ("none", "off", "direct"):
+        return None
+    if cfg_p:
+        return cfg_p
+    if _is_tailscale_host(api_url):
+        try:
+            with socket.create_connection(("127.0.0.1", 1056), timeout=0.2):
+                return USERSPACE_HTTP_PROXY
+        except OSError:
+            return None
+    return None
 
 
 def mask_secret(token: str) -> str:
@@ -88,6 +122,7 @@ class ColabConfig:
     api_key: str
     model: str
     env_path: Optional[Path] = None
+    proxy_url: Optional[str] = None
 
     @property
     def is_configured(self) -> bool:
@@ -112,6 +147,7 @@ def load_colab_config(env_path: Optional[Path | str] = None, require: bool = Tru
     raw_url = file_vals.get("COLAB_API_URL") or os.environ.get("COLAB_API_URL", "")
     api_key = file_vals.get("COLAB_API_KEY") or os.environ.get("COLAB_API_KEY", "")
     model = file_vals.get("COLAB_MODEL") or os.environ.get("COLAB_MODEL", "")
+    raw_proxy = file_vals.get("COLAB_HTTP_PROXY") or os.environ.get("COLAB_HTTP_PROXY", "")
 
     if require and (not raw_url or not api_key):
         raise FileNotFoundError(
@@ -120,12 +156,14 @@ def load_colab_config(env_path: Optional[Path | str] = None, require: bool = Tru
         )
 
     api_base, origin = _normalize_urls(raw_url) if raw_url else ("", "")
+    proxy_url = _detect_userspace_proxy(api_base, raw_proxy)
     return ColabConfig(
         api_url=api_base,
         origin_url=origin,
         api_key=api_key.strip(),
         model=model.strip() or "gemma4:31b",
         env_path=chosen,
+        proxy_url=proxy_url,
     )
 
 
@@ -159,7 +197,7 @@ class ColabOffloadClient:
         }
 
     def _new_client(self) -> httpx.Client:
-        return httpx.Client(timeout=self.timeout, follow_redirects=False)
+        return httpx.Client(timeout=self.timeout, follow_redirects=False, proxy=self.config.proxy_url)
 
     def verify_unauthenticated_401(self) -> Tuple[bool, int]:
         """Verify GET /v1/models without Authorization returns HTTP 401."""
