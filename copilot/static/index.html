@@ -204,6 +204,8 @@
     <span id="freeram-badge" class="badge">ECU freeRAM: -- B</span>
     <span>Corte Catalisador: <strong>Fuel Only</strong> | Soft <strong>6650 RPM</strong> | Hard <strong>6800 RPM</strong> (Hyst 120 RPM)</span>
     <span>Burn: <strong style="color:var(--amber)">MANUAL ESTRITO (Auto-Burn OFF)</strong></span>
+    <span class="badge">Anti-Reset: DTR/HUPCL OFF</span>
+    <span id="err-badge" class="badge warn hidden"></span>
     <span id="cutoff-badge" class="badge hidden">CUTOFF/DFCO SUPRIMIDO</span>
     <span id="alert-badges"></span>
   </div>
@@ -507,6 +509,15 @@
           ? `ATIVO em ${st.tcp_proxy.host}:${st.tcp_proxy.port} | Clientes: ${st.tcp_proxy.active_clients} | Bytes: ${st.tcp_proxy.bytes_forwarded}`
           : "Proxy parado";
         pBadge.className = "badge " + (st.tcp_proxy.running ? "ok" : "");
+      }
+
+      const errBadge = document.getElementById("err-badge");
+      if (st.last_error) {
+        errBadge.textContent = `Serial: ${st.last_error}`;
+        errBadge.classList.remove("hidden");
+      } else {
+        errBadge.textContent = "";
+        errBadge.classList.add("hidden");
       }
 
       const al = st.alerts || {};

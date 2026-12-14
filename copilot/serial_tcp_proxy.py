@@ -17,7 +17,7 @@ from typing import Callable, Optional
 import serial
 
 from copilot.m52_copilot_engine import TelemetrySample
-from copilot.speeduino_protocol import SERIAL_RC_OK, SimulatedSpeeduinoECU, decode_live_data
+from copilot.speeduino_protocol import SERIAL_RC_OK, SimulatedSpeeduinoECU, decode_live_data, open_safe_serial
 
 
 class _CRCSniffer:
@@ -105,7 +105,7 @@ class SerialTCPProxy:
             if self.sim_ecu is None:
                 self.sim_ecu = SimulatedSpeeduinoECU()
         else:
-            self._ser = serial.Serial(self.port, baudrate=self.baudrate, timeout=0.02)
+            self._ser = open_safe_serial(self.port, self.baudrate, timeout=0.02)
         self._server = await asyncio.start_server(self._handle_client, self.host, self.tcp_port)
         # Update actual port if caller bound tcp_port=0
         if self._server.sockets:

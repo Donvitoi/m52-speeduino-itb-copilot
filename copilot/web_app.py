@@ -109,7 +109,7 @@ class CopilotController:
 
     def set_voice(self, enabled: bool) -> None:
         self.voice_enabled = enabled
-        self.copilot = M52TunerCoPilot(cfg=self.copilot.cfg, voice_enabled=enabled)
+        self.copilot.voice.set_enabled(enabled)
 
     async def disconnect(self) -> None:
         if self._poll_task is not None:
@@ -149,9 +149,13 @@ class CopilotController:
 
             sim = SimulatedSpeeduinoECU(scenario=scenario) if port.startswith("sim://") else None
             client = SpeeduinoCRCClient(port=port, sim_ecu=sim)
-            await asyncio.to_thread(client.open)
-            sig, prod = await asyncio.to_thread(client.ping_signature)
-            ve_table, rpm_bins, load_bins = await asyncio.to_thread(client.read_ve_page)
+            try:
+                await asyncio.to_thread(client.open)
+                sig, prod = await asyncio.to_thread(client.ping_signature)
+                ve_table, rpm_bins, load_bins = await asyncio.to_thread(client.read_ve_page)
+            except Exception:
+                client.close()
+                raise
             self.client = client
             self.ecu_signature = f"{prod or sig}"
             self.copilot = M52TunerCoPilot(cfg=EngineConfig(), voice_enabled=self.voice_enabled)
@@ -185,6 +189,7 @@ class CopilotController:
                 try:
                     sample = await asyncio.to_thread(self.client.read_live_data, t_sec)
                     self.copilot.process_sample(sample)
+                    self.last_error = None
                 except Exception as exc:
                     self.last_error = str(exc)
                 await self.broadcast()

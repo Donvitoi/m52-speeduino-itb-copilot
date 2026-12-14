@@ -103,6 +103,15 @@ int main() {
   for (uint32_t t = 1040; t <= 3000; t += 20) { m52ApplyXTau(&cfg, 6000, 80, 2500, t); }
   assert(m52ApplyXTau(&cfg, 2500, 80, 2500, 3020) < 2400);
 
+  // Stress test 32-bit X-Tau: high PW (22000 us), cold CLT (10 C), low RPM (800 RPM), large dtMs (450 ms)
+  m52AdvInit();
+  uint16_t stressFirst = m52ApplyXTau(&cfg, 22000, 10, 800, 1000);
+  assert(stressFirst >= 14000 && stressFirst <= 40000);
+  assert(m52State.xtauPuddle_us >= 0 && m52State.xtauPuddle_us <= 6000000L);
+  uint16_t stressStep = m52ApplyXTau(&cfg, 22000, 10, 800, 1450);
+  assert(stressStep >= 14000 && stressStep <= 40000);
+  assert(m52State.xtauPuddle_us >= 0 && m52State.xtauPuddle_us <= 6000000L);
+
   // 3) NEW v3 Catalyst-Safe Rev Limiter Fine Soft (6650) + Hard Hysteresis (6800 -> 6680)
   m52AdvInit();
   uint16_t effSoft = m52GetEffectiveSoftRevLim(&cfg, 6600);

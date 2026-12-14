@@ -17,4 +17,7 @@ fi
 
 echo "Iniciando M52 Virtual Tuner Co-Pilot v3 em http://127.0.0.1:8080 ..."
 (sleep 1.8 && open "http://127.0.0.1:8080") &
+if command -v caffeinate >/dev/null 2>&1; then
+  exec caffeinate -dis ".venv/bin/uvicorn" copilot.web_app:app --host 127.0.0.1 --port 8080
+fi
 exec ".venv/bin/uvicorn" copilot.web_app:app --host 127.0.0.1 --port 8080
