@@ -666,7 +666,8 @@ class MultiTableOptimizer:
             if len(self.xtau_rpm_tipin[i]) >= 3:
                 mean_r = sum(self.xtau_rpm_tipin[i]) / len(self.xtau_rpm_tipin[i])
                 if abs(mean_r) >= 0.5:
-                    prop_r[i] = _clamp_int(cur_r[i] + _clamp_int(-mean_r * 3.0, -5, 5), 40, 150)
+                    # Lean tip-in (+AFR) -> needs longer tauMs (higher rpmMult) to sustain tip-in enrichment
+                    prop_r[i] = _clamp_int(cur_r[i] + _clamp_int(mean_r * 3.0, -5, 5), 40, 150)
 
         for i in range(1, 4):
             if prop_x[i] > prop_x[i - 1]:
@@ -876,6 +877,37 @@ class MultiTableOptimizer:
         if table_id in ("ego_delay", "all_m52"):
             cfg.ego_delay_ms = list(props["ego_delay"])
         return cfg
+
+    def clear_observations(self, table_id: str) -> None:
+        """Reset post-apply observation buffers so repeated Auto-Apply ticks require fresh telemetry."""
+        if table_id in ("itb_switch", "all_m52"):
+            for q in self.itb_hits:
+                q.clear()
+        if table_id in ("nl_tps", "all_m52"):
+            for q in self.nl_tps_obs:
+                q.clear()
+        if table_id in ("charge_temp", "all_m52"):
+            for q in self.ct_low_obs:
+                q.clear()
+            for q in self.ct_high_obs:
+                q.clear()
+        if table_id in ("xtau", "all_m52"):
+            self._pending_trans.clear()
+            for q in self.xtau_clt_tipin:
+                q.clear()
+            for q in self.xtau_clt_tipout:
+                q.clear()
+            for q in self.xtau_rpm_tipin:
+                q.clear()
+        if table_id in ("ego_delay", "all_m52"):
+            for q in self.ego_err_hist:
+                q.clear()
+        if table_id == "ign":
+            self.ign_knock_hits = [[0] * 16 for _ in range(16)]
+            self.ign_visits = [[0] * 16 for _ in range(16)]
+        if table_id == "vvt":
+            self.vvt_idle_on_hits = [[0] * 8 for _ in range(8)]
+            self.vvt_hi_on_hits = [[0] * 8 for _ in range(8)]
 
     def edit_ign_cell(self, li: int, ri: int, value: float) -> Tuple[int, int]:
         if not (0 <= li < 16 and 0 <= ri < 16):

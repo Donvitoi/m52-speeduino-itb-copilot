@@ -389,6 +389,18 @@
       background: var(--panel-2);
       margin-bottom: 8px;
     }
+    .fw-banner {
+      padding: 8px 18px;
+      font-size: 12px;
+      font-weight: 600;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+    .fw-banner.warn { background: #3b1306; color: #fde68a; border-color: #b45309; }
+    .fw-banner.ok { background: #052e16; color: #86efac; border-color: #166534; }
   </style>
 </head>
 <body>
@@ -419,6 +431,8 @@
     <span id="cutoff-badge" class="badge hidden">CUTOFF/DFCO SUPRIMIDO</span>
     <span id="alert-badges"></span>
   </div>
+
+  <div id="fw-alert-banner" class="fw-banner hidden"></div>
 
   <div class="live-strip">
     <div class="strip-group">
@@ -1441,11 +1455,24 @@
       sigBadge.className = "badge " + (st.connected ? "ok" : "");
 
       const mt = st.multitable;
+      const fwBanner = document.getElementById("fw-alert-banner");
       if (mt) {
         const p15Badge = document.getElementById("mt-p15-badge");
         p15Badge.textContent = mt.page15_note || (mt.page15_writable ? "Page 15 M52 v3 ATIVA" : "Page 15 bloqueada");
         p15Badge.className = "badge " + (mt.page15_writable ? "ok" : "warn");
         document.getElementById("btn-mt-all").disabled = (st.mode !== 2 || (st.connected && !mt.page15_writable));
+        if (fwBanner) {
+          if (!st.connected) {
+            fwBanner.className = "fw-banner hidden";
+            fwBanner.textContent = "";
+          } else if (!mt.page15_writable) {
+            fwBanner.className = "fw-banner warn";
+            fwBanner.textContent = `⚠ ECU conectada em ${st.ecu_signature || "firmware legado"}: as 5 features M52 v3 da Page 15 NÃO estão ativas na placa (modo somente leitura). Grave dist/speeduino_m52_202501.7_pazi88.hex via SpeedyLoader para liberar tudo.`;
+          } else {
+            fwBanner.className = "fw-banner ok";
+            fwBanner.textContent = `✓ Firmware ${st.ecu_signature} M52 v3 VERIFICADO — Todas as 8 tabelas (VE, Ignição, VANOS + 5 curvas da Page 15) liberadas para ajuste em RAM.`;
+          }
+        }
       }
 
       const dirty = st.dirty_pages || [];
@@ -1540,7 +1567,10 @@
         subEl.textContent = sTxt;
         subEl.className = "badge " + (sCls || (tut.converged ? "ok" : ""));
         document.getElementById("tut-target").textContent = `Alvo: ${tut.target_window}`;
-        document.getElementById("tut-instruction").textContent = tut.instruction;
+        document.getElementById("tut-instruction").textContent =
+          tut.substep === "apply_ram"
+            ? `Dados coletados! Erro médio ±${tut.mean_afr_err.toFixed(2)} AFR / ΔVE restante ${tut.max_delta_pct.toFixed(1)}%. Clique em "Aplicar VE em RAM" (ou ligue Auto-Apply RAM) e segure a janela para validar.`
+            : tut.instruction;
         document.getElementById("tut-bar").style.width = `${Math.min(100, Math.max(0, tut.progress_pct || 0))}%`;
         document.getElementById("tut-metrics").textContent = `Tempo: ${tut.dwell_sec.toFixed(1)}/${tut.req_dwell_sec.toFixed(0)}s | Células: ${tut.filled_cells}/${tut.req_cells}`;
         document.getElementById("tut-conv").textContent = `Erro AFR: ±${tut.mean_afr_err.toFixed(2)} | ΔVE máx: ${tut.max_delta_pct.toFixed(1)}%`;

@@ -466,8 +466,14 @@ class M52TunerCoPilot:
                 ]
                 for li, ri, w in weights:
                     if w > 0.05:
+                        base_v = max(1.0, float(self.base_ve_table[li][ri]))
+                        cur_v = max(1.0, float(self.current_ve_table[li][ri]))
+                        base_rel_mult = ve_mult * (cur_v / base_v)
+                        if self.weight_sum[li][ri] >= 30.0:
+                            self.weight_sum[li][ri] *= 0.92
+                            self.ratio_wsum[li][ri] *= 0.92
                         self.weight_sum[li][ri] += w
-                        self.ratio_wsum[li][ri] += w * ve_mult
+                        self.ratio_wsum[li][ri] += w * base_rel_mult
                         if w >= 0.25:
                             self.sample_cnt[li][ri] += 1
                 if ev.load <= 35.0:
@@ -493,7 +499,10 @@ class M52TunerCoPilot:
                     if rpm_min <= rv <= rpm_max:
                         if self.sample_cnt[li][ri] >= self.cfg.min_samples_cell and self.weight_sum[li][ri] > 0:
                             mult = self.ratio_wsum[li][ri] / self.weight_sum[li][ri]
-                            max_d = max(max_d, abs((mult - 1.0) * 100.0))
+                            target_ve_f = float(self.base_ve_table[li][ri]) * mult
+                            cur_ve_f = max(1.0, float(self.current_ve_table[li][ri]))
+                            residual_pct = abs((target_ve_f - cur_ve_f) / cur_ve_f) * 100.0
+                            max_d = max(max_d, residual_pct)
         return max_d
 
     def _evaluate_phase_convergence(self, p: int) -> Dict[str, Any]:

@@ -141,9 +141,11 @@ def decode_live_data(buf: bytes, t_sec: float, fuel_load_scale: float = 1.0) -> 
     m52_flags = 0
     if len(buf) >= 134:
         m52_itb_load = float(buf[130])
-        m52_charge_temp = float(buf[131]) - 40.0
         m52_xtau_corr = float(struct.unpack_from("<b", buf, 132)[0])
         m52_flags = int(buf[133])
+        # On stock 2025.01.6, bytes 130..133 may come back zero-padded (buf[131]==0 -> -40C)
+        if not (buf[131] == 0 and m52_flags == 0 and m52_itb_load == 0.0):
+            m52_charge_temp = float(buf[131]) - 40.0
 
     return TelemetrySample(
         t_sec=t_sec,

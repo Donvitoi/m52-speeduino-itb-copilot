@@ -227,6 +227,7 @@ class CopilotController:
                     mt.ign_table = [row[:] for row in new_ign]
                 if new_vvt is not None:
                     mt.vvt_table = [row[:] for row in new_vvt]
+                mt.clear_observations(table_id)
 
             log_ids = ["itb_switch", "nl_tps", "charge_temp", "xtau", "ego_delay"] if table_id == "all_m52" else [table_id]
             for tid in log_ids:
@@ -382,6 +383,9 @@ class CopilotController:
                     self.ecu_signature = ecu_sig_str
                     self.dirty_pages.clear()
                     with self._state_lock:
+                        self.recent_changes.clear()
+                        if p15_writable and "all_m52" not in self.live_auto_tables:
+                            self.live_auto_tables.append("all_m52")
                         self.copilot = M52TunerCoPilot(cfg=EngineConfig(), voice_enabled=self.voice_enabled)
                         self.copilot.load_ve_table(ve_table, rpm_bins=rpm_bins, load_bins=load_bins)
                         self.copilot.multitable.load_tables(
@@ -682,6 +686,7 @@ class CopilotController:
                 with self._state_lock:
                     mt.push_snapshot(label="Auto-RAM Ignição")
                     mt.ign_table = [row[:] for row in new_ign]
+                    mt.clear_observations("ign")
                 for d in cards_by_id["ign"]["diffs"][:8]:
                     self.record_change("AUTO-RAM", "Ignição", 3, str(d["label"]), d["old"], d["new"], str(d["delta"]))
 
@@ -694,6 +699,7 @@ class CopilotController:
                 with self._state_lock:
                     mt.push_snapshot(label="Auto-RAM VANOS")
                     mt.vvt_table = [row[:] for row in new_vvt]
+                    mt.clear_observations("vvt")
                 for d in cards_by_id["vvt"]["diffs"][:8]:
                     self.record_change("AUTO-RAM", "VANOS", 7, str(d["label"]), d["old"], d["new"], str(d["delta"]))
 
@@ -710,6 +716,7 @@ class CopilotController:
                     with self._state_lock:
                         mt.push_snapshot(label="Auto-RAM Page 15")
                         mt.page15_cfg = new_p15
+                        mt.clear_observations("all_m52")
                     for tid in p15_ids:
                         c = cards_by_id[tid]
                         for d in (c.get("diffs") or [])[:4]:
