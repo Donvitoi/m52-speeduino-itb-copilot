@@ -539,10 +539,98 @@ def test_single_page_live_edits_auto_apply_and_html() -> None:
         for required_id in (
             "ve-table", "ign-table", "vvt-table",
             "p15-itb-table", "p15-nltps-table", "p15-ct-table", "p15-xtau-table", "p15-ego-table",
-            "p15-flags-grid", "live-changes-box", "btn-live-auto",
+            "p15-flags-grid", "live-changes-box", "btn-live-auto", "fw-alert-banner",
         ):
             assert required_id in html, f"Missing element id '{required_id}' in index.html"
     print("[PASS] Single-Page Live Edit, WOT 28deg Clamp, Live Auto-Apply RAM, Real-Time Feed & HTML Dashboard")
+
+
+def test_audit_fixes_no_elastic_pullback_phase_advance_and_no_runaway() -> None:
+    from copilot.m52_copilot_engine import EngineConfig
+    from copilot.speeduino_protocol import decode_live_data
+
+    # 1) VE Auto-Apply RAM MUST NOT pull back elastically when AFR hits target AND Phase 2 MUST converge -> Phase 3
+    cp = M52TunerCoPilot(cfg=EngineConfig(), voice_enabled=False)
+    base = [[100] * 16 for _ in range(16)]
+    cp.load_ve_table(base)
+    t = 0.0
+    # Warm up Phase 1 -> Phase 2
+    for _ in range(60):
+        cp.process_sample(TelemetrySample(
+            t_sec=t, rpm=800.0, map_kpa=34.0, baro_kpa=92.0, tps=0.5, afr=14.7, afr_target=14.7,
+            clt=86.0, iat=30.0, load=34.0, ve_current=100.0, pw_ms=2.2, battery_v=14.0,
+        ))
+        t += 0.1
+    assert cp.phase == 2, f"Expected Phase 2, got {cp.phase}"
+
+    # Collect 16s of lean idle (+6.1%: AFR 15.6 vs 14.7)
+    for _ in range(160):
+        cp.process_sample(TelemetrySample(
+            t_sec=t, rpm=800.0, map_kpa=34.0, baro_kpa=92.0, tps=0.5, afr=15.6, afr_target=14.7,
+            clt=86.0, iat=30.0, load=34.0, ve_current=100.0, pw_ms=2.2, battery_v=14.0,
+        ))
+        t += 0.1
+    assert cp.phase == 2 and cp.phase_substep == "apply_ram"
+
+    target_ve, changes, _ = cp.compute_target_ve_table()
+    assert len(changes) > 0
+    # Simulate Live Auto-Apply RAM (reset_validation=False)
+    cp.apply_ve_to_local_state(target_ve, label="Auto-RAM VE", reset_validation=False)
+    # Grab the adjusted idle cell around load=36 (li=4), rpm=800 (ri=1)
+    idle_ve_after = cp.current_ve_table[4][1]
+    assert idle_ve_after >= 105, f"Expected idle VE enriched to >=105, got {idle_ve_after}"
+
+    # Now feed 26s of PERFECT AFR 14.7 on the new RAM VE -> MUST hold >=105 (NO elastic pullback!) and advance to Phase 3!
+    for _ in range(260):
+        cp.process_sample(TelemetrySample(
+            t_sec=t, rpm=800.0, map_kpa=34.0, baro_kpa=92.0, tps=0.5, afr=14.7, afr_target=14.7,
+            clt=86.0, iat=30.0, load=34.0, ve_current=float(idle_ve_after), pw_ms=2.3, battery_v=14.0,
+        ))
+        t += 0.1
+    next_ve, _, _ = cp.compute_target_ve_table()
+    assert next_ve[4][1] == idle_ve_after, f"Elastic pullback bug! {idle_ve_after} pulled back to {next_ve[4][1]}"
+    assert cp.phase == 3, f"Expected Phase 2 to converge and advance to Phase 3 under Auto-RAM, stuck at {cp.phase}"
+
+    # 2) Multi-Table clear_observations prevents stale-buffer runaway AND X-Tau RPM mult sign is positive for lean tip-in
+    mt = cp.multitable
+    mt.page15_writable = True
+    # Feed 4 lean tip-in events at 2000 RPM (AFR 15.6 vs 13.5 -> mean_r = +2.1 -> rpmMult MUST INCREASE!)
+    for k in range(4):
+        s_t = TelemetrySample(t_sec=100.0 + k * 2.0, rpm=2000.0, map_kpa=75.0, baro_kpa=92.0, tps=30.0, afr=13.5, afr_target=13.5, clt=88.0, iat=30.0, load=60.0, ve_current=70.0, pw_ms=4.0, tps_dot=65.0)
+        mt.observe_sample(s_t, ev=s_t, is_steady=False)
+        s_eval = TelemetrySample(t_sec=100.1 + k * 2.0, rpm=2000.0, map_kpa=78.0, baro_kpa=92.0, tps=32.0, afr=15.6, afr_target=13.5, clt=88.0, iat=30.0, load=62.0, ve_current=70.0, pw_ms=4.5, tps_dot=0.0)
+        mt.observe_sample(s_eval, ev=s_eval, is_steady=False)
+    # Also inject a knock event
+    s_k = TelemetrySample(t_sec=120.0, rpm=4500.0, map_kpa=90.0, baro_kpa=92.0, tps=80.0, afr=12.5, afr_target=12.5, clt=88.0, iat=30.0, load=90.0, ve_current=80.0, pw_ms=7.0, knock_active=True, ign_load=90.0)
+    mt.observe_sample(s_k, ev=s_k, is_steady=False)
+
+    props = mt.compute_proposals()
+    orig_rpm_mult = list(mt.page15_cfg.xtau_rpm_mult)
+    new_rpm_mult = props["proposed"]["xtau"][2]
+    assert new_rpm_mult[1] > orig_rpm_mult[1], f"X-Tau rpmMult sign inverted! Lean tip-in should raise mult: {orig_rpm_mult[1]} -> {new_rpm_mult[1]}"
+
+    # Apply and clear observations -> immediate next proposal MUST have 0 changes (no runaway!)
+    mt.page15_cfg = mt.build_patched_page15("all_m52")
+    mt.ign_table = [r[:] for r in props["proposed"]["ign"]]
+    mt.clear_observations("all_m52")
+    mt.clear_observations("ign")
+    after_cards = {c["id"]: c for c in mt.compute_proposals()["cards"]}
+    assert after_cards["xtau"]["changed_count"] == 0, "X-Tau runaway after apply!"
+    assert after_cards["ign"]["changed_count"] == 0, "Ignition knock runaway after apply!"
+
+    # 3) Stock 2025.01.6 zero-padded bytes 130..133 MUST fall back m52_charge_temp to IAT (not -40C)
+    buf = bytearray(134)
+    buf[6] = 35 + 40  # IAT = 35C
+    buf[7] = 88 + 40  # CLT = 88C
+    buf[130:134] = b"\x00\x00\x00\x00"
+    dec = decode_live_data(bytes(buf), t_sec=1.0)
+    assert dec.m52_charge_temp == 35.0, f"Expected fallback charge temp 35.0C, got {dec.m52_charge_temp}"
+
+    # 4) Verify canonical single .hex in dist/
+    root = Path(__file__).resolve().parent.parent
+    assert (root / "dist" / "speeduino_m52_202501.7_pazi88.hex").exists()
+    assert not (root / "dist" / "speeduino_m52_pazi88_202501.7_v3.hex").exists()
+    print("[PASS] Audit fixes: no VE elastic pullback, Phase 2->3 Auto-RAM advance, no multi-table runaway, X-Tau sign & 2025.01.6 fallback")
 
 
 if __name__ == "__main__":
@@ -554,4 +642,5 @@ if __name__ == "__main__":
     test_page15_binary_roundtrip()
     test_multitable_all_7_optimizers_ram_undo_and_burn()
     test_single_page_live_edits_auto_apply_and_html()
+    test_audit_fixes_no_elastic_pullback_phase_advance_and_no_runaway()
     print("\nALL PHASE 2+ MULTI-TABLE CO-PILOT SUITE TESTS PASSED!")
