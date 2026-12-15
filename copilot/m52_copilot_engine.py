@@ -692,12 +692,34 @@ class M52TunerCoPilot:
                     })
         return target, changes, smooth_delta
 
-    def apply_ve_to_local_state(self, target_table: List[List[int]], label: str = "AutoTune RAM") -> None:
+    def apply_ve_to_local_state(
+        self,
+        target_table: List[List[int]],
+        label: str = "AutoTune RAM",
+        reset_validation: bool = True,
+    ) -> None:
         self.push_snapshot(label=label)
         self.current_ve_table = copy.deepcopy(target_table)
         self.last_ram_apply_ts = time.time()
         # Require fresh post-apply validation dwell in the active phase before advancing
-        self.reset_current_phase_validation()
+        if reset_validation:
+            self.reset_current_phase_validation()
+
+    def edit_ve_cell(self, li: int, ri: int, new_val: float) -> Tuple[int, int]:
+        n_l = len(self.cfg.load_bins)
+        n_r = len(self.cfg.rpm_bins)
+        if not (0 <= li < n_l and 0 <= ri < n_r):
+            raise ValueError(f"VE cell out of range: ({li}, {ri})")
+        clamped = max(1, min(255, int(round(float(new_val)))))
+        old = int(self.current_ve_table[li][ri])
+        self.push_snapshot(label=f"Manual VE [{li},{ri}]")
+        self.current_ve_table[li][ri] = clamped
+        self.base_ve_table[li][ri] = clamped
+        self.weight_sum[li][ri] = 0.0
+        self.ratio_wsum[li][ri] = 0.0
+        self.sample_cnt[li][ri] = 0
+        self.last_ram_apply_ts = time.time()
+        return old, clamped
 
     def snapshot_state(self) -> Dict[str, Any]:
         target_ve, pending_changes, smooth_delta = self.compute_target_ve_table()

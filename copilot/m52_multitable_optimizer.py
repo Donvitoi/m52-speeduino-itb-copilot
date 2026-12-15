@@ -154,6 +154,108 @@ class M52Page15Config:
         all_ff = (self.m52_adv_flags == 0xFF and self.rev_soft_fine_rpm >= 90)
         return all_zero_curves or all_ff
 
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "m52_adv_flags": int(self.m52_adv_flags),
+            "nl_tps_raw_bins_pct": list(self.nl_tps_raw_bins_pct),
+            "nl_tps_out_vals_pct": list(self.nl_tps_out_vals_pct),
+            "itb_rpm_bins": list(self.itb_rpm_bins),
+            "itb_switch_tps_pct": list(self.itb_switch_tps_pct),
+            "itb_switch_load_pct": list(self.itb_switch_load_pct),
+            "itb_baro_switch_pct": int(self.itb_baro_switch_pct),
+            "itb_blend_band_pct": float(self.itb_blend_band_pct),
+            "ct_rpm_bins": list(self.ct_rpm_bins),
+            "ct_clt_weight_low": list(self.ct_clt_weight_low),
+            "ct_clt_weight_high": list(self.ct_clt_weight_high),
+            "xtau_clt_bins_c": list(self.xtau_clt_bins_c),
+            "xtau_puddle_frac": list(self.xtau_puddle_frac),
+            "xtau_evap_ms": list(self.xtau_evap_ms),
+            "xtau_rpm_bins": list(self.xtau_rpm_bins),
+            "xtau_rpm_mult": list(self.xtau_rpm_mult),
+            "xtau_max_add_pct": int(self.xtau_max_add_pct),
+            "xtau_max_cut_pct": int(self.xtau_max_cut_pct),
+            "ego_delay_rpm_bins": list(self.ego_delay_rpm_bins),
+            "ego_delay_ms": list(self.ego_delay_ms),
+            "tps_fail_min_adc": int(self.tps_fail_min_adc),
+            "tps_fail_max_adc": int(self.tps_fail_max_adc),
+            "tps_fail_fallback_pct": float(self.tps_fail_fallback_pct),
+            "rev_soft_fine_rpm": int(self.rev_soft_fine_rpm),
+            "rev_hard_hyst_rpm": int(self.rev_hard_hyst_rpm),
+        }
+
+    def apply_field_edit(self, field: str, value: Any, index: Optional[int] = None) -> Tuple[Any, Any]:
+        scalar_int = {
+            "m52_adv_flags",
+            "itb_baro_switch_pct",
+            "xtau_max_add_pct",
+            "xtau_max_cut_pct",
+            "tps_fail_min_adc",
+            "tps_fail_max_adc",
+            "rev_soft_fine_rpm",
+            "rev_hard_hyst_rpm",
+        }
+        scalar_float = {"itb_blend_band_pct", "tps_fail_fallback_pct"}
+        list_int = {
+            "itb_rpm_bins",
+            "itb_switch_load_pct",
+            "ct_rpm_bins",
+            "ct_clt_weight_low",
+            "ct_clt_weight_high",
+            "xtau_clt_bins_c",
+            "xtau_puddle_frac",
+            "xtau_evap_ms",
+            "xtau_rpm_bins",
+            "xtau_rpm_mult",
+            "ego_delay_rpm_bins",
+            "ego_delay_ms",
+        }
+        list_float = {"nl_tps_raw_bins_pct", "nl_tps_out_vals_pct", "itb_switch_tps_pct"}
+
+        def _sync_roundtrip() -> None:
+            rt = M52Page15Config.from_bytes(self.to_bytes())
+            for k, v in rt.to_dict().items():
+                setattr(self, k, v)
+
+        if field == "flag_bit":
+            if index is None or not (0 <= int(index) <= 7):
+                raise ValueError(f"Invalid flag_bit index: {index}")
+            bit = int(index)
+            old = bool(self.m52_adv_flags & (1 << bit))
+            if isinstance(value, str):
+                enabled = value.strip().lower() in ("1", "true", "on", "yes")
+            else:
+                enabled = bool(value)
+            if enabled:
+                self.m52_adv_flags |= (1 << bit)
+            else:
+                self.m52_adv_flags &= ~(1 << bit)
+            _sync_roundtrip()
+            return old, bool(self.m52_adv_flags & (1 << bit))
+
+        if field in scalar_int:
+            old = getattr(self, field)
+            setattr(self, field, int(round(float(value))))
+            _sync_roundtrip()
+            return old, getattr(self, field)
+
+        if field in scalar_float:
+            old = getattr(self, field)
+            setattr(self, field, float(value))
+            _sync_roundtrip()
+            return old, getattr(self, field)
+
+        if field in list_int or field in list_float:
+            arr = getattr(self, field)
+            if index is None or not (0 <= int(index) < len(arr)):
+                raise ValueError(f"Invalid index {index} for field '{field}'")
+            idx = int(index)
+            old = arr[idx]
+            arr[idx] = float(value) if field in list_float else int(round(float(value)))
+            _sync_roundtrip()
+            return old, getattr(self, field)[idx]
+
+        raise ValueError(f"Unknown Page 15 field: '{field}'")
+
 
 def _find_bracket(val: float, bins: List[float]) -> Tuple[int, int, float]:
     if val <= bins[0]:
@@ -226,6 +328,18 @@ class MultiTableOptimizer:
         # VVT undesirable activation counters
         self.vvt_idle_on_hits: List[List[int]] = [[0] * 8 for _ in range(8)]
         self.vvt_hi_on_hits: List[List[int]] = [[0] * 8 for _ in range(8)]
+
+        # Live operating cursors for single-page visualization
+        self.ign_active_cell: Optional[Tuple[int, int]] = None
+        self.vvt_active_cell: Optional[Tuple[int, int]] = None
+        self.page15_active_bins: Dict[str, int] = {
+            "itb_rpm": 0,
+            "nl_tps": 0,
+            "ct_rpm": 0,
+            "xtau_clt": 0,
+            "xtau_rpm": 0,
+            "ego_rpm": 0,
+        }
 
         self.snapshots: List[Dict[str, Any]] = []
 
@@ -316,6 +430,7 @@ class MultiTableOptimizer:
         iri0, iri1, irf = _find_bracket(s.rpm, self.ign_rpm_bins)
         act_li = ili1 if ilf >= 0.5 else ili0
         act_ri = iri1 if irf >= 0.5 else iri0
+        self.ign_active_cell = (act_li, act_ri)
         if s.rpm >= 600:
             self.ign_visits[act_li][act_ri] += 1
 
@@ -326,16 +441,28 @@ class MultiTableOptimizer:
         if knock_event and s.rpm >= 900:
             self.ign_knock_hits[act_li][act_ri] += 1
 
-        # 2) VANOS idle/high-RPM audit (Page 7)
+        # 2) VANOS cursor + idle/high-RPM audit (Page 7)
+        vli0, vli1, vlf = _find_bracket(s.load, self.vvt_load_bins)
+        vri0, vri1, vrf = _find_bracket(s.rpm, self.vvt_rpm_bins)
+        v_li = vli1 if vlf >= 0.5 else vli0
+        v_ri = vri1 if vrf >= 0.5 else vri0
+        self.vvt_active_cell = (v_li, v_ri)
         if s.vvt_duty >= 40.0:
-            vli0, vli1, vlf = _find_bracket(s.load, self.vvt_load_bins)
-            vri0, vri1, vrf = _find_bracket(s.rpm, self.vvt_rpm_bins)
-            v_li = vli1 if vlf >= 0.5 else vli0
-            v_ri = vri1 if vrf >= 0.5 else vri0
             if s.rpm < 1400 and s.tps < 4.0:
                 self.vvt_idle_on_hits[v_li][v_ri] += 1
             elif s.rpm >= 4900:
                 self.vvt_hi_on_hits[v_li][v_ri] += 1
+
+        # Live operating bin cursors for Page 15 curves
+        raw_tps = self._raw_tps_from_mapped(s.tps)
+        self.page15_active_bins = {
+            "itb_rpm": min(range(6), key=lambda i: abs(self.page15_cfg.itb_rpm_bins[i] - s.rpm)),
+            "nl_tps": min(range(8), key=lambda i: abs(self.page15_cfg.nl_tps_raw_bins_pct[i] - raw_tps)),
+            "ct_rpm": min(range(6), key=lambda i: abs(self.page15_cfg.ct_rpm_bins[i] - s.rpm)),
+            "xtau_clt": min(range(4), key=lambda i: abs(self.page15_cfg.xtau_clt_bins_c[i] - s.clt)),
+            "xtau_rpm": min(range(4), key=lambda i: abs(self.page15_cfg.xtau_rpm_bins[i] - s.rpm)),
+            "ego_rpm": min(range(6), key=lambda i: abs(self.page15_cfg.ego_delay_rpm_bins[i] - s.rpm)),
+        }
 
         if ev is None:
             return
@@ -750,13 +877,63 @@ class MultiTableOptimizer:
             cfg.ego_delay_ms = list(props["ego_delay"])
         return cfg
 
+    def edit_ign_cell(self, li: int, ri: int, value: float) -> Tuple[int, int]:
+        if not (0 <= li < 16 and 0 <= ri < 16):
+            raise ValueError(f"Ignition cell out of range: ({li}, {ri})")
+        max_ceil = 28 if self.ign_load_bins[li] >= 85.0 else 42
+        clamped = _clamp_int(value, 6, max_ceil)
+        old = int(self.ign_table[li][ri])
+        self.push_snapshot(label=f"Manual Ign [{li},{ri}]")
+        self.ign_table[li][ri] = clamped
+        return old, clamped
+
+    def edit_vvt_cell(self, li: int, ri: int, value: float) -> Tuple[float, float]:
+        if not (0 <= li < 8 and 0 <= ri < 8):
+            raise ValueError(f"VVT cell out of range: ({li}, {ri})")
+        clamped = round(_clamp_float(value, 0.0, 100.0) * 2.0) / 2.0
+        old = float(self.vvt_table[li][ri])
+        self.push_snapshot(label=f"Manual VVT [{li},{ri}]")
+        self.vvt_table[li][ri] = clamped
+        return old, clamped
+
     def snapshot_state(self) -> Dict[str, Any]:
-        cards = self.compute_proposals()["cards"]
+        res = self.compute_proposals()
+        props = res["proposed"]
         return {
             "page15_writable": self.page15_writable,
             "page15_note": self.page15_status_note,
             "ign_loaded": self.ign_loaded,
             "vvt_loaded": self.vvt_loaded,
             "snapshot_count": len(self.snapshots),
-            "tables": cards,
+            "tables": res["cards"],
+            "ign": {
+                "rpm_bins": self.ign_rpm_bins,
+                "load_bins": self.ign_load_bins,
+                "current": self.ign_table,
+                "proposed": props["ign"],
+                "visits": self.ign_visits,
+                "knock_hits": self.ign_knock_hits,
+                "active_cell": list(self.ign_active_cell) if self.ign_active_cell else None,
+            },
+            "vvt": {
+                "rpm_bins": self.vvt_rpm_bins,
+                "load_bins": self.vvt_load_bins,
+                "current": self.vvt_table,
+                "proposed": props["vvt"],
+                "active_cell": list(self.vvt_active_cell) if self.vvt_active_cell else None,
+            },
+            "page15": {
+                "current": self.page15_cfg.to_dict(),
+                "proposed": {
+                    "itb_switch_tps_pct": props["itb_switch"],
+                    "nl_tps_out_vals_pct": props["nl_tps"],
+                    "ct_clt_weight_low": props["charge_temp"][0],
+                    "ct_clt_weight_high": props["charge_temp"][1],
+                    "xtau_puddle_frac": props["xtau"][0],
+                    "xtau_evap_ms": props["xtau"][1],
+                    "xtau_rpm_mult": props["xtau"][2],
+                    "ego_delay_ms": props["ego_delay"],
+                },
+                "active_bins": dict(self.page15_active_bins),
+            },
         }
