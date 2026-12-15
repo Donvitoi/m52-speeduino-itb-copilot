@@ -17,7 +17,9 @@ import csv
 import tempfile
 import threading
 import time
+from collections import deque
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
@@ -63,6 +65,21 @@ class MultiBurnRequest(BaseModel):
     pages: Optional[List[int]] = None
 
 
+class EditCellRequest(BaseModel):
+    table_id: str
+    li: Optional[int] = None
+    ri: Optional[int] = None
+    field: Optional[str] = None
+    index: Optional[int] = None
+    value: Any
+
+
+class LiveAutoApplyRequest(BaseModel):
+    enabled: bool
+    tables: Optional[List[str]] = None
+    interval_sec: Optional[float] = None
+
+
 class CopilotController:
     def __init__(self) -> None:
         self.mode: int = 2  # Mode 2 is DEFAULT
@@ -86,6 +103,36 @@ class CopilotController:
         self._t0 = time.monotonic()
         self._last_csv_path: Optional[Path] = None
         self._last_csv_analysis: Optional[Dict[str, Any]] = None
+        self.live_auto_apply: bool = False
+        self.live_auto_tables: List[str] = ["ve", "ign", "vvt"]
+        self.live_auto_interval_sec: float = 2.0
+        self._last_live_auto_ts: float = 0.0
+        self.recent_changes: deque = deque(maxlen=60)
+        self._change_seq: int = 0
+
+    def record_change(
+        self,
+        source: str,
+        table: str,
+        page: int,
+        cell: str,
+        old: Any,
+        new: Any,
+        delta: str = "",
+    ) -> None:
+        with self._state_lock:
+            self._change_seq += 1
+            self.recent_changes.appendleft({
+                "id": self._change_seq,
+                "ts": datetime.now().strftime("%H:%M:%S"),
+                "source": source,
+                "table": table,
+                "page": page,
+                "cell": cell,
+                "old": old,
+                "new": new,
+                "delta": delta,
+            })
 
     def get_status(self) -> Dict[str, Any]:
         with self._state_lock:
@@ -110,6 +157,10 @@ class CopilotController:
             },
             "last_error": self.last_error,
             "csv_analysis": self._last_csv_analysis,
+            "live_auto_apply": self.live_auto_apply,
+            "live_auto_tables": list(self.live_auto_tables),
+            "live_auto_interval_sec": self.live_auto_interval_sec,
+            "recent_changes": list(self.recent_changes),
         })
         return snap
 
@@ -168,6 +219,7 @@ class CopilotController:
 
             with self._state_lock:
                 mt = self.copilot.multitable
+                cards_map = {c["id"]: c for c in mt.compute_proposals()["cards"]}
                 mt.push_snapshot(label=f"Pre-{table_id}")
                 if new_p15 is not None:
                     mt.page15_cfg = new_p15
@@ -175,6 +227,13 @@ class CopilotController:
                     mt.ign_table = [row[:] for row in new_ign]
                 if new_vvt is not None:
                     mt.vvt_table = [row[:] for row in new_vvt]
+
+            log_ids = ["itb_switch", "nl_tps", "charge_temp", "xtau", "ego_delay"] if table_id == "all_m52" else [table_id]
+            for tid in log_ids:
+                card = cards_map.get(tid)
+                if card:
+                    for d in (card.get("diffs") or [])[:6]:
+                        self.record_change("APPLY", card["name"], card["page"], str(d["label"]), d["old"], d["new"], str(d["delta"]))
 
         await self.broadcast()
         return {
@@ -205,6 +264,7 @@ class CopilotController:
                 if p15_writable:
                     await asyncio.to_thread(self.client.write_m52_page15_ram, mt_snap["page15"])
                     self.ram_write_count += 1
+        self.record_change("UNDO", "Todas", 0, "Multi-Tabela", "alterado", "snapshot anterior", "Undo")
         await self.broadcast()
         return {"ok": True, "ram_write_count": self.ram_write_count, "dirty_pages": sorted(self.dirty_pages)}
 
@@ -262,6 +322,7 @@ class CopilotController:
             self.client.close()
             self.client = None
         self.connected = False
+        self.live_auto_apply = False
         self.dirty_pages.clear()
 
     async def set_mode(self, mode: int) -> None:
@@ -375,7 +436,10 @@ class CopilotController:
                         self.copilot.process_sample(sample)
                     self.last_error = None
                 except Exception as exc:
+                    self.last_error = None
+                except Exception as exc:
                     self.last_error = str(exc)
+                await self._run_live_auto_apply_tick()
                 await self.broadcast()
                 await asyncio.sleep(0.1)
         except asyncio.CancelledError:
@@ -402,6 +466,8 @@ class CopilotController:
             with self._state_lock:
                 self.copilot.apply_ve_to_local_state(target_ve, label=f"RAM Clamp ±8% ({len(changes)} cél.)")
                 snap_count = len(self.copilot.ve_snapshots)
+            for c in changes[:12]:
+                self.record_change("APPLY", "VE", 2, f"{int(c['load'])}@{int(c['rpm'])}", c["old"], c["new"], f"{c['new']-c['old']:+d}")
         await self.broadcast()
         return {
             "ok": True,
@@ -427,6 +493,7 @@ class CopilotController:
                 await asyncio.to_thread(self.client.write_ve_table_ram, restored)
                 self.ram_write_count += 1
                 self.dirty_pages.add(2)
+        self.record_change("UNDO", "VE", 2, "Tabela VE", "alterado", "snapshot anterior", "Undo")
         await self.broadcast()
         return {
             "ok": True,
@@ -455,6 +522,199 @@ class CopilotController:
                 burn_ts = self.copilot.last_burn_ts
         await self.broadcast()
         return {"ok": True, "burn_count": self.burn_count, "last_burn_ts": burn_ts}
+
+    async def edit_cell_ram(self, req: EditCellRequest) -> Dict[str, Any]:
+        if self.mode != 2:
+            raise HTTPException(status_code=400, detail="Live RAM edits require Mode 2")
+        if req.table_id not in ("ve", "ign", "vvt", "page15"):
+            raise HTTPException(status_code=400, detail=f"Unsupported edit table_id '{req.table_id}'")
+
+        async with self._op_lock:
+            old_val: Any = None
+            new_val: Any = None
+            if req.table_id == "ve":
+                if req.li is None or req.ri is None:
+                    raise HTTPException(status_code=400, detail="Missing li/ri for VE cell edit")
+                with self._state_lock:
+                    try:
+                        old_val, new_val = self.copilot.edit_ve_cell(req.li, req.ri, req.value)
+                    except ValueError as exc:
+                        raise HTTPException(status_code=400, detail=str(exc)) from exc
+                    ve_copy = [row[:] for row in self.copilot.current_ve_table]
+                    lbl = f"{int(self.copilot.cfg.load_bins[req.li])}@{int(self.copilot.cfg.rpm_bins[req.ri])}"
+                if self.connected and self.client is not None:
+                    await asyncio.to_thread(self.client.write_ve_table_ram, ve_copy)
+                    self.ram_write_count += 1
+                    self.dirty_pages.add(2)
+                self.record_change("MANUAL", "VE", 2, lbl, old_val, new_val, f"{int(new_val) - int(old_val):+d}")
+
+            elif req.table_id == "ign":
+                if req.li is None or req.ri is None:
+                    raise HTTPException(status_code=400, detail="Missing li/ri for Ignition cell edit")
+                with self._state_lock:
+                    mt = self.copilot.multitable
+                    try:
+                        old_val, new_val = mt.edit_ign_cell(req.li, req.ri, req.value)
+                    except ValueError as exc:
+                        raise HTTPException(status_code=400, detail=str(exc)) from exc
+                    ign_copy = [row[:] for row in mt.ign_table]
+                    lbl = f"{int(mt.ign_load_bins[req.li])}%@{int(mt.ign_rpm_bins[req.ri])}"
+                if self.connected and self.client is not None:
+                    await asyncio.to_thread(self.client.write_ign_table_ram, ign_copy)
+                    self.ram_write_count += 1
+                    self.dirty_pages.add(3)
+                self.record_change("MANUAL", "Ignição", 3, lbl, old_val, new_val, f"{int(new_val) - int(old_val):+d}°")
+
+            elif req.table_id == "vvt":
+                if req.li is None or req.ri is None:
+                    raise HTTPException(status_code=400, detail="Missing li/ri for VVT cell edit")
+                with self._state_lock:
+                    mt = self.copilot.multitable
+                    try:
+                        old_val, new_val = mt.edit_vvt_cell(req.li, req.ri, req.value)
+                    except ValueError as exc:
+                        raise HTTPException(status_code=400, detail=str(exc)) from exc
+                    vvt_copy = [row[:] for row in mt.vvt_table]
+                    lbl = f"L{int(mt.vvt_load_bins[req.li])}@R{int(mt.vvt_rpm_bins[req.ri])}"
+                if self.connected and self.client is not None:
+                    await asyncio.to_thread(self.client.write_vvt_table_ram, vvt_copy)
+                    self.ram_write_count += 1
+                    self.dirty_pages.add(7)
+                self.record_change("MANUAL", "VANOS", 7, lbl, old_val, new_val, f"{float(new_val) - float(old_val):+.1f}%")
+
+            else:  # page15
+                if not req.field:
+                    raise HTTPException(status_code=400, detail="Missing field for Page 15 edit")
+                with self._state_lock:
+                    mt = self.copilot.multitable
+                    if self.connected and not mt.page15_writable:
+                        raise HTTPException(
+                            status_code=409,
+                            detail=f"Page 15 bloqueada nesta ECU ({self.ecu_signature}). Grave o firmware 2025.01.7 M52 v3 antes.",
+                        )
+                    mt.push_snapshot(label=f"Manual P15 {req.field}")
+                    try:
+                        old_val, new_val = mt.page15_cfg.apply_field_edit(req.field, req.value, req.index)
+                    except ValueError as exc:
+                        raise HTTPException(status_code=400, detail=str(exc)) from exc
+                    p15_copy = mt.page15_cfg.from_bytes(mt.page15_cfg.to_bytes())
+                if self.connected and self.client is not None:
+                    await asyncio.to_thread(self.client.write_m52_page15_ram, p15_copy)
+                    self.ram_write_count += 1
+                    self.dirty_pages.add(15)
+                cell_lbl = f"{req.field}[{req.index}]" if req.index is not None else req.field
+                self.record_change("MANUAL", "Page 15", 15, cell_lbl, old_val, new_val, "")
+
+        await self.broadcast()
+        return {
+            "ok": True,
+            "table_id": req.table_id,
+            "old": old_val,
+            "new": new_val,
+            "dirty_pages": sorted(self.dirty_pages),
+            "ram_write_count": self.ram_write_count,
+            "burn_count": self.burn_count,
+        }
+
+    async def set_live_auto_apply(self, req: LiveAutoApplyRequest) -> Dict[str, Any]:
+        valid_tables = {"ve", "ign", "vvt", "all_m52"}
+        if req.tables is not None:
+            bad = [t for t in req.tables if t not in valid_tables]
+            if bad:
+                raise HTTPException(status_code=400, detail=f"Invalid live_auto_tables: {bad}")
+            self.live_auto_tables = list(dict.fromkeys(req.tables))
+        if req.interval_sec is not None:
+            self.live_auto_interval_sec = max(1.5, min(10.0, float(req.interval_sec)))
+        self.live_auto_apply = bool(req.enabled)
+        await self.broadcast()
+        return {
+            "ok": True,
+            "live_auto_apply": self.live_auto_apply,
+            "live_auto_tables": list(self.live_auto_tables),
+            "live_auto_interval_sec": self.live_auto_interval_sec,
+        }
+
+    async def _run_live_auto_apply_tick(self, force: bool = False) -> int:
+        if not self.live_auto_apply or self.mode != 2 or not self.connected or self.client is None:
+            return 0
+        now = time.monotonic()
+        if not force and (now - self._last_live_auto_ts) < self.live_auto_interval_sec:
+            return 0
+        with self._state_lock:
+            last_s = self.copilot.last_sample
+        if last_s is not None and 0 < last_s.free_ram_bytes < self.copilot.cfg.min_free_ram_bytes:
+            return 0
+
+        writes = 0
+        async with self._op_lock:
+            if not self.live_auto_apply or self.mode != 2 or not self.connected or self.client is None:
+                return 0
+            self._last_live_auto_ts = time.monotonic()
+
+            # 1) VE Table (Page 2)
+            if "ve" in self.live_auto_tables:
+                with self._state_lock:
+                    target_ve, ve_changes, _ = self.copilot.compute_target_ve_table()
+                if ve_changes:
+                    await asyncio.to_thread(self.client.write_ve_table_ram, target_ve)
+                    self.ram_write_count += 1
+                    self.dirty_pages.add(2)
+                    writes += 1
+                    with self._state_lock:
+                        self.copilot.apply_ve_to_local_state(target_ve, label="Auto-RAM VE", reset_validation=False)
+                    for c in ve_changes[:8]:
+                        self.record_change("AUTO-RAM", "VE", 2, f"{int(c['load'])}@{int(c['rpm'])}", c["old"], c["new"], f"{c['new'] - c['old']:+d}")
+
+            # 2) Multi-table proposals (Ignição, VANOS, Page 15)
+            with self._state_lock:
+                mt = self.copilot.multitable
+                res = mt.compute_proposals()
+                cards_by_id = {c["id"]: c for c in res["cards"]}
+                props = res["proposed"]
+                p15_writable = mt.page15_writable
+
+            if "ign" in self.live_auto_tables and cards_by_id["ign"]["changed_count"] > 0:
+                new_ign = props["ign"]
+                await asyncio.to_thread(self.client.write_ign_table_ram, new_ign)
+                self.ram_write_count += 1
+                self.dirty_pages.add(3)
+                writes += 1
+                with self._state_lock:
+                    mt.push_snapshot(label="Auto-RAM Ignição")
+                    mt.ign_table = [row[:] for row in new_ign]
+                for d in cards_by_id["ign"]["diffs"][:8]:
+                    self.record_change("AUTO-RAM", "Ignição", 3, str(d["label"]), d["old"], d["new"], str(d["delta"]))
+
+            if "vvt" in self.live_auto_tables and cards_by_id["vvt"]["changed_count"] > 0:
+                new_vvt = props["vvt"]
+                await asyncio.to_thread(self.client.write_vvt_table_ram, new_vvt)
+                self.ram_write_count += 1
+                self.dirty_pages.add(7)
+                writes += 1
+                with self._state_lock:
+                    mt.push_snapshot(label="Auto-RAM VANOS")
+                    mt.vvt_table = [row[:] for row in new_vvt]
+                for d in cards_by_id["vvt"]["diffs"][:8]:
+                    self.record_change("AUTO-RAM", "VANOS", 7, str(d["label"]), d["old"], d["new"], str(d["delta"]))
+
+            if "all_m52" in self.live_auto_tables and p15_writable:
+                p15_ids = ("itb_switch", "nl_tps", "charge_temp", "xtau", "ego_delay")
+                any_p15 = any(cards_by_id[k]["changed_count"] > 0 for k in p15_ids)
+                if any_p15:
+                    with self._state_lock:
+                        new_p15 = mt.build_patched_page15("all_m52")
+                    await asyncio.to_thread(self.client.write_m52_page15_ram, new_p15)
+                    self.ram_write_count += 1
+                    self.dirty_pages.add(15)
+                    writes += 1
+                    with self._state_lock:
+                        mt.push_snapshot(label="Auto-RAM Page 15")
+                        mt.page15_cfg = new_p15
+                    for tid in p15_ids:
+                        c = cards_by_id[tid]
+                        for d in (c.get("diffs") or [])[:4]:
+                            self.record_change("AUTO-RAM", c["name"], 15, str(d["label"]), d["old"], d["new"], str(d["delta"]))
+        return writes
 
     def analyze_csv_bytes(self, filename: str, raw_bytes: bytes) -> Dict[str, Any]:
         text = raw_bytes.decode("utf-8", errors="ignore")
@@ -617,6 +877,16 @@ async def api_tables_undo():
 @app.post("/api/tables/burn")
 async def api_tables_burn(req: MultiBurnRequest):
     return await controller.burn_tables_manual(confirm=req.confirm, pages=req.pages)
+
+
+@app.post("/api/tables/edit-cell")
+async def api_tables_edit_cell(req: EditCellRequest):
+    return await controller.edit_cell_ram(req)
+
+
+@app.post("/api/live-auto-apply")
+async def api_live_auto_apply(req: LiveAutoApplyRequest):
+    return await controller.set_live_auto_apply(req)
 
 
 @app.post("/api/tutorial/phase")

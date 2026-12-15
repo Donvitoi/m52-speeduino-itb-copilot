@@ -458,6 +458,93 @@ def test_multitable_all_7_optimizers_ram_undo_and_burn() -> None:
     print("[PASS] Multi-Table v5 (Ign, VANOS & Page 15 x5): RAM apply, 3x Undo, Manual Burn & 2025.01.6 safety gate")
 
 
+def test_single_page_live_edits_auto_apply_and_html() -> None:
+    import time as _time
+
+    # 1) Page 15 to_dict & apply_field_edit ABI round-trip
+    cfg = M52Page15Config()
+    d = cfg.to_dict()
+    assert len(d) == 25
+    old_bit, new_bit = cfg.apply_field_edit("flag_bit", False, 6)
+    assert old_bit is False or old_bit is True
+    assert new_bit is False
+    old_tps, new_tps = cfg.apply_field_edit("itb_switch_tps_pct", 17.5, 2)
+    assert new_tps == 17.5 and abs(old_tps - 9.0) < 0.1
+    old_baro, new_baro = cfg.apply_field_edit("itb_baro_switch_pct", 88)
+    assert old_baro == 90 and new_baro == 88
+    assert len(cfg.to_bytes()) == 94
+
+    # 2) Live inline cell edits + safety clamps + live auto-apply RAM + HTML IDs
+    with TestClient(app) as tc:
+        assert tc.post("/api/mode", json={"mode": 2}).status_code == 200
+        assert tc.post("/api/connect", json={"port": "sim://m52"}).status_code == 200
+        ecu = controller.client.sim_ecu
+        assert ecu is not None
+        burns_before = controller.burn_count
+
+        # Check status schema includes full live tables, active cursors, live_auto_apply, recent_changes
+        st0 = tc.get("/api/status").json()
+        assert st0["live_auto_apply"] is False
+        assert "recent_changes" in st0
+        mt0 = st0["multitable"]
+        assert "ign" in mt0 and len(mt0["ign"]["current"]) == 16
+        assert "vvt" in mt0 and len(mt0["vvt"]["current"]) == 8
+        assert "page15" in mt0 and "current" in mt0["page15"] and "proposed" in mt0["page15"] and "active_bins" in mt0["page15"]
+
+        # Edit VE cell
+        r_ve = tc.post("/api/tables/edit-cell", json={"table_id": "ve", "li": 0, "ri": 0, "value": 58})
+        assert r_ve.status_code == 200 and r_ve.json()["new"] == 58 and ecu.page2_ram[0] == 58
+
+        # Edit Ignition cell in WOT >=85% row (li=15) attempting 35 deg -> MUST clamp to 28 deg!
+        r_ign = tc.post("/api/tables/edit-cell", json={"table_id": "ign", "li": 15, "ri": 8, "value": 35})
+        assert r_ign.status_code == 200 and r_ign.json()["new"] == 28 and (ecu.page3_ram[15 * 16 + 8] - 40) == 28
+
+        # Edit VANOS cell
+        r_vvt = tc.post("/api/tables/edit-cell", json={"table_id": "vvt", "li": 2, "ri": 3, "value": 100.0})
+        assert r_vvt.status_code == 200 and r_vvt.json()["new"] == 100.0 and ecu.page7_ram[80 + 2 * 8 + 3] == 200
+
+        # Edit Page 15 curve & scalar
+        r_p15 = tc.post("/api/tables/edit-cell", json={"table_id": "page15", "field": "ego_delay_ms", "index": 0, "value": 450})
+        assert r_p15.status_code == 200 and r_p15.json()["new"] == 450
+        r_flag = tc.post("/api/tables/edit-cell", json={"table_id": "page15", "field": "flag_bit", "index": 6, "value": True})
+        assert r_flag.status_code == 200 and r_flag.json()["new"] is True
+        assert len(tc.get("/api/status").json()["recent_changes"]) >= 5
+
+        # Inject knock + rich/lean VE samples, then enable Live Auto-Apply RAM and verify _poll_loop writes automatically
+        for _ in range(10):
+            controller.copilot.process_sample(TelemetrySample(
+                t_sec=1.0, rpm=4500.0, map_kpa=90.0, baro_kpa=92.0, tps=75.0, afr=13.5, afr_target=12.5,
+                clt=88.0, iat=32.0, load=90.0, ve_current=75.0, pw_ms=7.0, knock_active=True, ign_load=90.0, battery_v=13.9,
+            ))
+        controller._last_live_auto_ts = _time.monotonic() - 10.0
+        r_auto = tc.post("/api/live-auto-apply", json={"enabled": True, "tables": ["ve", "ign", "vvt", "all_m52"], "interval_sec": 1.5})
+        assert r_auto.status_code == 200 and r_auto.json()["live_auto_apply"] is True
+        _time.sleep(0.35)
+
+        st1 = tc.get("/api/status").json()
+        assert controller.burn_count == burns_before, "Live Auto-Apply MUST NEVER auto-burn EEPROM!"
+        assert any(c["source"] == "AUTO-RAM" for c in st1["recent_changes"]), f"Expected AUTO-RAM entry in feed: {st1['recent_changes']}"
+
+        # Non-v3 firmware 2025.01.6 blocks Page 15 manual edit with HTTP 409
+        controller.ecu_signature = "Speeduino 2025.01.6"
+        controller.copilot.multitable.page15_writable = False
+        assert tc.post("/api/tables/edit-cell", json={"table_id": "page15", "field": "ego_delay_ms", "index": 0, "value": 420}).status_code == 409
+
+        # Disconnect resets live_auto_apply safely back to False
+        assert tc.post("/api/disconnect").status_code == 200
+        assert tc.get("/api/status").json()["live_auto_apply"] is False
+
+        # Verify single-page HTML serves all 8 tables, flags & live controls
+        html = tc.get("/").text
+        for required_id in (
+            "ve-table", "ign-table", "vvt-table",
+            "p15-itb-table", "p15-nltps-table", "p15-ct-table", "p15-xtau-table", "p15-ego-table",
+            "p15-flags-grid", "live-changes-box", "btn-live-auto",
+        ):
+            assert required_id in html, f"Missing element id '{required_id}' in index.html"
+    print("[PASS] Single-Page Live Edit, WOT 28deg Clamp, Live Auto-Apply RAM, Real-Time Feed & HTML Dashboard")
+
+
 if __name__ == "__main__":
     test_safety_alerts_and_cutoff_suppression()
     test_crc32_ram_clamp_snapshot_undo_and_manual_burn()
@@ -466,4 +553,5 @@ if __name__ == "__main__":
     test_road_trip_72k_samples_bounded_memory_and_fmea()
     test_page15_binary_roundtrip()
     test_multitable_all_7_optimizers_ram_undo_and_burn()
+    test_single_page_live_edits_auto_apply_and_html()
     print("\nALL PHASE 2+ MULTI-TABLE CO-PILOT SUITE TESTS PASSED!")
