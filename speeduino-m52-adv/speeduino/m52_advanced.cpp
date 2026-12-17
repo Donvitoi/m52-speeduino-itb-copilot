@@ -55,47 +55,59 @@ uint8_t m52InterpU8(uint8_t x, const uint8_t *xBins, const uint8_t *yVals, uint8
   return yVals[len - 1U];
 }
 
+bool m52TpsRawPlausible(const struct m52_adv_config_t *cfg, uint8_t rawTpsAdc8) {
+  if (m52CfgInvalidOrErased(cfg) || ((cfg->m52AdvFlags & M52_FLAG_TPS_FAILSAFE) == 0U) ||
+      (cfg->tpsFailMaxAdc <= cfg->tpsFailMinAdc)) {
+    return true;
+  }
+  return (rawTpsAdc8 >= cfg->tpsFailMinAdc) && (rawTpsAdc8 <= cfg->tpsFailMaxAdc);
+}
+
 uint8_t m52ProcessTPS(const struct m52_adv_config_t *cfg, uint8_t rawTpsAdc8, uint8_t linearTpsPct2) {
+  uint8_t lin = (linearTpsPct2 > 200U) ? 200U : linearTpsPct2;
+
   if (m52CfgInvalidOrErased(cfg)) {
     m52State.tpsFaultCounter = 0U;
     m52State.statusFlags    &= (uint8_t)(~M52_STAT_TPS_FAULT);
-    m52State.nlTpsPct2       = (linearTpsPct2 > 200U) ? 200U : linearTpsPct2;
-    return m52State.nlTpsPct2;
+    m52State.nlTpsPct2       = lin;
+    return lin;
   }
 
-  uint8_t tpsOut = linearTpsPct2;
+  const uint8_t prevOut = m52State.nlTpsPct2;          // last published TPS (0 after init)
+  bool sampleBad = false;
 
-  if ((cfg->m52AdvFlags & M52_FLAG_TPS_FAILSAFE) != 0U) {
-    uint8_t minAdc = cfg->tpsFailMinAdc;
-    uint8_t maxAdc = cfg->tpsFailMaxAdc;
-    if (maxAdc > minAdc) {
-      if ((rawTpsAdc8 < minAdc) || (rawTpsAdc8 > maxAdc)) {
-        if (m52State.tpsFaultCounter < 20U) { m52State.tpsFaultCounter++; }
-        if (m52State.tpsFaultCounter >= 5U) {
-          m52State.statusFlags |= M52_STAT_TPS_FAULT;
-          if (cfg->tpsFailFallbackPct > 0U) { tpsOut = cfg->tpsFailFallbackPct; }
-        }
-      } else {
-        if (m52State.tpsFaultCounter > 0U) { m52State.tpsFaultCounter--; }
-        if (m52State.tpsFaultCounter == 0U) {
-          m52State.statusFlags &= (uint8_t)(~M52_STAT_TPS_FAULT);
-        }
-      }
+  if (((cfg->m52AdvFlags & M52_FLAG_TPS_FAILSAFE) != 0U) && (cfg->tpsFailMaxAdc > cfg->tpsFailMinAdc)) {
+    if ((rawTpsAdc8 < cfg->tpsFailMinAdc) || (rawTpsAdc8 > cfg->tpsFailMaxAdc)) {
+      sampleBad = true;
+      if (m52State.tpsFaultCounter < 20U) { m52State.tpsFaultCounter++; }
+      if (m52State.tpsFaultCounter >= 5U) { m52State.statusFlags |= M52_STAT_TPS_FAULT; }
+    } else {
+      if (m52State.tpsFaultCounter > 0U) { m52State.tpsFaultCounter--; }
+      if (m52State.tpsFaultCounter == 0U) { m52State.statusFlags &= (uint8_t)(~M52_STAT_TPS_FAULT); }
     }
-  } else {
+  } else {                                              // failsafe off OR invalid window (S6)
     m52State.tpsFaultCounter = 0U;
-    m52State.statusFlags &= (uint8_t)(~M52_STAT_TPS_FAULT);
+    m52State.statusFlags    &= (uint8_t)(~M52_STAT_TPS_FAULT);
   }
 
-  if (((cfg->m52AdvFlags & M52_FLAG_NL_TPS) != 0U) &&
-      ((m52State.statusFlags & M52_STAT_TPS_FAULT) == 0U) &&
-      (cfg->nlTpsRawBins[7] > cfg->nlTpsRawBins[0])) {
-    tpsOut = m52InterpU8(tpsOut, cfg->nlTpsRawBins, cfg->nlTpsOutVals, 8U);
+  uint8_t out;
+  if ((m52State.statusFlags & M52_STAT_TPS_FAULT) != 0U) {          // S3: latched fault -> slew to limp/fallback
+    uint8_t target = (cfg->tpsFailFallbackPct > 0U) ? cfg->tpsFailFallbackPct : M52_TPS_LIMP_PCT2;
+    if (target > 200U) { target = 200U; }
+    out = prevOut;
+    if (out < target) { out++; } else if (out > target) { out--; }  // <= 1 count (0.5 %) per read
+  } else if (sampleBad) {                                           // S2: pre-debounce sample -> hold
+    out = prevOut;
+  } else if (((cfg->m52AdvFlags & M52_FLAG_NL_TPS) != 0U) &&
+             (cfg->nlTpsRawBins[7] > cfg->nlTpsRawBins[0])) {      // NL curve exactly as HEAD (no hysteresis, Rev. A1)
+    out = m52InterpU8(lin, cfg->nlTpsRawBins, cfg->nlTpsOutVals, 8U);
+  } else {
+    out = lin;
   }
 
-  if (tpsOut > 200U) { tpsOut = 200U; }
-  m52State.nlTpsPct2 = tpsOut;
-  return tpsOut;
+  if (out > 200U) { out = 200U; }
+  m52State.nlTpsPct2 = out;
+  return out;
 }
 
 bool m52UseItbForFuel(const struct m52_adv_config_t *cfg) {
