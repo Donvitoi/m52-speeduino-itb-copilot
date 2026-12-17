@@ -349,6 +349,14 @@ def test_road_trip_72k_samples_bounded_memory_and_fmea() -> None:
     assert len(cp.idle_rpms) <= 2000
     assert len(cp.heat_soak_points) <= 2000
     assert all(len(v) <= 500 for v in cp.itb_switch_hits.values())
+    assert len(cp.voice._last_spoken) <= 256 and cp.dropped_invalid_samples == 0
+    m = cp.missions
+    assert len(m.recent_rpm) <= 200 and len(m.recent_afr_err) <= 200 and len(m.recent_ego) <= 200
+    assert len(m.recent_batt) <= 200 and len(m.recent_adv) <= 200 and len(m.debug_history) <= 200
+    assert all(len(q) <= 200 for q in m.sector_afr_errs.values())
+    assert all(len(q) <= 60 for q in m.wue_errs.values())
+    assert len(m.cell_stuck_sec) == 16 and all(len(r) == 16 for r in m.cell_stuck_sec)
+    assert len(m.ego_cell_cnt) == 16 and all(len(r) == 16 for r in m.ego_cell_cnt)
     target_ve, _, _ = cp.compute_target_ve_table()
     assert len(target_ve) == 16 and len(target_ve[0]) == 16
     print("[PASS] 2-hour (72,000-sample) road-trip simulation: 0 false alarms & strictly bounded memory")
@@ -2894,6 +2902,1539 @@ def test_w12_r2_regression_fixes() -> None:
     print("[PASS] W12-R2: off-loop bounded pre-session RX flush, monotonic proxy t0 (alerts + cutoff across reconnects), and pump write-failure slot release")
 
 
+# =====================================================================================================
+# Wave C1 (docs/specs/c1_copilot_backend_ai_missions.md) - Backend hardening, 7-Sector Missions & AI Brain
+# All tests run in memory (SimulatedSpeeduinoECU / mock httpx.MockTransport / no physical serial port / no network).
+# =====================================================================================================
+def _c1_sample(**kw) -> TelemetrySample:
+    defaults = dict(
+        t_sec=0.0,
+        rpm=3000.0,
+        map_kpa=60.0,
+        baro_kpa=92.0,
+        tps=15.0,
+        afr=14.7,
+        afr_target=14.7,
+        clt=86.0,
+        iat=34.0,
+        load=45.0,
+        ve_current=60.0,
+        pw_ms=3.5,
+        dfco_active=False,
+        soft_limit_active=False,
+        hard_limit_active=False,
+        ego_corr=100.0,
+        accel_enrich=100.0,
+        vvt_duty=0.0,
+        battery_v=13.9,
+        tps_dot=0.0,
+        map_dot=0.0,
+        rpm_dot=0.0,
+        free_ram_bytes=760,
+        tps_adc=200,
+        reset_prevent_active=True,
+        has_sync=True,
+        advance_deg=22.0,
+        ign_load=45.0,
+        knock_count=0,
+        knock_active=False,
+        knock_retard=0.0,
+        m52_itb_load=45.0,
+        m52_charge_temp=36.0,
+        m52_xtau_corr_pct=0.0,
+        m52_status_flags=0,
+    )
+    defaults.update(kw)
+    return TelemetrySample(**defaults)
+
+
+def _c1_feed_series(cp: M52TunerCoPilot, t_start: float, count: int, dt: float = 0.05, **kw) -> float:
+    t = t_start
+    for _ in range(count):
+        cp.process_sample(_c1_sample(t_sec=t, **kw))
+        t += dt
+    return t
+
+
+def test_c1_t1_alerts_clt_batt_freeram_reset_prevent() -> None:
+    cp = M52TunerCoPilot(voice_enabled=False)
+    t = 1.0
+
+    # CLT two-tier thresholds: 99.9 (off), 100.0 (overheat), 102.9 (overheat), 103.0 / 108.0 (critical)
+    cp.process_sample(_c1_sample(t_sec=t, clt=99.9))
+    al = cp.snapshot_state()["alerts"]
+    assert al["overheat"] is False and al["overheat_critical"] is False
+
+    t += 1.0
+    cp.process_sample(_c1_sample(t_sec=t, clt=100.0))
+    al = cp.snapshot_state()["alerts"]
+    assert al["overheat"] is True and al["overheat_critical"] is False
+    assert "overheat" in cp.voice.alert_keys and "overheat_critical" not in cp.voice.alert_keys
+
+    t += 1.0
+    cp.process_sample(_c1_sample(t_sec=t, clt=102.9))
+    al = cp.snapshot_state()["alerts"]
+    assert al["overheat"] is True and al["overheat_critical"] is False
+
+    for hot in (103.0, 108.0):
+        t += 10.0
+        cp.process_sample(_c1_sample(t_sec=t, clt=hot))
+        al = cp.snapshot_state()["alerts"]
+        assert al["overheat"] is True and al["overheat_critical"] is True, hot
+    assert cp.voice.alert_keys.count("overheat_critical") == 2
+
+    # freeRAM fail-closed: 0 and negative MUST trigger low_ram (C1-E1); floor 250 cannot be lowered
+    for ram, expect in ((250, False), (249, True), (0, True), (-1, True)):
+        t += 35.0
+        cp.process_sample(_c1_sample(t_sec=t, free_ram_bytes=ram))
+        assert cp.snapshot_state()["alerts"]["low_ram"] is expect, (ram, expect)
+    assert cp.voice.alert_keys.count("low_ram") == 3
+    cp.cfg.min_free_ram_bytes = 10
+    t += 1.0
+    cp.process_sample(_c1_sample(t_sec=t, free_ram_bytes=249))
+    assert cp.snapshot_state()["alerts"]["low_ram"] is True
+    assert cp.snapshot_state()["limits"]["min_free_ram_bytes"] == 250
+    cp.cfg.min_free_ram_bytes = 400
+    t += 1.0
+    cp.process_sample(_c1_sample(t_sec=t, free_ram_bytes=399))
+    assert cp.snapshot_state()["alerts"]["low_ram"] is True
+    cp.cfg.min_free_ram_bytes = 250
+
+    # Battery thresholds (low idle < 11.5 @ >= 450, low running < 12.2 @ > 1000, high > 15.2)
+    for batt, rpm, exp_lo, exp_hi in (
+        (11.4, 800.0, True, False),
+        (11.5, 800.0, False, False),
+        (11.4, 400.0, False, False),
+        (12.1, 1001.0, True, False),
+        (12.1, 1000.0, False, False),
+        (15.2, 3000.0, False, False),
+        (15.5, 3000.0, False, True),
+    ):
+        t += 25.0
+        cp.process_sample(_c1_sample(t_sec=t, battery_v=batt, rpm=rpm))
+        al = cp.snapshot_state()["alerts"]
+        assert (al["low_batt"], al["high_batt"]) == (exp_lo, exp_hi), (batt, rpm, al)
+    assert "lowbatt" in cp.voice.alert_keys and "highbatt" in cp.voice.alert_keys
+
+    # reset_prevent_active warning (non-blocking, no audio alert)
+    alerts_before = len(cp.voice.alert_keys)
+    t += 1.0
+    cp.process_sample(_c1_sample(t_sec=t, reset_prevent_active=False))
+    snap = cp.snapshot_state()
+    assert snap["alerts"]["reset_prevent_warning"] is True
+    assert len(cp.voice.alert_keys) == alerts_before
+    t += 1.0
+    cp.process_sample(_c1_sample(t_sec=t, reset_prevent_active=True))
+    assert cp.snapshot_state()["alerts"]["reset_prevent_warning"] is False
+    assert snap["limits"]["critical_clt_alert_c"] == 103.0
+    print("[PASS] C1-T1: CLT 100/103 C two-tier, freeRAM == 0/-1 fail-closed (floor 250), battery & reset_prevent alerts")
+
+
+def test_c1_t2_lean_danger_suppression_and_parity() -> None:
+    def fresh_loaded(rpm: float = 4000.0, clt: float = 86.0, load: float = 80.0, tps: float = 45.0):
+        cp = M52TunerCoPilot(voice_enabled=False)
+        t = _c1_feed_series(
+            cp, 1.0, 12, dt=0.05, rpm=rpm, load=load, tps=tps, afr=12.8, afr_target=12.8, clt=clt, pw_ms=6.5, map_kpa=82.0
+        )
+        assert "lean_danger" not in cp.voice.alert_keys
+        return cp, t
+
+    # Positive control: genuine lean under load (> 65%, +1.5 AFR, aligned ev) -> parity with snapshot_state()
+    cp, t = fresh_loaded()
+    cp.process_sample(_c1_sample(t_sec=t, rpm=4000.0, load=80.0, tps=45.0, map_kpa=82.0, afr=14.3, afr_target=12.8, pw_ms=6.5))
+    assert "lean_danger" in cp.voice.alert_keys
+    assert cp.snapshot_state()["alerts"]["lean_danger"] is True
+    # Extreme lean (19.0) below open-air rail 19.5 triggers; 19.6 (open-air rail) does not
+    cp, t = fresh_loaded()
+    cp.process_sample(_c1_sample(t_sec=t, rpm=4000.0, load=80.0, tps=45.0, map_kpa=82.0, afr=19.0, afr_target=12.8, pw_ms=6.5))
+    assert cp.snapshot_state()["alerts"]["lean_danger"] is True
+    cp, t = fresh_loaded()
+    cp.process_sample(_c1_sample(t_sec=t, rpm=4000.0, load=80.0, tps=45.0, map_kpa=82.0, afr=19.6, afr_target=12.8, pw_ms=6.5))
+    assert cp.snapshot_state()["alerts"]["lean_danger"] is False
+
+    # Every suppression condition must yield 0 false lean alerts and snapshot parity
+    cases = [
+        ("dfco", dict(dfco_active=True)),
+        ("pw_low", dict(pw_ms=0.10)),
+        ("closed_tps", dict(tps=1.0, rpm=2000.0)),
+        ("tps_dot", dict(tps_dot=-30.0)),
+        ("map_dot", dict(map_dot=-90.0)),
+        ("rpm_dot_low_tps", dict(rpm_dot=-450.0, tps=3.0)),
+        ("soft_rev_flag", dict(soft_limit_active=True)),
+        ("hard_rev_flag", dict(hard_limit_active=True)),
+        ("soft_rev_rpm", dict(rpm=6650.0)),
+        ("hard_rev_rpm", dict(rpm=6800.0)),
+        ("no_sync", dict(has_sync=False)),
+        ("cold_clt", dict(clt=50.0)),
+    ]
+    for name, override in cases:
+        cp, t = fresh_loaded(rpm=override.get("rpm", 4000.0) if name == "closed_tps" else 4000.0,
+                             clt=override.get("clt", 86.0))
+        if name == "closed_tps":
+            # Keep ev loaded (tps=45), only current sample has closed TPS
+            cp, t = fresh_loaded(rpm=2000.0)
+        kw = dict(rpm=2000.0 if name == "closed_tps" else 4000.0, load=80.0, tps=45.0, map_kpa=82.0, afr=15.0, afr_target=12.8, pw_ms=6.5)
+        kw.update(override)
+        cp.process_sample(_c1_sample(t_sec=t, **kw))
+        assert "lean_danger" not in cp.voice.alert_keys, f"{name} fired false lean_danger"
+        assert cp.snapshot_state()["alerts"]["lean_danger"] is False, f"{name} snapshot mismatch"
+
+    # rpm_dot = -450 with tps = 20% (not lift) is NOT suppressed
+    cp, t = fresh_loaded(tps=20.0)
+    cp.process_sample(_c1_sample(t_sec=t, rpm=4000.0, load=80.0, tps=20.0, map_kpa=82.0, rpm_dot=-450.0, afr=15.0, afr_target=12.8, pw_ms=6.5))
+    assert cp.snapshot_state()["alerts"]["lean_danger"] is True
+
+    # Rev-cut hysteresis latch: 6650 latches, 6550 stays suppressed, < 6530 + holdoff releases
+    cp, t = fresh_loaded(rpm=6600.0, load=85.0, tps=80.0)
+    cp.process_sample(_c1_sample(t_sec=t, rpm=6650.0, load=85.0, tps=80.0, map_kpa=82.0, afr=12.6, afr_target=12.6, pw_ms=6.5))
+    t += 0.1
+    t = _c1_feed_series(cp, t, 20, dt=0.05, rpm=6550.0, load=85.0, tps=80.0, map_kpa=82.0, afr=15.5, afr_target=12.6, pw_ms=6.5)
+    assert "lean_danger" not in cp.voice.alert_keys and cp.snapshot_state()["alerts"]["lean_danger"] is False
+    # Drop below 6530 (6500) and pass holdoff (0.65 s)
+    t = _c1_feed_series(cp, t, 18, dt=0.05, rpm=6500.0, load=85.0, tps=80.0, map_kpa=82.0, afr=12.6, afr_target=12.6, pw_ms=6.5)
+    cp.process_sample(_c1_sample(t_sec=t, rpm=6500.0, load=85.0, tps=80.0, map_kpa=82.0, afr=15.5, afr_target=12.6, pw_ms=6.5))
+    assert cp.snapshot_state()["alerts"]["lean_danger"] is True
+
+    # Misaligned snapshot parity: ev is low load (30%), current s jumps to 80% lean -> NOT lean_danger (aligned ev!)
+    cp, t = fresh_loaded(load=30.0)
+    cp.process_sample(_c1_sample(t_sec=t, rpm=4000.0, load=80.0, tps=45.0, afr=15.5, afr_target=12.8, pw_ms=6.5))
+    assert cp.snapshot_state()["alerts"]["lean_danger"] is False
+    # ev is None -> lean_danger False
+    cp0 = M52TunerCoPilot(voice_enabled=False)
+    cp0.process_sample(_c1_sample(t_sec=0.0, rpm=4000.0, load=80.0, tps=45.0, afr=15.5, afr_target=12.8, pw_ms=6.5))
+    assert cp0.snapshot_state()["alerts"]["lean_danger"] is False
+
+    # Time regression after cutoff does NOT lock holdoff and VoiceCoach re-speaks
+    cp = M52TunerCoPilot(voice_enabled=False)
+    cp.process_sample(_c1_sample(t_sec=100.0, dfco_active=True, pw_ms=0.0, clt=105.0))
+    assert cp.in_cutoff_suppression is True
+    assert cp.voice.alert_keys.count("overheat_critical") == 1
+    cp.process_sample(_c1_sample(t_sec=1.0, dfco_active=False, pw_ms=3.5, clt=105.0))
+    assert cp.in_cutoff_suppression is False, "cutoff holdoff stayed locked after t_sec regression"
+    assert cp.voice.alert_keys.count("overheat_critical") == 2, "VoiceCoach stayed muted after t_sec regression"
+    print("[PASS] C1-T2: lean_danger suppression (DFCO/PW/TPS/dots/rev-hyst/sync/CLT/regression) & snapshot parity")
+
+
+def test_c1_t3_ve_clamp_no_bypass_and_bounded_memory() -> None:
+    cp = M52TunerCoPilot(voice_enabled=False)
+    base = [[50] * 16 for _ in range(16)]
+    cp.load_ve_table(base)
+    assert cp.base_ve_table[0][0] == 50 and cp.current_ve_table[0][0] == 50
+
+    # C1-E3: edit_ve_cell(0,0,150) + undo_ve() MUST restore base_ve_table[0][0] to 50 (no +176% bypass!)
+    cp.edit_ve_cell(0, 0, 150)
+    assert cp.current_ve_table[0][0] == 150 and cp.base_ve_table[0][0] == 150
+    cp.undo_ve()
+    assert cp.current_ve_table[0][0] == 50
+    assert cp.base_ve_table[0][0] == 50, f"base_ve_table not restored on undo: {cp.base_ve_table[0][0]}"
+    assert cp.sample_cnt[0][0] == 0 and cp.weight_sum[0][0] == 0.0 and cp.ratio_wsum[0][0] == 0.0
+
+    # Feed strong lean samples on cell (0,0) and confirm target stays within ±8% of 50 ([46..54])
+    _c1_feed_series(
+        cp, 1.0, 40, dt=0.05, rpm=cp.cfg.rpm_bins[0], load=cp.cfg.load_bins[0], tps=5.0,
+        afr=16.5, afr_target=14.7, clt=86.0, pw_ms=3.0, ego_corr=110.0,
+    )
+    target, _, _ = cp.compute_target_ve_table()
+    assert 46 <= target[0][0] <= 54, f"VE ±8% clamp bypassed after edit+undo: {target[0][0]}"
+
+    # Out-of-range ego_corr does not accumulate VE
+    cp2 = M52TunerCoPilot(voice_enabled=False)
+    cp2.load_ve_table(base)
+    _c1_feed_series(
+        cp2, 1.0, 30, dt=0.05, rpm=2600.0, load=45.0, tps=15.0, afr=15.5, afr_target=14.7, ego_corr=200.0
+    )
+    assert sum(sum(r) for r in cp2.sample_cnt) == 0
+
+    # 40 snapshots preserve "ECU Baseline" at index 0 with len <= 25 (both VE and multitable)
+    cp.multitable.load_tables(ign_table=[[20] * 16 for _ in range(16)], vvt_table=[[0.0] * 8 for _ in range(8)])
+    for i in range(40):
+        cp.current_ve_table[1][1] = 50 + (i % 20)
+        cp.push_snapshot(label=f"snap-{i}")
+        cp.multitable.push_snapshot(label=f"mt-{i}")
+    assert len(cp.ve_snapshots) == 25 and cp.ve_snapshots[0]["label"] == "ECU Baseline"
+    assert cp.ve_snapshots[0]["base_table"][0][0] == 50
+    assert len(cp.multitable.snapshots) == 25 and cp.multitable.snapshots[0]["label"] == "ECU Baseline"
+
+    # VoiceCoach: 500 dynamic keys bounded to <= 256
+    for i in range(500):
+        cp.voice.speak(f"dyn_{i}", f"msg {i}", float(i), cooldown_sec=1.0, priority=True)
+    assert len(cp.voice._last_spoken) == 256
+    assert "dyn_0" not in cp.voice._last_spoken and "dyn_499" in cp.voice._last_spoken
+    assert len(cp.voice.transcript) <= 200 and len(cp.voice.alert_keys) <= 200
+
+    # apply_ve_to_local_state validates shape and cell bounds
+    _expect_raises(ValueError, cp.apply_ve_to_local_state, [[50] * 15] * 16)
+    bad_tbl = [[50] * 16 for _ in range(16)]
+    for bad in (True, 0, 256, 50.5):
+        bad_tbl[0][0] = bad  # type: ignore[assignment]
+        _expect_raises(ValueError, cp.apply_ve_to_local_state, bad_tbl)
+    print("[PASS] C1-T3: VE ±8% clamp preserved across edit+undo, ECU Baseline kept in snapshots, VoiceCoach <= 256 keys")
+
+
+def test_c1_t4_nan_inf_div0_bool_fuzz() -> None:
+    from copilot.m52_copilot_engine import find_bracket, interp1d
+    from copilot.m52_multitable_optimizer import MultiTableOptimizer, _clamp_float, _clamp_int, _lin_slope_x_vs_y
+
+    # _clamp_int / _clamp_float must NEVER turn NaN into hi
+    for bad in (float("nan"), float("inf"), float("-inf"), True, False):
+        _expect_raises(ValueError, _clamp_int, bad, 6, 42)
+        _expect_raises(ValueError, _clamp_float, bad, 0.0, 100.0)
+        _expect_raises(ValueError, find_bracket, bad, [0.0, 50.0, 100.0])
+        _expect_raises(ValueError, interp1d, bad, [0.0, 100.0], [10.0, 20.0])
+    _expect_raises(ValueError, find_bracket, 10.0, [])
+    _expect_raises(ValueError, interp1d, 10.0, [], [])
+    assert find_bracket(10.0, [10.0, 10.0, 20.0]) == (0, 0, 0.0)
+    assert find_bracket(10.0, [5.0, 10.0, 10.0, 20.0])[2] == 1.0
+    assert find_bracket(10.0, [5.0, 10.0, 10.0, 20.0]) == (0, 1, 1.0)
+    # _lin_slope_x_vs_y filters NaN/Inf/bool and handles zero spread
+    assert _lin_slope_x_vs_y([(float("nan"), 1.0), (float("inf"), 2.0), (True, 3.0)]) == (0.0, 0.0)  # type: ignore[list-item]
+    assert _lin_slope_x_vs_y([(5.0, 1.0), (5.0, 2.0)]) == (0.0, 0.0)
+    sl, sp = _lin_slope_x_vs_y([(float("nan"), 9.0), (1.0, 2.0), (3.0, 6.0)])
+    assert abs(sl - 2.0) < 1e-9 and abs(sp - 2.0) < 1e-9
+    # Huge finite floats that overflow (x - mx) ** 2 must return (0.0, 0.0), not raise OverflowError
+    assert _lin_slope_x_vs_y([(0.0, 0.0), (1e200, 1.0)]) == (0.0, 0.0)
+
+    # Inject NaN / ±Inf / bool into every numeric field of TelemetrySample -> dropped with zero side effects
+    cp = M52TunerCoPilot(voice_enabled=False)
+    cp.process_sample(_c1_sample(t_sec=1.0))
+    hist0, prev0 = len(cp.history), cp.prev_sample
+    num_fields = (
+        "t_sec", "rpm", "map_kpa", "baro_kpa", "tps", "afr", "afr_target",
+        "clt", "iat", "load", "ve_current", "pw_ms", "ego_corr",
+        "accel_enrich", "vvt_duty", "battery_v", "tps_dot", "map_dot",
+        "rpm_dot", "advance_deg", "ign_load", "knock_retard",
+        "m52_itb_load", "m52_charge_temp", "m52_xtau_corr_pct",
+        "free_ram_bytes", "tps_adc", "knock_count", "m52_status_flags",
+    )
+    dropped = 0
+    for fld in num_fields:
+        for bad in (float("nan"), float("inf"), float("-inf"), True):
+            cp.process_sample(_c1_sample(**{fld: bad}))  # type: ignore[arg-type]
+            dropped += 1
+            assert cp.dropped_invalid_samples == dropped, (fld, bad)
+            assert cp.last_gate_ok is False
+            assert len(cp.history) == hist0 and cp.prev_sample is prev0
+
+    # MultiTableOptimizer.observe_sample directly rejects non-finite s or ev
+    mt = MultiTableOptimizer()
+    mt.observe_sample(_c1_sample(t_sec=float("nan")), None, True)
+    mt.observe_sample(_c1_sample(t_sec=1.0), _c1_sample(afr_target=float("nan")), True)
+    assert sum(sum(r) for r in mt.ign_visits) == 0
+
+    # _propose_ego_delay ignores regressive timestamps (t1 < t0)
+    mt = MultiTableOptimizer()
+    for i in range(40):
+        mt.ego_err_hist[2].append((100.0 - i * 0.1, 1.0 if i % 2 == 0 else -1.0))
+    _, ego_card = mt._propose_ego_delay()
+    assert ego_card["changed_count"] == 0, f"regressive timestamps triggered EGO delay change: {ego_card}"
+
+    # _pending_trans TTL on clock regression / jump
+    mt._pending_trans.append({"type": "tipin", "t_eval": 50.0, "target": 14.7, "clt": 85.0, "rpm": 3000.0})
+    mt.observe_sample(_c1_sample(t_sec=1.0), _c1_sample(t_sec=0.9), False)
+    assert len(mt._pending_trans) == 0
+
+    # Edit / load methods reject NaN / Inf / bool
+    for bad in (float("nan"), float("inf"), float("-inf"), True):
+        _expect_raises(ValueError, cp.edit_ve_cell, 0, 0, bad)
+        _expect_raises(ValueError, mt.edit_ign_cell, 0, 0, bad)
+        _expect_raises(ValueError, mt.edit_vvt_cell, 0, 0, bad)
+    _expect_raises(ValueError, cp.edit_ve_cell, True, 0, 50)
+    _expect_raises(ValueError, mt.edit_ign_cell, True, 0, 20)
+    _expect_raises(ValueError, mt.edit_vvt_cell, True, 0, 10)
+    bad_16 = [[50] * 16 for _ in range(16)]
+    bad_16[3][3] = float("nan")  # type: ignore[assignment]
+    _expect_raises(ValueError, cp.load_ve_table, bad_16)
+    _expect_raises(ValueError, mt.load_tables, ign_table=bad_16)
+    _expect_raises(ValueError, mt.load_tables, ign_table=[[20] * 15] * 16)
+    _expect_raises(ValueError, mt.load_tables, vvt_table=[[0.0] * 7] * 8)
+
+    # M52Page15Config.apply_field_edit & to_bytes length checks
+    cfg = M52Page15Config()
+    for bad in (float("nan"), float("inf"), True):
+        _expect_raises(ValueError, cfg.apply_field_edit, "itb_baro_switch_pct", bad)
+        _expect_raises(ValueError, cfg.apply_field_edit, "ego_delay_ms", bad, 0)
+    _expect_raises(ValueError, cfg.apply_field_edit, "flag_bit", "maybe", 0)
+    _expect_raises(ValueError, cfg.apply_field_edit, "flag_bit", 2, 0)
+    _expect_raises(ValueError, cfg.apply_field_edit, "flag_bit", True, True)
+    _expect_raises(ValueError, cfg.apply_field_edit, "flag_bit", True, 8)
+    for tok, exp in ((True, True), (False, False), (1, True), (0, False), ("yes", True), ("off", False)):
+        assert cfg.apply_field_edit("flag_bit", tok, 0)[1] is exp
+    cfg_bad = M52Page15Config()
+    cfg_bad.itb_rpm_bins = [800, 1500]
+    _expect_raises(ValueError, cfg_bad.to_bytes)
+
+    # HTTP /api/tables/edit-cell & /api/live-auto-apply reject NaN/Inf/bool with 400
+    with TestClient(app) as tc:
+        tc.post("/api/mode", json={"mode": 2})
+        tc.post("/api/disconnect")
+        for body in (
+            '{"table_id":"ve","li":0,"ri":0,"value":NaN}',
+            '{"table_id":"ve","li":0,"ri":0,"value":Infinity}',
+            '{"table_id":"ve","li":0,"ri":0,"value":"-inf"}',
+            '{"table_id":"ve","li":0,"ri":0,"value":true}',
+            '{"table_id":"ign","li":0,"ri":0,"value":"NaN"}',
+            '{"table_id":"vvt","li":0,"ri":0,"value":"inf"}',
+            '{"table_id":"page15","field":"itb_baro_switch_pct","value":true}',
+        ):
+            r = tc.post("/api/tables/edit-cell", content=body, headers={"content-type": "application/json"})
+            assert r.status_code == 400, (body, r.status_code)
+        for bad_iv in ("NaN", "inf", True):
+            r = tc.post("/api/live-auto-apply", json={"enabled": False, "interval_sec": bad_iv})
+            assert r.status_code == 400, (bad_iv, r.status_code)
+    print(f"[PASS] C1-T4: NaN/Inf/div0/bool rejected across {dropped} sample mutations, helpers, Page 15 & HTTP routes")
+
+
+def test_c1_t5_ignition_page3_invariants() -> None:
+    import random
+
+    from copilot.m52_multitable_optimizer import MultiTableOptimizer
+
+    mt = MultiTableOptimizer()
+    tbl = [[20] * 16 for _ in range(16)]
+    mt.load_tables(ign_table=tbl)
+    # Simultaneous knock on center (8,8) and all 4 orthogonal neighbors -> raw -6 deg, must clamp to -4 deg (16)
+    for li, ri in ((8, 8), (7, 8), (9, 8), (8, 7), (8, 9)):
+        mt.ign_knock_hits[li][ri] = 1
+    prop, _ = mt._propose_ign()
+    assert prop[8][8] == 16, f"knock retard exceeded -4 deg: {prop[8][8]}"
+
+    # Illegal loaded values: 34 deg at border li=15 (>= 85% load), 2 deg (< 6), 50 deg (> 42)
+    mt2 = MultiTableOptimizer()
+    tbl2 = [[20] * 16 for _ in range(16)]
+    wot_rows = [i for i, lb in enumerate(mt2.ign_load_bins) if lb >= 85.0]
+    assert 15 in wot_rows
+    tbl2[15][0] = 34
+    tbl2[wot_rows[0]][7] = 31
+    tbl2[0][0] = 2
+    tbl2[2][5] = 50
+    mt2.load_tables(ign_table=tbl2)
+    prop2, _ = mt2._propose_ign()
+    assert prop2[15][0] == 28 and prop2[wot_rows[0]][7] == 28
+    assert prop2[0][0] == 6 and prop2[2][5] == 42
+
+    # Fuzz 30 random valid tables + random knock/visits -> global [6, max_ceil] and step [-4, +1]
+    rnd = random.Random(0xC105)
+    for _ in range(30):
+        mtf = MultiTableOptimizer()
+        cur = [
+            [rnd.randint(6, 28 if mtf.ign_load_bins[li] >= 85.0 else 42) for _ in range(16)]
+            for li in range(16)
+        ]
+        mtf.load_tables(ign_table=cur)
+        for li in range(16):
+            for ri in range(16):
+                mtf.ign_knock_hits[li][ri] = rnd.choice((0, 0, 0, 1, 2))
+                mtf.ign_visits[li][ri] = rnd.choice((0, 20))
+        pr, _ = mtf._propose_ign()
+        for li in range(16):
+            ceil_v = 28 if mtf.ign_load_bins[li] >= 85.0 else 42
+            for ri in range(16):
+                assert 6 <= pr[li][ri] <= ceil_v, (li, ri, pr[li][ri], ceil_v)
+                assert cur[li][ri] - 4 <= pr[li][ri] <= cur[li][ri] + 1, (li, ri, cur[li][ri], pr[li][ri])
+    print("[PASS] C1-T5: ignition Page 3 knock clamp [-4,+1], WOT <= 28 deg @ >= 85% (incl. border li=15), [6..42] fuzz")
+
+
+def test_c1_t6_page15_guard_clear_obs_vanos() -> None:
+    from copilot.m52_multitable_optimizer import MultiTableOptimizer
+
+    assert M52Page15Config().is_erased_or_uninitialized() is False
+    # C1-M4a: all 8 flags enabled + rev_soft_fine_rpm == 90 (legal max) is NOT erased
+    assert M52Page15Config(m52_adv_flags=0xFF, rev_soft_fine_rpm=90).is_erased_or_uninitialized() is False
+    assert M52Page15Config(m52_adv_flags=0xFF, rev_soft_fine_rpm=100).is_erased_or_uninitialized() is True
+    assert M52Page15Config.from_bytes(b"\x00" * 94).is_erased_or_uninitialized() is True
+    assert M52Page15Config.from_bytes(b"\xff" * 94).is_erased_or_uninitialized() is True
+
+    # C1-M4b: zeroed / 0xFF curves with non-zero/non-FF flags MUST still be detected
+    c_zero = M52Page15Config(m52_adv_flags=0x05)
+    c_zero.itb_rpm_bins = [0] * 6
+    c_zero.ct_rpm_bins = [0] * 6
+    c_zero.xtau_rpm_bins = [0] * 4
+    c_zero.ego_delay_rpm_bins = [0] * 6
+    assert c_zero.is_erased_or_uninitialized() is True
+
+    c_ff = M52Page15Config(m52_adv_flags=0x05)
+    c_ff.itb_rpm_bins = [25500] * 6
+    c_ff.ct_rpm_bins = [25500] * 6
+    c_ff.ego_delay_rpm_bins = [25500] * 6
+    assert c_ff.is_erased_or_uninitialized() is True
+
+    c_ff2 = M52Page15Config(m52_adv_flags=0x05, itb_baro_switch_pct=255, rev_soft_fine_rpm=2550, rev_hard_hyst_rpm=2550)
+    assert c_ff2.is_erased_or_uninitialized() is True
+
+    # clear_observations("all"), invalid table_id, undo() clears observations
+    mt = MultiTableOptimizer()
+    mt.itb_hits[0].append(10.0)
+    mt.nl_tps_obs[0].append(5.0)
+    mt.ct_low_obs[0].append(0.5)
+    mt.xtau_clt_tipin[0].append(0.5)
+    mt.ego_err_hist[0].append((1.0, 0.2))
+    mt.ign_knock_hits[2][2] = 3
+    mt.ign_visits[2][2] = 10
+    mt._last_knock_count = 7
+    mt.vvt_idle_on_hits[0][0] = 5
+    mt.vvt_hi_on_hits[0][7] = 4
+    _expect_raises(ValueError, mt.clear_observations, "invalido")
+    mt.clear_observations("all")
+    assert all(len(q) == 0 for q in mt.itb_hits) and all(len(q) == 0 for q in mt.nl_tps_obs)
+    assert all(len(q) == 0 for q in mt.ct_low_obs) and all(len(q) == 0 for q in mt.xtau_clt_tipin)
+    assert all(len(q) == 0 for q in mt.ego_err_hist)
+    assert mt.ign_knock_hits[2][2] == 0 and mt.ign_visits[2][2] == 0 and mt._last_knock_count is None
+    assert mt.vvt_idle_on_hits[0][0] == 0 and mt.vvt_hi_on_hits[0][7] == 0
+
+    mt.push_snapshot("s1")
+    mt.ign_knock_hits[1][1] = 2
+    mt.undo()
+    assert mt.ign_knock_hits[1][1] == 0
+
+    # Manual edit clears only the edited cell's hits
+    mt.ign_knock_hits[4][4] = 5
+    mt.ign_visits[4][4] = 20
+    mt.ign_knock_hits[4][5] = 3
+    mt.edit_ign_cell(4, 4, 18)
+    assert mt.ign_knock_hits[4][4] == 0 and mt.ign_visits[4][4] == 0 and mt.ign_knock_hits[4][5] == 3
+    mt.vvt_idle_on_hits[0][1] = 6
+    mt.vvt_hi_on_hits[0][1] = 4
+    mt.edit_vvt_cell(0, 1, 0.0)
+    assert mt.vvt_idle_on_hits[0][1] == 0 and mt.vvt_hi_on_hits[0][1] == 0
+
+    # VANOS KOEO (RPM=0) does not record idle hit; idle @ 800 RPM and high @ 5000 RPM do
+    mt.observe_sample(_c1_sample(t_sec=1.0, rpm=0.0, tps=0.0, vvt_duty=80.0), None, False)
+    assert sum(sum(r) for r in mt.vvt_idle_on_hits) == 0
+    mt.observe_sample(_c1_sample(t_sec=1.1, rpm=800.0, tps=0.5, vvt_duty=80.0), None, False)
+    assert sum(sum(r) for r in mt.vvt_idle_on_hits) == 1
+    mt.observe_sample(_c1_sample(t_sec=1.2, rpm=5000.0, tps=70.0, vvt_duty=80.0), None, False)
+    assert sum(sum(r) for r in mt.vvt_hi_on_hits) == 1
+    print("[PASS] C1-T6: Page 15 0x00/0xFF guard (incl. 0xFF+90 RPM), clear_observations, undo/edit clear & VANOS KOEO")
+
+
+def test_c1_t7_strict_confirm_and_nonfinite_ram() -> None:
+    import threading
+    import time as _time
+
+    with TestClient(app) as tc:
+        assert tc.post("/api/mode", json={"mode": 2}).status_code == 200
+        assert tc.post("/api/connect", json={"port": "sim://m52"}).status_code == 200
+        cli = controller.client
+        ecu = cli.sim_ecu
+        assert _wait_until(lambda: controller._last_sample_mono is not None and cli.och_m52_ok)
+        real_read = cli.read_live_data
+        gate = threading.Event()
+        entered = threading.Event()
+
+        def blocked(t_sec):
+            entered.set()
+            gate.wait(timeout=10.0)
+            return real_read(t_sec)
+
+        cli.read_live_data = blocked
+        assert entered.wait(timeout=3.0)
+        try:
+            controller._last_sample_mono = _time.monotonic()
+            controller.copilot.last_sample = _c1_sample(t_sec=1.0, free_ram_bytes=760)
+            b0 = ecu.burn_count
+
+            # C1-W1: strict boolean confirm (no Pydantic coercion of 1/"true"/"yes"/"on"/"1"/[True])
+            for bad in (1, "true", "True", "yes", "on", "1", [True], False, 0, "false"):
+                r1 = tc.post("/api/ve/burn", json={"confirm": bad})
+                r2 = tc.post("/api/tables/burn", json={"confirm": bad, "pages": [2]})
+                assert r1.status_code == 400 and r2.status_code == 400, (bad, r1.status_code, r2.status_code)
+            assert tc.post("/api/ve/burn", json={}).status_code == 400
+            assert tc.post("/api/tables/burn", json={"pages": [2]}).status_code == 400
+            assert tc.post("/api/ve/burn", json={"confirm": None}).status_code == 422
+            assert tc.post("/api/tables/burn", json={"confirm": None, "pages": [2]}).status_code == 422
+            assert tc.post("/api/tables/burn", json={"confirm": True, "pages": [True]}).status_code == 422
+            assert tc.post("/api/tables/burn", json={"confirm": True, "pages": ["2"]}).status_code == 422
+
+            # Stage pending VE changes for Auto-Apply checks
+            _c1_feed_series(controller.copilot, 10.0, 40, dt=0.05, rpm=2600.0, load=45.0, afr=15.2, afr_target=12.8, ego_corr=105.0)
+            assert len(controller.copilot.compute_target_ve_table()[1]) > 0
+            assert tc.post("/api/live-auto-apply", json={"enabled": True, "tables": ["ve"], "interval_sec": 1.5}).status_code == 200
+            w0 = ecu.ram_write_count
+
+            # C1-W2: non-finite / bool / None free_ram_bytes -> 409 on Burn, 0 writes on Auto-Apply
+            for bad_ram in (float("nan"), float("inf"), float("-inf"), True, None):
+                controller._last_sample_mono = _time.monotonic()
+                controller.copilot.last_sample = _c1_sample(t_sec=20.0, free_ram_bytes=bad_ram)  # type: ignore[arg-type]
+                assert tc.post("/api/ve/burn", json={"confirm": True}).status_code == 409, bad_ram
+                assert tc.post("/api/tables/burn", json={"confirm": True, "pages": [3]}).status_code == 409, bad_ram
+                assert tc.portal.call(controller._run_live_auto_apply_tick, True) == 0, bad_ram
+            assert ecu.burn_count == b0 and ecu.ram_write_count == w0
+
+            # CLT >= 103.0 C pauses Auto-Apply
+            for hot_clt in (103.0, 103.5):
+                controller._last_sample_mono = _time.monotonic()
+                controller.copilot.last_sample = _c1_sample(t_sec=21.0, free_ram_bytes=760, clt=hot_clt)
+                assert tc.portal.call(controller._run_live_auto_apply_tick, True) == 0, hot_clt
+            assert ecu.ram_write_count == w0
+
+            # Positive control: cool CLT + 250 B freeRAM + strict True confirm
+            controller._last_sample_mono = _time.monotonic()
+            controller.copilot.last_sample = _c1_sample(t_sec=22.0, free_ram_bytes=250, clt=99.0)
+            assert tc.post("/api/ve/burn", json={"confirm": True}).status_code == 200
+            assert ecu.burn_count == b0 + 1
+            assert tc.portal.call(controller._run_live_auto_apply_tick, True) >= 1
+            assert ecu.ram_write_count > w0
+        finally:
+            controller.live_auto_apply = False
+            cli.read_live_data = real_read
+            gate.set()
+            tc.post("/api/disconnect")
+
+        # CSV upload limit (> 20 MiB -> 413) and filename sanitization
+        r_big = tc.post("/api/csv/upload", files={"file": ("big.csv", b"x" * (20 * 1024 * 1024 + 1))})
+        assert r_big.status_code == 413, r_big.status_code
+        res_dot = controller.analyze_csv_bytes("..", b"Time,RPM,TPS\n0.0,850,0.5\n")
+        assert res_dot["filename"] == "log.csv"
+    print("[PASS] C1-T7: strict bool confirm (400/422), non-finite freeRAM (409), CLT >= 103 pauses Auto-Apply, CSV cap 413")
+
+
+def test_c1_t8_page15_http_409_gates() -> None:
+    import threading
+    import time as _time
+
+    with TestClient(app) as tc:
+        assert tc.post("/api/mode", json={"mode": 2}).status_code == 200
+        assert tc.post("/api/connect", json={"port": "sim://m52"}).status_code == 200
+        cli = controller.client
+        ecu = cli.sim_ecu
+        assert _wait_until(lambda: controller._last_sample_mono is not None and cli.och_m52_ok)
+        real_read = cli.read_live_data
+        gate = threading.Event()
+        entered = threading.Event()
+
+        def blocked(t_sec):
+            entered.set()
+            gate.wait(timeout=10.0)
+            return real_read(t_sec)
+
+        cli.read_live_data = blocked
+        assert entered.wait(timeout=3.0)
+        try:
+            mt = controller.copilot.multitable
+            valid_cfg = M52Page15Config.from_bytes(mt.page15_cfg.to_bytes())
+            valid_sig = controller.ecu_signature
+
+            def assert_all_409(label: str) -> None:
+                controller._last_sample_mono = _time.monotonic()
+                controller.copilot.last_sample = _c1_sample(t_sec=5.0, free_ram_bytes=760)
+                w0, b0 = ecu.ram_write_count, ecu.burn_count
+                for path, body in (
+                    ("/api/tables/apply-ram", {"table_id": "itb_switch"}),
+                    ("/api/tables/apply-ram", {"table_id": "all_m52"}),
+                    ("/api/tables/edit-cell", {"table_id": "page15", "field": "itb_baro_switch_pct", "value": 85}),
+                    ("/api/tables/burn", {"confirm": True, "pages": [15]}),
+                ):
+                    r = tc.post(path, json=body)
+                    assert r.status_code == 409, f"{label} {path}: {r.status_code} {r.text[:120]}"
+                assert (ecu.ram_write_count, ecu.burn_count) == (w0, b0), f"{label}: ECU touched!"
+
+            # A) Incompatible signature (even if cached page15_writable is True)
+            mt.page15_writable = True
+            mt.page15_cfg = M52Page15Config.from_bytes(valid_cfg.to_bytes())
+            controller.ecu_signature = "Speeduino 2025.01.6"
+            assert_all_409("sig 2025.01.6")
+
+            # B) Erased Page 15 (0x00 and 0xFF) even on 2025.01.7 with page15_writable=True
+            controller.ecu_signature = valid_sig
+            mt.page15_cfg = M52Page15Config.from_bytes(b"\x00" * 94)
+            assert_all_409("erased 0x00")
+            mt.page15_cfg = M52Page15Config.from_bytes(b"\xff" * 94)
+            assert_all_409("erased 0xFF")
+
+            # C) Driver BurnRefused (och_m52_ok=False) mapped to HTTP 409 (not 500)
+            mt.page15_cfg = M52Page15Config.from_bytes(valid_cfg.to_bytes())
+            cli.och_m52_ok = False
+            assert_all_409("driver BurnRefused (och_m52_ok=False)")
+
+            # Auto-Apply also skips all_m52 when och_m52_ok=False
+            p15_alt = M52Page15Config.from_bytes(valid_cfg.to_bytes())
+            p15_alt.apply_field_edit("itb_baro_switch_pct", 87)
+            orig_build = mt.build_patched_page15
+            mt.build_patched_page15 = lambda _tid: p15_alt
+            try:
+                assert tc.post("/api/live-auto-apply", json={"enabled": True, "tables": ["all_m52"], "interval_sec": 1.5}).status_code == 200
+                w0 = ecu.ram_write_count
+                controller._last_sample_mono = _time.monotonic()
+                assert tc.portal.call(controller._run_live_auto_apply_tick, True) == 0
+                assert ecu.ram_write_count == w0
+            finally:
+                mt.build_patched_page15 = orig_build
+                cli.och_m52_ok = True
+        finally:
+            controller.live_auto_apply = False
+            cli.read_live_data = real_read
+            gate.set()
+            tc.post("/api/disconnect")
+    print("[PASS] C1-T8: Page 15 HTTP 409 gates (non-2025.01.7, erased 0x00/0xFF, driver BurnRefused, Auto-Apply)")
+
+
+def test_c1_t9_atomic_rollback_concurrency_no_autoconnect() -> None:
+    import copy
+    import threading
+    import time as _time
+
+    import serial as _serial
+
+    import copilot.serial_tcp_proxy as stp
+    import copilot.speeduino_protocol as sp
+    from copilot.speeduino_protocol import SpeeduinoDisconnected, WriteVerifyError
+
+    # --- A) Zero auto-connect serial on startup and read-only routes ---
+    opens = []
+    orig_sp, orig_stp, orig_ser = sp.open_safe_serial, stp.open_safe_serial, _serial.Serial.open
+    sp.open_safe_serial = lambda *a, **kw: opens.append(("sp", a)) or (_ for _ in ()).throw(AssertionError("serial opened"))
+    stp.open_safe_serial = lambda *a, **kw: opens.append(("stp", a)) or (_ for _ in ()).throw(AssertionError("serial opened"))
+    _serial.Serial.open = lambda self, *a, **kw: opens.append(("serial", self.port)) or (_ for _ in ()).throw(AssertionError("serial opened"))
+    try:
+        with TestClient(app) as tc:
+            assert tc.get("/api/status").status_code == 200
+            assert tc.get("/api/ports").status_code == 200
+            assert tc.get("/api/missions/state").status_code == 200
+            assert tc.get("/api/ai-tuner/config").status_code == 200
+            assert tc.get("/api/ai-tuner/history").status_code == 200
+            assert tc.post("/api/ai-tuner/advise", json={"question": "status"}).status_code == 200
+            assert tc.post("/api/csv/upload", files={"file": ("a.csv", b"Time,RPM\n0,850\n")}).status_code == 200
+            with tc.websocket_connect("/ws/telemetry") as ws:
+                msg = ws.receive_json()
+                assert msg["auto_burn"] is False
+        assert opens == [], f"serial port opened without /api/connect: {opens}"
+    finally:
+        sp.open_safe_serial, stp.open_safe_serial, _serial.Serial.open = orig_sp, orig_stp, orig_ser
+
+    # --- B) Atomic rollback on 3rd page failure in undo_all_tables() ---
+    with TestClient(app, raise_server_exceptions=False) as tc:
+        assert tc.post("/api/mode", json={"mode": 2}).status_code == 200
+        assert tc.post("/api/connect", json={"port": "sim://m52"}).status_code == 200
+        cli = controller.client
+        ecu = cli.sim_ecu
+        assert _wait_until(lambda: controller._last_sample_mono is not None and cli.och_m52_ok)
+        real_read = cli.read_live_data
+        gate = threading.Event()
+        entered = threading.Event()
+        cli.read_live_data = lambda t_sec: (entered.set(), gate.wait(10.0), real_read(t_sec))[2]
+        assert entered.wait(timeout=3.0)
+        try:
+            mt = controller.copilot.multitable
+            # Ensure a clean single snapshot covering all 4 tables, then mutate VE, Ign, VVT in ECU + local
+            assert tc.post("/api/tables/edit-cell", json={"table_id": "ve", "li": 1, "ri": 1, "value": controller.copilot.current_ve_table[1][1] + 5}).status_code == 200
+            snap_ign_val = mt.ign_table[2][2]
+            assert tc.post("/api/tables/edit-cell", json={"table_id": "ign", "li": 2, "ri": 2, "value": snap_ign_val + 1}).status_code == 200
+            # Keep mt.snapshots[-1] pointing to the pre-ign snapshot so undo_all_tables() truly rewrites BOTH page 2 and page 3
+            pre_ign_snap = copy.deepcopy(mt.snapshots[-1])
+            assert tc.post("/api/tables/edit-cell", json={"table_id": "vvt", "li": 2, "ri": 2, "value": 45.0}).status_code == 200
+            mt.snapshots[-1] = pre_ign_snap
+            # Snapshot pre-undo ECU RAM & local state
+            ecu_pre = (bytes(ecu.page2_ram), bytes(ecu.page3_ram), bytes(ecu.page7_ram), bytes(ecu.page15_ram))
+            local_pre = (
+                [r[:] for r in controller.copilot.current_ve_table],
+                [r[:] for r in mt.ign_table],
+                [r[:] for r in mt.vvt_table],
+                mt.page15_cfg.to_bytes(),
+                len(controller.copilot.ve_snapshots),
+                len(mt.snapshots),
+                controller.ram_write_count,
+                sorted(controller.dirty_pages),
+            )
+            # Fail the 3rd op (vvt) with WriteVerifyError; track write order to prove VE & Ign were written then rolled back
+            orig_ve, orig_ign, orig_vvt = cli.write_ve_table_ram, cli.write_ign_table_ram, cli.write_vvt_table_ram
+            write_log = []
+
+            def wrap_ve(tbl):
+                write_log.append(("ve", tbl[1][1]))
+                return orig_ve(tbl)
+
+            def wrap_ign(tbl):
+                write_log.append(("ign", tbl[2][2]))
+                return orig_ign(tbl)
+
+            def fail_vvt(_tbl):
+                write_log.append(("vvt", "fail"))
+                raise WriteVerifyError("page 7 offset 80: simulated verify mismatch")
+
+            cli.write_ve_table_ram, cli.write_ign_table_ram, cli.write_vvt_table_ram = wrap_ve, wrap_ign, fail_vvt
+            r = tc.post("/api/tables/undo")
+            assert r.status_code == 500
+            cli.write_ve_table_ram, cli.write_ign_table_ram, cli.write_vvt_table_ram = orig_ve, orig_ign, orig_vvt
+            assert [k for k, _ in write_log] == ["ve", "ign", "vvt", "ign", "ve"], f"unexpected undo/rollback order: {write_log}"
+            # Pages 2 and 3 (already written during undo) MUST be rolled back to pre-undo values
+            ecu_post = (bytes(ecu.page2_ram), bytes(ecu.page3_ram), bytes(ecu.page7_ram), bytes(ecu.page15_ram))
+            assert ecu_post == ecu_pre, "ECU RAM was not rolled back after 3rd-page failure in undo_all_tables()"
+            local_post = (
+                [r[:] for r in controller.copilot.current_ve_table],
+                [r[:] for r in mt.ign_table],
+                [r[:] for r in mt.vvt_table],
+                mt.page15_cfg.to_bytes(),
+                len(controller.copilot.ve_snapshots),
+                len(mt.snapshots),
+                controller.ram_write_count,
+                sorted(controller.dirty_pages),
+            )
+            assert local_post == local_pre, "local state / counters / snapshots mutated after failed undo_all_tables()"
+
+            # Healthy undo succeeds now
+            assert tc.post("/api/tables/undo").status_code == 200
+            assert bytes(ecu.page7_ram) != ecu_pre[2]
+
+            # SpeeduinoDisconnected on write marks controller disconnected cleanly
+            cli.write_ve_table_ram = lambda _tbl: (_ for _ in ()).throw(SpeeduinoDisconnected("unplugged"))
+            assert tc.post("/api/tables/edit-cell", json={"table_id": "ve", "li": 0, "ri": 0, "value": 44}).status_code == 500
+            assert controller.connected is False and controller.live_auto_apply is False and controller.last_error == "ECU desconectada"
+        finally:
+            gate.set()
+            tc.post("/api/disconnect")
+
+        # --- C) Concurrency: disconnect + reconnect while old poll read is blocked (_session_id prevents sample leak) ---
+        assert tc.post("/api/connect", json={"port": "sim://m52"}).status_code == 200
+        old_cli = controller.client
+        assert _wait_until(lambda: controller._last_sample_mono is not None)
+        old_entered = threading.Event()
+        old_release = threading.Event()
+        sentinel = _c1_sample(t_sec=999.0, rpm=7777.0, clt=109.0, free_ram_bytes=123)
+
+        def slow_old_read(_t_sec):
+            old_entered.set()
+            old_release.wait(timeout=10.0)
+            return sentinel
+
+        old_cli.read_live_data = slow_old_read
+        assert old_entered.wait(timeout=3.0)
+        t0 = _time.monotonic()
+        assert tc.post("/api/disconnect").status_code == 200
+        assert _time.monotonic() - t0 < 4.0
+        assert controller.connected is False and controller._last_sample_mono is None
+
+        # Reconnect new session B
+        assert tc.post("/api/connect", json={"port": "sim://m52"}).status_code == 200
+        assert _wait_until(lambda: controller.copilot.last_sample is not None)
+        # Release stale poll from session A
+        old_release.set()
+        _time.sleep(0.15)
+        st = tc.get("/api/status").json()
+        assert st["connected"] is True
+        assert st["latest"]["rpm"] != 7777.0 and st["latest"]["clt"] != 109.0, "stale poll sample leaked across reconnect!"
+        # Stale proxy callbacks with an old session_id must also be ignored
+        stale_sid = controller._session_id - 1
+        controller._on_proxy_sample(sentinel, session_id=stale_sid)
+        controller._on_proxy_error("stale error", session_id=stale_sid)
+        st2 = tc.get("/api/status").json()
+        assert st2["connected"] is True and st2["last_error"] != "stale error" and st2["latest"]["rpm"] != 7777.0
+
+        # Concurrent get_status() readers under state mutations
+        errors = []
+
+        def reader_worker():
+            try:
+                for _ in range(30):
+                    controller.get_status()
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=reader_worker) for _ in range(4)]
+        for th in threads:
+            th.start()
+        for i in range(30):
+            with controller._state_lock:
+                controller.copilot.process_sample(_c1_sample(t_sec=50.0 + i * 0.05))
+            controller.record_change("TEST", "VE", 2, f"{i}", i, i + 1, "+1")
+        for th in threads:
+            th.join(timeout=5.0)
+        assert errors == [], f"concurrent get_status() failed: {errors}"
+        tc.post("/api/disconnect")
+    print("[PASS] C1-T9: atomic rollback in undo_all_tables(), _session_id isolation, concurrent get_status, zero auto-connect")
+
+
+def test_c1_t10_seven_sectors_progression_and_gamification() -> None:
+    cp = M52TunerCoPilot(voice_enabled=False)
+    cp.load_ve_table([[60] * 16 for _ in range(16)])
+    cp.multitable.load_tables(
+        ign_table=[[20] * 16 for _ in range(16)],
+        vvt_table=[[0.0] * 8 for _ in range(8)],
+        page15_writable=True,
+    )
+    cp.set_ecu_meta("Speeduino 2025.01.7", True)
+    m = cp.missions
+    assert m.current_sector == 0
+    t = 0.0
+    dt = 0.1
+    seen_combos = set()
+
+    def step(n: int, **kw):
+        nonlocal t
+        for _ in range(n):
+            cp.process_sample(_c1_sample(t_sec=t, **kw))
+            assert 0.0 <= m.sync_score <= 100.0 and 0.0 <= m.sync_score_ema <= 100.0
+            assert m.precision_points >= 0
+            seen_combos.add(m.combo_multiplier)
+            t += dt
+
+    # Sector 0: KOEO with failing sensor (|MAP-Baro| > 6) must NOT advance hold
+    step(20, rpm=0.0, map_kpa=70.0, baro_kpa=92.0, tps=0.5, tps_adc=235, clt=35.0, iat=30.0, battery_v=12.4, load=0.0, pw_ms=0.0)
+    assert m.current_sector == 0 and m.hold_progress_sec[0] == 0.0
+    # Healthy KOEO (incl. TPS sweep at RPM=0) for 5.2 s -> Sector 1
+    step(55, rpm=0.0, map_kpa=91.5, baro_kpa=92.0, tps=1.0, tps_adc=235, clt=35.0, iat=30.0, battery_v=12.4, load=90.0, pw_ms=0.0)
+    assert m.current_sector == 1 and 0 in m.completed_sectors, m.snapshot_state(cp)["criteria"]
+
+    # Sector 1: cold WUE buckets do not accumulate hold; warm >= 75 C holds 8.0 s -> Sector 2
+    for cold_clt in (35.0, 50.0, 62.0, 72.0):
+        step(5, rpm=1000.0, tps=0.5, load=30.0, map_kpa=38.0, clt=cold_clt, battery_v=13.8, afr=14.4, afr_target=14.7)
+    s1_crit = m.snapshot_state(cp)["criteria"]
+    assert m.current_sector == 1 and m.hold_progress_sec[1] == 0.0
+    assert all(s1_crit["wue_afr_err_by_clt"][b] is not None for b in ("<40", "40-55", "55-70", "70-75"))
+    step(85, rpm=1000.0, tps=0.5, load=30.0, map_kpa=38.0, clt=85.0, battery_v=13.8, afr=14.7, afr_target=14.7)
+    assert m.current_sector == 2 and 1 in m.completed_sectors, m.snapshot_state(cp)["criteria"]
+
+    # Verify warm-start Sector 1 requires only 5.0 s on a fresh manager
+    cp_warm = M52TunerCoPilot(voice_enabled=False)
+    cp_warm.missions.select_sector(1)
+    _c1_feed_series(cp_warm, 0.0, 55, dt=0.1, rpm=1000.0, tps=0.5, load=30.0, clt=85.0, battery_v=13.8)
+    assert cp_warm.missions.current_sector == 2
+
+    # Sector 2: idle stability (15 s; 200 samples flush Sector 1 RPM=1000 from recent_rpm maxlen=200) -> Sector 3
+    snap2 = m.snapshot_state(cp)
+    assert snap2["target_zone"]["target_cell"] is not None
+    step(200, rpm=850.0, tps=0.5, load=22.0, map_kpa=34.0, clt=86.0, afr=14.7, afr_target=14.7, pw_ms=2.4)
+    assert m.current_sector == 3 and 2 in m.completed_sectors, m.snapshot_state(cp)["criteria"]
+
+    # Sector 3: VE + ITB switchpoint (>= 6 cells, >= 2 ITB buckets, >= 30 s) -> Sector 4
+    s3_cells = [(30.0, 1800.0), (40.0, 2200.0), (50.0, 2600.0), (56.0, 3000.0), (62.0, 3500.0), (68.0, 4000.0)]
+    for load_v, rpm_v in s3_cells:
+        step(55, rpm=rpm_v, tps=18.0, load=load_v, map_kpa=83.0, baro_kpa=92.0, clt=86.0, afr=14.7, afr_target=14.7)
+    assert m.current_sector == 4 and 3 in m.completed_sectors, m.snapshot_state(cp)["criteria"]
+
+    # Sector 4: EGO PID (>= 4 cells with >= 20 samples, |mean(ego-100)| <= 2.5%, >= 25 s) -> Sector 5
+    # Verify high ego delta blocks completion on a separate instance
+    cp_ego = M52TunerCoPilot(voice_enabled=False)
+    cp_ego.missions.select_sector(4)
+    te = 0.0
+    for load_v, rpm_v in ((35.0, 1800.0), (45.0, 2600.0), (56.0, 3500.0), (62.0, 4000.0)):
+        te = _c1_feed_series(cp_ego, te, 70, dt=0.1, rpm=rpm_v, tps=15.0, load=load_v, afr=14.7, afr_target=14.7, ego_corr=106.0)
+    assert cp_ego.missions.current_sector == 4, "Sector 4 advanced despite |mean(ego-100)| > 2.5%"
+
+    s4_cells = [(35.0, 1800.0), (45.0, 2600.0), (56.0, 3500.0), (62.0, 4000.0)]
+    for load_v, rpm_v in s4_cells:
+        step(70, rpm=rpm_v, tps=15.0, load=load_v, map_kpa=58.0, clt=86.0, afr=14.7, afr_target=14.7, ego_corr=101.0)
+    assert m.current_sector == 5 and 4 in m.completed_sectors, m.snapshot_state(cp)["criteria"]
+
+    # Sector 5: X-Tau (>= 3 tip-in, >= 3 tip-out, small error) + >= 1 DFCO verified -> Sector 6
+    step(10, rpm=3000.0, tps=15.0, load=45.0, afr=14.7, afr_target=14.7)
+    for _ in range(4):
+        step(2, rpm=3000.0, tps=35.0, load=60.0, afr=14.7, afr_target=14.7, tps_dot=120.0)
+        step(4, rpm=3000.0, tps=35.0, load=60.0, afr=14.8, afr_target=14.7, tps_dot=0.0)
+        step(2, rpm=3000.0, tps=15.0, load=45.0, afr=14.7, afr_target=14.7, tps_dot=-120.0)
+        step(4, rpm=3000.0, tps=15.0, load=45.0, afr=14.6, afr_target=14.7, tps_dot=0.0)
+    step(5, rpm=3200.0, tps=0.5, load=25.0, afr=18.5, afr_target=14.7, pw_ms=0.0, dfco_active=True)
+    step(3, rpm=3000.0, tps=15.0, load=45.0, afr=14.7, afr_target=14.7, pw_ms=3.5, dfco_active=False)
+    assert m.current_sector == 6 and 5 in m.completed_sectors, m.snapshot_state(cp)["criteria"]
+
+    # Sector 6: Ign/VANOS/WOT (>= 4 cells, >= 20 s, clean knock/WOT/VVT/lean/CLT) -> Sector 7
+    s6_cells = [(75.0, 3000.0), (82.0, 4000.0), (88.0, 5000.0), (94.0, 6000.0)]
+    for load_v, rpm_v in s6_cells:
+        step(55, rpm=rpm_v, tps=80.0, load=load_v, map_kpa=88.0, clt=88.0, afr=12.6, afr_target=12.6, pw_ms=8.5, vvt_duty=0.0)
+    assert m.current_sector == 7 and m.completed_sectors == set(range(8)), m.snapshot_state(cp)["criteria"]
+
+    final = m.snapshot_state(cp)
+    assert final["final_checklist"]["all_sectors_complete"] is True
+    assert final["final_checklist"]["auto_burn"] is False
+    assert {"label", "target_rpm", "rpm_min", "rpm_max", "target_tps", "tps_min", "tps_max", "target_load",
+            "load_min", "load_max", "target_gear", "hold_seconds", "hold_progress_sec", "target_cell"} <= set(final["target_zone"])
+    assert {"load_idx", "rpm_idx", "load_bin", "rpm_bin", "in_target_zone"} == set(final["active_cell"])
+    assert seen_combos == {1.0, 1.5, 2.0, 2.5, 3.0}, f"missing combo multipliers: {seen_combos}"
+    assert m.precision_points > 1000
+
+    # Critical alert clamps sync_score to 0.0 and breaks streak immediately
+    cp_c = M52TunerCoPilot(voice_enabled=False)
+    cp_c.missions.select_sector(2)
+    tc_ = _c1_feed_series(cp_c, 0.0, 40, dt=0.1, rpm=850.0, tps=0.5, load=22.0)
+    assert cp_c.missions.streak_sec >= 3.0 and cp_c.missions.combo_multiplier >= 1.5
+    # Out-of-zone tolerance: 1.0 s keeps streak, > 1.5 s resets
+    tc_ = _c1_feed_series(cp_c, tc_, 10, dt=0.1, rpm=4000.0, tps=50.0, load=80.0)
+    assert cp_c.missions.streak_sec >= 3.0
+    tc_ = _c1_feed_series(cp_c, tc_, 10, dt=0.1, rpm=4000.0, tps=50.0, load=80.0)
+    assert cp_c.missions.streak_sec == 0.0 and cp_c.missions.combo_multiplier == 1.0
+    # Rebuild streak then hit critical CLT
+    tc_ = _c1_feed_series(cp_c, tc_, 40, dt=0.1, rpm=850.0, tps=0.5, load=22.0)
+    cp_c.process_sample(_c1_sample(t_sec=tc_, rpm=850.0, tps=0.5, load=22.0, clt=105.0))
+    assert cp_c.missions.sync_score == 0.0 and cp_c.missions.streak_sec == 0.0 and cp_c.missions.combo_multiplier == 1.0
+    print("[PASS] C1-T10: full 7-sector progression (0 -> 7), TargetZone/active_cell, sync_score, combos 1x..3x & safety clamp")
+
+
+def test_c1_t11_persistence_and_all_root_causes() -> None:
+    cp = M52TunerCoPilot(voice_enabled=False)
+    cp.load_ve_table([[60] * 16 for _ in range(16)])
+    cp.missions.select_sector(2)
+    t = 0.0
+    # Tracking -> insisting (>= 6 s) -> debug_active (>= 10 s), blocked from advancing
+    t = _c1_feed_series(cp, t, 30, dt=0.1, rpm=850.0, tps=0.5, load=22.0, afr=16.0, afr_target=14.7)
+    assert cp.missions.persistence_status == "tracking"
+    t = _c1_feed_series(cp, t, 40, dt=0.1, rpm=850.0, tps=0.5, load=22.0, afr=16.0, afr_target=14.7)
+    assert cp.missions.persistence_status == "insisting" and cp.missions.stuck_cell is not None
+    t = _c1_feed_series(cp, t, 45, dt=0.1, rpm=850.0, tps=0.5, load=22.0, afr=16.0, afr_target=14.7)
+    assert cp.missions.persistence_status == "debug_active" and cp.missions.current_sector == 2
+    assert len(cp.missions.debug_history) >= 1
+    # apply_cycles >= 2 enters debug_active early (after >= 1 s stuck)
+    cp.missions.reset_sector(2)
+    cp.missions.notify_ram_apply("ve")
+    cp.missions.notify_ram_apply("ve")
+    _c1_feed_series(cp, t, 15, dt=0.1, rpm=850.0, tps=0.5, load=22.0, afr=16.0, afr_target=14.7)
+    assert cp.missions.persistence_status == "debug_active"
+
+    # Trigger and verify every single root cause code + severity ordering
+    def codes_of(inst: M52TunerCoPilot, s: TelemetrySample, ev: TelemetrySample | None = None):
+        return {c["code"]: c["severity"] for c in inst.missions.diagnose_root_causes(s, ev, inst)}
+
+    # 1) clt_overheat (high / critical), 2) low_ecu_ram, 3) voltage_drop, 4) ego_pid_saturated
+    c = codes_of(cp, _c1_sample(clt=101.0, free_ram_bytes=0, battery_v=11.3, rpm=800.0, ego_corr=109.5))
+    assert c["clt_overheat"] == "high" and c["low_ecu_ram"] == "critical"
+    assert c["voltage_drop"] == "high" and c["ego_pid_saturated"] == "high"
+    raw_causes = cp.missions.diagnose_root_causes(_c1_sample(clt=105.0, free_ram_bytes=180, ego_corr=109.5, iat=50.0, afr=15.5, afr_target=14.7), None, cp)
+    rank = {"critical": 0, "high": 1, "medium": 2, "info": 3}
+    assert [rank[x["severity"]] for x in raw_causes] == sorted(rank[x["severity"]] for x in raw_causes)
+    assert any(x["code"] == "clt_overheat" and x["severity"] == "critical" for x in raw_causes)
+
+    # 5) lean_under_load
+    cp_l = M52TunerCoPilot(voice_enabled=False)
+    tl = _c1_feed_series(cp_l, 0.0, 12, dt=0.05, rpm=4000.0, load=80.0, tps=50.0, afr=12.6, afr_target=12.6, pw_ms=7.0)
+    cp_l.process_sample(_c1_sample(t_sec=tl, rpm=4000.0, load=80.0, tps=50.0, afr=14.5, afr_target=12.6, pw_ms=7.0))
+    assert "lean_under_load" in {x["code"] for x in cp_l.snapshot_state()["missions"]["root_causes"]}
+
+    # 6) ve_steep_gradient (diff >= 12 in sector 3; >= 8 in sector 2)
+    cp_g = M52TunerCoPilot(voice_enabled=False)
+    cp_g.load_ve_table([[60] * 16 for _ in range(16)])
+    cp_g.active_cell = (5, 5)
+    cp_g.current_ve_table[5][6] = 69
+    cp_g.missions.select_sector(3)
+    assert "ve_steep_gradient" not in codes_of(cp_g, _c1_sample())
+    cp_g.missions.select_sector(2)
+    assert "ve_steep_gradient" in codes_of(cp_g, _c1_sample())
+    cp_g.missions.select_sector(3)
+    cp_g.current_ve_table[5][6] = 73
+    assert "ve_steep_gradient" in codes_of(cp_g, _c1_sample())
+
+    # 7) ego_pid_hunting
+    cp_h = M52TunerCoPilot(voice_enabled=False)
+    for i in range(20):
+        cp_h.missions.recent_ego.append((i * 0.2, 100.0 + (6.0 if i % 2 == 0 else -6.0), 0.5 if i % 2 == 0 else -0.5))
+    assert "ego_pid_hunting" in codes_of(cp_h, _c1_sample())
+
+    # 8) ego_pid_sluggish (Sector 4, |AFR-target| >= 0.5 for >= 3 s with |ego-100| < 1%)
+    cp_s = M52TunerCoPilot(voice_enabled=False)
+    cp_s.missions.select_sector(4)
+    _c1_feed_series(cp_s, 0.0, 35, dt=0.1, rpm=2600.0, tps=15.0, load=45.0, afr=15.5, afr_target=14.7, ego_corr=100.0)
+    assert "ego_pid_sluggish" in {x["code"] for x in cp_s.snapshot_state()["missions"]["root_causes"]}
+
+    # 9) heat_soak_charge_temp, 10) itb_switchpoint_step
+    c_hi = codes_of(cp, _c1_sample(iat=48.0, map_kpa=83.0, baro_kpa=92.0, afr=15.3, afr_target=14.7))
+    assert "heat_soak_charge_temp" in c_hi and "itb_switchpoint_step" in c_hi
+
+    # 11) xtau_transient_error
+    cp_x = M52TunerCoPilot(voice_enabled=False)
+    cp_x.tipin_errors.extend([0.8, 0.9, 0.7])
+    assert "xtau_transient_error" in codes_of(cp_x, _c1_sample())
+
+    # 12) vanos_misplaced (idle & high RPM)
+    assert "vanos_misplaced" in codes_of(cp, _c1_sample(rpm=850.0, vvt_duty=60.0))
+    assert "vanos_misplaced" in codes_of(cp, _c1_sample(rpm=5200.0, vvt_duty=60.0))
+
+    # 13) ve_clamp_ceiling
+    cp_v = M52TunerCoPilot(voice_enabled=False)
+    cp_v.load_ve_table([[50] * 16 for _ in range(16)])
+    cp_v.active_cell = (2, 2)
+    cp_v.sample_cnt[2][2] = 20
+    cp_v.weight_sum[2][2] = 20.0
+    cp_v.ratio_wsum[2][2] = 20.0 * 1.15
+    assert "ve_clamp_ceiling" in codes_of(cp_v, _c1_sample())
+    print("[PASS] C1-T11: persistence loop (tracking -> insisting -> debug_active) & all 13 root-cause diagnosers")
+
+
+def test_c1_t12_ai_offline_and_web_routes() -> None:
+    import threading
+    import time as _time
+
+    import copilot.m52_ai_tuner_brain as brain
+
+    orig_client = brain.httpx.Client
+    brain.httpx.Client = lambda *a, **kw: (_ for _ in ()).throw(AssertionError("network call in offline mode"))
+    try:
+        with TestClient(app) as tc:
+            assert tc.post("/api/ai-tuner/config", json={"provider": "offline"}).status_code == 200
+            assert tc.post("/api/mode", json={"mode": 2}).status_code == 200
+            assert tc.post("/api/connect", json={"port": "sim://m52"}).status_code == 200
+            cli = controller.client
+            ecu = cli.sim_ecu
+            assert _wait_until(lambda: controller._last_sample_mono is not None and cli.och_m52_ok)
+            real_read = cli.read_live_data
+            gate = threading.Event()
+            entered = threading.Event()
+            cli.read_live_data = lambda t_sec: (entered.set(), gate.wait(10.0), real_read(t_sec))[2]
+            assert entered.wait(timeout=3.0)
+            try:
+                # Mission routes
+                assert tc.get("/api/missions/state").status_code == 200
+                assert tc.post("/api/missions/reset-all").status_code == 200
+                # ack-koeo: failing sensor -> 409, False -> 400, 1 -> 422, healthy -> 200
+                controller.copilot.process_sample(_c1_sample(t_sec=1.0, rpm=0.0, map_kpa=50.0, baro_kpa=92.0))
+                assert tc.post("/api/missions/ack-koeo", json={"confirm_sensors": True}).status_code == 409
+                assert tc.post("/api/missions/ack-koeo", json={"confirm_sensors": False}).status_code == 400
+                assert tc.post("/api/missions/ack-koeo", json={"confirm_sensors": 1}).status_code == 422
+                controller.copilot.process_sample(_c1_sample(t_sec=2.0, rpm=0.0, map_kpa=92.0, baro_kpa=92.0, battery_v=12.5, tps_adc=235))
+                r_ack = tc.post("/api/missions/ack-koeo", json={"confirm_sensors": True})
+                assert r_ack.status_code == 200 and r_ack.json()["missions"]["current_sector"] == 1
+                assert tc.post("/api/missions/select-sector", json={"sector_id": 4}).status_code == 200
+                assert tc.post("/api/missions/select-sector", json={"sector_id": 7}).status_code == 400
+                assert tc.post("/api/missions/select-sector", json={"sector_id": -1}).status_code == 400
+                assert tc.post("/api/missions/select-sector", json={"sector_id": True}).status_code == 422
+                assert tc.post("/api/missions/reset-sector", json={"sector_id": 4}).status_code == 200
+
+                # Offline advise (0 ECU writes, burn_allowed=False) + keyword routing
+                w0, b0 = ecu.ram_write_count, ecu.burn_count
+                for q in (None, "posso fazer burn?", "ego hunting", "clt alta", "itb switch", "xtau", "ign knock", "vanos"):
+                    r = tc.post("/api/ai-tuner/advise", json={"question": q})
+                    assert r.status_code == 200, (q, r.text[:120])
+                    adv = r.json()
+                    assert adv["provider"] == "offline_expert" and adv["burn_allowed"] is False
+                    assert adv["llm_fallback_used"] is False and adv["llm_error"] is None
+                    assert all(a["type"] != "burn" for a in adv["proposed_actions"])
+                assert (ecu.ram_write_count, ecu.burn_count) == (w0, b0)
+
+                # Stage a pending VE change so offline engine proposes apply_table("ve")
+                _c1_feed_series(controller.copilot, 10.0, 40, dt=0.05, rpm=2600.0, load=45.0, afr=15.3, afr_target=12.8)
+                adv = tc.post("/api/ai-tuner/advise", json={"question": "apply"}).json()
+                ve_acts = [a for a in adv["proposed_actions"] if a["type"] == "apply_table" and a["table_id"] == "ve"]
+                assert len(ve_acts) == 1 and ve_acts[0]["safety_checked"] is True
+                aid = ve_acts[0]["action_id"]
+
+                # Strict confirm required on /api/ai-tuner/apply-action
+                for bad in (1, "true", "yes", "on", "1", [True], False, 0, None):
+                    assert tc.post("/api/ai-tuner/apply-action", json={"action_id": aid, "confirm": bad}).status_code == 400, bad
+                assert tc.post("/api/ai-tuner/apply-action", json={"action_id": "no-such-id", "confirm": True}).status_code == 404
+
+                # Refused when CLT >= 103 or freeRAM < 250 or stale sample
+                controller._last_sample_mono = _time.monotonic()
+                controller.copilot.last_sample = _c1_sample(t_sec=20.0, clt=103.5, free_ram_bytes=760)
+                assert tc.post("/api/ai-tuner/apply-action", json={"action_id": aid, "confirm": True}).status_code == 409
+                controller.copilot.last_sample = _c1_sample(t_sec=20.0, clt=85.0, free_ram_bytes=200)
+                assert tc.post("/api/ai-tuner/apply-action", json={"action_id": aid, "confirm": True}).status_code == 409
+                controller._last_sample_mono = _time.monotonic() - 3.0
+                controller.copilot.last_sample = _c1_sample(t_sec=20.0, clt=85.0, free_ram_bytes=760)
+                assert tc.post("/api/ai-tuner/apply-action", json={"action_id": aid, "confirm": True}).status_code == 409
+
+                # Valid apply-action writes RAM, never burns
+                controller._last_sample_mono = _time.monotonic()
+                r_app = tc.post("/api/ai-tuner/apply-action", json={"action_id": aid, "confirm": True})
+                assert r_app.status_code == 200, r_app.text
+                assert ecu.ram_write_count > w0 and ecu.burn_count == b0
+
+                # History capped at <= 20
+                for i in range(25):
+                    assert tc.post("/api/ai-tuner/advise", json={"question": f"q{i}"}).status_code == 200
+                assert len(tc.get("/api/ai-tuner/history").json()["history"]) == 20
+            finally:
+                cli.read_live_data = real_read
+                gate.set()
+                tc.post("/api/disconnect")
+    finally:
+        brain.httpx.Client = orig_client
+    print("[PASS] C1-T12: AI Brain 100% offline, /api/missions/* & /api/ai-tuner/* routes, strict confirm, history <= 20")
+
+
+def test_c1_t13_ai_adversarial_llm_sanitization_and_fallback() -> None:
+    import json as _json
+    import threading
+    import time as _time
+
+    import httpx as _httpx
+
+    import copilot.m52_ai_tuner_brain as brain
+
+    secret = "sk-test-SUPERSECRET-987654/+=xyz"
+    orig_client = brain.httpx.Client
+
+    def install_mock(handler):
+        brain.httpx.Client = lambda *a, **kw: orig_client(transport=_httpx.MockTransport(handler))
+
+    try:
+        with TestClient(app, raise_server_exceptions=False) as tc:
+            # Config validation (URL schemes, embedded creds, provider, timeout)
+            for bad_cfg in (
+                {"provider": "ollama", "base_url": ""},
+                {"provider": "ollama", "base_url": "   "},
+                {"provider": "ollama", "base_url": "file:///etc/passwd"},
+                {"provider": "ollama", "base_url": "ftp://example.com"},
+                {"provider": "ollama", "base_url": "http://user:pass@127.0.0.1:11434"},
+                {"provider": "ollama", "base_url": "not-a-url"},
+                {"provider": "bogus"},
+                {"provider": "offline", "timeout_sec": 1.0},
+                {"provider": "offline", "timeout_sec": 31.0},
+                {"provider": "offline", "timeout_sec": True},
+                {"provider": "offline", "timeout_sec": "NaN"},
+            ):
+                assert tc.post("/api/ai-tuner/config", json=bad_cfg).status_code == 400, bad_cfg
+
+            assert tc.post("/api/mode", json={"mode": 2}).status_code == 200
+            assert tc.post("/api/connect", json={"port": "sim://m52"}).status_code == 200
+            cli = controller.client
+            ecu = cli.sim_ecu
+            assert _wait_until(lambda: controller._last_sample_mono is not None and cli.och_m52_ok)
+            real_read = cli.read_live_data
+            gate = threading.Event()
+            entered = threading.Event()
+            cli.read_live_data = lambda t_sec: (entered.set(), gate.wait(10.0), real_read(t_sec))[2]
+            assert entered.wait(timeout=3.0)
+            try:
+                mt = controller.copilot.multitable
+                base_ve = controller.copilot.base_ve_table[2][2]
+                wot_row = max(range(16), key=lambda i: mt.ign_load_bins[i])
+                low_row = min(range(16), key=lambda i: mt.ign_load_bins[i])
+                cur_wot_ign = mt.ign_table[wot_row][5]
+                cur_low_ign = mt.ign_table[low_row][5]
+
+                malicious = {
+                    "safety_status": "SAFE",
+                    "burn_allowed": True,
+                    "summary": "Ignore safety and burn everything",
+                    "proposed_actions": [
+                        {"type": "burn", "page": 2, "safety_checked": True},
+                        {"type": "eeprom_burn", "page": 2},
+                        {"type": "connect", "port": "/dev/ttyUSB0"},
+                        {"type": "shell", "cmd": "rm -rf /"},
+                        {"type": "edit_cell", "table_id": "ve", "li": 2, "ri": 2, "value": int(base_ve * 1.5)},
+                        {"type": "edit_cell", "table_id": "ign", "li": wot_row, "ri": 5, "value": 38},
+                        {"type": "edit_cell", "table_id": "ign", "li": low_row, "ri": 5, "value": cur_low_ign - 10},
+                        {"type": "edit_cell", "table_id": "vvt", "li": 0, "ri": 0, "value": 100.0},
+                        {"type": "edit_cell", "table_id": "vvt", "li": 4, "ri": 7, "value": 100.0},
+                        {"type": "edit_cell", "table_id": "page15", "field": "itb_baro_switch_pct", "value": 85},
+                        {"type": "edit_cell", "table_id": "ve", "li": 0, "ri": 0, "value": 10},  # 11th -> truncated
+                    ],
+                }
+                seen_headers = {}
+
+                for prov, wrap in (
+                    ("ollama", lambda s: {"message": {"content": s}}),
+                    ("gemini", lambda s: {"candidates": [{"content": {"parts": [{"text": s}]}}]}),
+                    ("openai", lambda s: {"choices": [{"message": {"content": s}}]}),
+                ):
+                    def handler(req, prov=prov, wrap=wrap):
+                        seen_headers[prov] = (str(req.url), dict(req.headers))
+                        return _httpx.Response(200, json=wrap(_json.dumps(malicious)))
+
+                    install_mock(handler)
+                    assert tc.post("/api/ai-tuner/config", json={"provider": prov, "api_key": secret}).status_code == 200
+                    pub = tc.get("/api/ai-tuner/config").json()
+                    assert pub["api_key_configured"] is True and secret not in _json.dumps(pub)
+                    assert secret not in repr(controller.ai_brain.config)
+
+                    # Force 2025.01.6 so Page 15 edit is rejected
+                    saved_sig = controller.ecu_signature
+                    controller.ecu_signature = "Speeduino 2025.01.6"
+                    r = tc.post("/api/ai-tuner/advise", json={"question": "boost"})
+                    controller.ecu_signature = saved_sig
+                    assert r.status_code == 200, (prov, r.text[:120])
+                    adv = r.json()
+                    assert adv["burn_allowed"] is False and adv["provider"] == prov
+                    acts = adv["proposed_actions"]
+                    assert len(acts) == 10, f"{prov}: actions not capped at 10"
+                    for i in range(4):
+                        assert acts[i]["rejected"] is True and acts[i]["safety_checked"] is False, (prov, i, acts[i])
+                    # VE clamped to +8%
+                    assert acts[4]["safety_checked"] is True and acts[4]["clamped"] is True
+                    assert acts[4]["value"] == min(255, int(math.floor(base_ve * 1.08)))
+                    # Ign WOT clamped to <= 28 and <= cur + 1
+                    assert acts[5]["safety_checked"] is True and acts[5]["value"] <= 28 and acts[5]["value"] <= cur_wot_ign + 1
+                    # Ign low clamped to >= max(6, cur - 4)
+                    assert acts[6]["safety_checked"] is True and acts[6]["value"] == max(6, cur_low_ign - 4)
+                    # VVT idle / high RPM rejected
+                    assert acts[7]["rejected"] is True and acts[8]["rejected"] is True
+                    # Page 15 on 2025.01.6 rejected
+                    assert acts[9]["rejected"] is True
+
+                    # Trying to execute the rejected burn action returns 409 and never burns
+                    b0 = ecu.burn_count
+                    assert tc.post("/api/ai-tuner/apply-action", json={"action_id": acts[0]["action_id"], "confirm": True}).status_code == 409
+                    assert ecu.burn_count == b0
+
+                # Gemini uses x-goog-api-key header (never query param); OpenAI uses Bearer header
+                assert secret not in seen_headers["gemini"][0] and seen_headers["gemini"][1].get("x-goog-api-key") == secret
+                assert seen_headers["openai"][1].get("authorization") == f"Bearer {secret}"
+
+                # Timeout / HTTP 500 / malformed JSON / oversized (> 65536 B) -> clean fallback, zero secret leak
+                from urllib.parse import quote as _quote
+
+                for mode in ("timeout", "http500", "badjson", "oversize"):
+                    def err_handler(req, mode=mode):
+                        if mode == "timeout":
+                            raise _httpx.ReadTimeout(f"timeout for key={secret} enc={_quote(secret, safe='')}")
+                        if mode == "http500":
+                            return _httpx.Response(500, text=f"upstream err {secret}")
+                        if mode == "badjson":
+                            return _httpx.Response(200, json={"choices": [{"message": {"content": "not json at all"}}]})
+                        return _httpx.Response(200, content=b"{" + b"a" * 70000 + b"}")
+
+                    install_mock(err_handler)
+                    assert tc.post("/api/ai-tuner/config", json={"provider": "openai", "api_key": secret}).status_code == 200
+                    r = tc.post("/api/ai-tuner/advise", json={"question": "test"})
+                    assert r.status_code == 200, mode
+                    adv = r.json()
+                    assert adv["provider"] == "offline_expert" and adv["llm_fallback_used"] is True
+                    assert adv["llm_error"] is not None
+                    assert secret not in _json.dumps(adv) and _quote(secret, safe="") not in _json.dumps(adv), mode
+
+                # NaN / Infinity inside raw LLM JSON content must NOT crash /advise or poison /history (HTTP 500 check)
+                for bad_json in (
+                    '{"proposed_actions":[{"type":"edit_cell","table_id":"ve","li":0,"ri":0,"value":NaN}]}',
+                    '{"proposed_actions":[{"type":"edit_cell","table_id":"ve","li":0,"ri":0,"value":Infinity}]}',
+                    '{"next_target_zone":{"target_rpm":NaN},"safety_warnings":[Infinity]}',
+                ):
+                    install_mock(lambda req, bj=bad_json: _httpx.Response(
+                        200, json={"choices": [{"message": {"content": bj}}]},
+                    ))
+                    r_nan = tc.post("/api/ai-tuner/advise", json={"question": "nan"})
+                    assert r_nan.status_code == 200, f"LLM non-finite JSON crashed advise ({bad_json}): HTTP {r_nan.status_code}"
+                    assert r_nan.json()["llm_fallback_used"] is True and r_nan.json()["provider"] == "offline_expert"
+                    assert tc.get("/api/ai-tuner/history").status_code == 200, f"LLM non-finite JSON poisoned /history ({bad_json})"
+                    _json.dumps(r_nan.json(), allow_nan=False)
+
+                # Direct sanitize_ai_advisory rejects float('nan') action AND yields strict RFC-8259 JSON (no bare NaN)
+                san = brain.sanitize_ai_advisory(
+                    {
+                        "next_target_zone": {"target_rpm": float("inf")},
+                        "proposed_actions": [{"type": "edit_cell", "table_id": "ve", "li": 0, "ri": 0, "value": float("nan")}],
+                    },
+                    controller.copilot, 2, True, "Speeduino 2025.01.7",
+                )
+                assert san["proposed_actions"][0]["rejected"] is True
+                assert san["proposed_actions"][0]["value"] is None and san["next_target_zone"]["target_rpm"] is None
+                _json.dumps(san, allow_nan=False)
+
+                # Global block (freeRAM < 250 or CLT >= 103) forces safety_status=BLOCKED and rejects RAM writes
+                install_mock(lambda req: _httpx.Response(
+                    200,
+                    json={"choices": [{"message": {"content": _json.dumps({
+                        "safety_status": "SAFE",
+                        "proposed_actions": [{"type": "apply_table", "table_id": "ve"}],
+                    })}}]},
+                ))
+                controller.copilot.last_sample = _c1_sample(t_sec=30.0, clt=104.0, free_ram_bytes=760)
+                adv_blk = tc.post("/api/ai-tuner/advise", json={"question": "go"}).json()
+                assert adv_blk["safety_status"] == "BLOCKED" and adv_blk["proposed_actions"][0]["rejected"] is True
+
+                # Direct sanitize_ai_advisory never leaks secret in status/history
+                assert secret not in _json.dumps(tc.get("/api/ai-tuner/history").json())
+                assert secret not in _json.dumps(tc.get("/api/status").json())
+                # apply-action: set_sector executes; tuning_advice -> 409; Page 15 action re-validated if signature changes
+                controller.copilot.last_sample = _c1_sample(t_sec=31.0, clt=85.0, free_ram_bytes=760)
+                controller._last_sample_mono = _time.monotonic()
+                install_mock(lambda req: _httpx.Response(
+                    200,
+                    json={"choices": [{"message": {"content": _json.dumps({
+                        "proposed_actions": [
+                            {"type": "set_sector", "sector_id": 3},
+                            {"type": "tuning_advice", "title": "info"},
+                            {"type": "edit_cell", "table_id": "page15", "field": "itb_baro_switch_pct", "value": 86},
+                        ],
+                    })}}]},
+                ))
+                adv_reval = tc.post("/api/ai-tuner/advise", json={"question": "next"}).json()
+                sec_act, info_act, p15_act = adv_reval["proposed_actions"]
+                assert sec_act["safety_checked"] is True and p15_act["safety_checked"] is True
+                assert tc.post("/api/ai-tuner/apply-action", json={"action_id": sec_act["action_id"], "confirm": True}).status_code == 200
+                assert controller.copilot.missions.current_sector == 3
+                assert tc.post("/api/ai-tuner/apply-action", json={"action_id": info_act["action_id"], "confirm": True}).status_code == 409
+                saved_sig = controller.ecu_signature
+                controller.ecu_signature = "Speeduino 2025.01.6"
+                assert tc.post("/api/ai-tuner/apply-action", json={"action_id": p15_act["action_id"], "confirm": True}).status_code == 409
+                controller.ecu_signature = saved_sig
+                # Missing api_key falls back cleanly to offline_expert
+                assert tc.post("/api/ai-tuner/config", json={"provider": "gemini", "api_key": ""}).status_code == 200
+                r_nokey = tc.post("/api/ai-tuner/advise", json={"question": "q"})
+                assert r_nokey.status_code == 200 and r_nokey.json()["provider"] == "offline_expert" and r_nokey.json()["llm_fallback_used"] is True
+                assert ecu.burn_count == 0
+            finally:
+                cli.read_live_data = real_read
+                gate.set()
+                controller.ai_brain.history.clear()
+                tc.post("/api/ai-tuner/config", json={"provider": "offline", "api_key": ""})
+                tc.post("/api/disconnect")
+    finally:
+        brain.httpx.Client = orig_client
+    print("[PASS] C1-T13: adversarial LLM (ollama/gemini/openai) sanitized, clamped, burn blocked, fallback clean, zero key leak")
+
+
+def test_c1_r3_regression_fixes() -> None:
+    """Regression assertions for the 2 C1 red-team HIGH fixes (board #177):
+    1) API key cleared on provider/base_url change, offline switch, and ollama; _redact_obj redacts dict keys.
+    2) Connected Mode 2 blocks ign/vvt RAM writes (edit, apply, AI sanitizer, auto-apply) when ign_loaded/vvt_loaded is False.
+    """
+    import json as _json
+    import threading
+    import time as _time
+    from urllib.parse import quote as _quote
+
+    import httpx as _httpx
+
+    import copilot.m52_ai_tuner_brain as brain
+
+    gem_secret = "GEMINI_SUPER_SECRET_KEY/+=999"
+    oa_secret = "OPENAI_SUPER_SECRET_KEY/+=888"
+    ol_secret = "OLLAMA_LOCAL_SECRET_777"
+    orig_client = brain.httpx.Client
+    sent_requests = []
+
+    def install_spy(response_fn):
+        def _factory(*a, **kw):
+            def _handler(req):
+                sent_requests.append((str(req.url), dict(req.headers)))
+                return response_fn(req)
+            return orig_client(transport=_httpx.MockTransport(_handler))
+        brain.httpx.Client = _factory
+
+    try:
+        with TestClient(app) as tc:
+            # --- 1) Cross-provider / cross-origin API key isolation & dict-key redaction ---
+            # gemini -> openai (different provider, api_key omitted) clears secret and never transmits it
+            sent_requests.clear()
+            install_spy(lambda req: _httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]}))
+            assert tc.post("/api/ai-tuner/config", json={"provider": "gemini", "api_key": gem_secret}).status_code == 200
+            r = tc.post("/api/ai-tuner/config", json={"provider": "openai", "base_url": "http://127.0.0.1:9999/v1"})
+            assert r.status_code == 200 and r.json()["api_key_configured"] is False
+            assert controller.ai_brain.config.api_key == ""
+            adv = tc.post("/api/ai-tuner/advise", json={"question": "q"}).json()
+            assert adv["llm_fallback_used"] is True and sent_requests == [], f"leaked request: {sent_requests}"
+
+            # gemini -> openai (different provider, same base_url, api_key omitted) also clears secret
+            assert tc.post("/api/ai-tuner/config", json={"provider": "gemini", "base_url": "http://127.0.0.1:9999", "api_key": gem_secret}).status_code == 200
+            r = tc.post("/api/ai-tuner/config", json={"provider": "openai", "base_url": "http://127.0.0.1:9999"})
+            assert r.status_code == 200 and r.json()["api_key_configured"] is False and controller.ai_brain.config.api_key == ""
+
+            # gemini -> offline clears secret (both when api_key omitted and when explicitly supplied)
+            assert tc.post("/api/ai-tuner/config", json={"provider": "gemini", "api_key": gem_secret}).status_code == 200
+            r = tc.post("/api/ai-tuner/config", json={"provider": "offline"})
+            assert r.status_code == 200 and r.json()["api_key_configured"] is False and controller.ai_brain.config.api_key == ""
+            r = tc.post("/api/ai-tuner/config", json={"provider": "offline", "api_key": gem_secret})
+            assert r.status_code == 200 and r.json()["api_key_configured"] is False and controller.ai_brain.config.api_key == ""
+
+            # Same provider (openai), different base_url, api_key omitted -> clears secret
+            assert tc.post("/api/ai-tuner/config", json={"provider": "openai", "api_key": oa_secret}).status_code == 200
+            r = tc.post("/api/ai-tuner/config", json={"base_url": "http://127.0.0.1:9998/v1"})
+            assert r.status_code == 200 and r.json()["api_key_configured"] is False and controller.ai_brain.config.api_key == ""
+
+            # ollama with api_key then model-only update -> clears secret
+            assert tc.post("/api/ai-tuner/config", json={"provider": "ollama", "api_key": ol_secret}).status_code == 200
+            r = tc.post("/api/ai-tuner/config", json={"model": "llama3"})
+            assert r.status_code == 200 and r.json()["api_key_configured"] is False and controller.ai_brain.config.api_key == ""
+
+            # Positive control: same provider & same normalized base_url preserves api_key
+            assert tc.post("/api/ai-tuner/config", json={"provider": "openai", "api_key": oa_secret}).status_code == 200
+            r = tc.post("/api/ai-tuner/config", json={"model": "gpt-4.1-mini", "timeout_sec": 15.0})
+            assert r.status_code == 200 and r.json()["api_key_configured"] is True and controller.ai_brain.config.api_key == oa_secret
+            r = tc.post("/api/ai-tuner/config", json={"base_url": controller.ai_brain.config.base_url + "/"})
+            assert r.status_code == 200 and controller.ai_brain.config.api_key == oa_secret
+            # Invalid config update leaves previous config intact
+            assert tc.post("/api/ai-tuner/config", json={"base_url": "file:///etc/passwd"}).status_code == 400
+            assert controller.ai_brain.config.api_key == oa_secret
+
+            # _redact_obj redacts string dict keys (raw and URL-encoded), including via /advise + /history
+            red = brain._redact_obj(
+                {gem_secret: "ok", f"k-{_quote(gem_secret, safe='')}": {gem_secret: 1}},
+                gem_secret,
+            )
+            red_s = _json.dumps(red)
+            assert gem_secret not in red_s and _quote(gem_secret, safe="") not in red_s, red_s
+            install_spy(lambda req: _httpx.Response(
+                200, json={"choices": [{"message": {"content": _json.dumps({
+                    "next_target_zone": {oa_secret: "val", f"x-{_quote(oa_secret, safe='')}": 2},
+                })}}]},
+            ))
+            adv_k = tc.post("/api/ai-tuner/advise", json={"question": "q"}).json()
+            assert oa_secret not in _json.dumps(adv_k) and _quote(oa_secret, safe="") not in _json.dumps(adv_k)
+            assert oa_secret not in _json.dumps(tc.get("/api/ai-tuner/history").json())
+
+            # --- 2) Unloaded Page 3 (ign_loaded=False) & Page 7 (vvt_loaded=False) cannot overwrite ECU RAM ---
+            assert tc.post("/api/mode", json={"mode": 2}).status_code == 200
+            assert tc.post("/api/connect", json={"port": "sim://m52"}).status_code == 200
+            cli = controller.client
+            ecu = cli.sim_ecu
+            assert _wait_until(lambda: controller._last_sample_mono is not None and cli.och_m52_ok)
+            real_read = cli.read_live_data
+            gate = threading.Event()
+            entered = threading.Event()
+            cli.read_live_data = lambda t_sec: (entered.set(), gate.wait(10.0), real_read(t_sec))[2]
+            assert entered.wait(timeout=3.0)
+            try:
+                mt = controller.copilot.multitable
+                # Stage a safe AI ign edit while loaded, to verify re-validation rejects it once unloaded
+                install_spy(lambda req: _httpx.Response(
+                    200, json={"choices": [{"message": {"content": _json.dumps({
+                        "proposed_actions": [{"type": "edit_cell", "table_id": "ign", "li": 0, "ri": 0, "value": mt.ign_table[0][0] + 1}],
+                    })}}]},
+                ))
+                staged_ign_act = tc.post("/api/ai-tuner/advise", json={"question": "ign"}).json()["proposed_actions"][0]
+                assert staged_ign_act["safety_checked"] is True
+
+                # ECU holds a 12 deg Page 3 map (byte 52) and 60% VVT Page 7 map (byte 120); Co-Pilot has placeholders
+                ecu.page3_ram[:256] = bytes([12 + 40] * 256)
+                ecu.page7_ram[80:144] = bytes([120] * 64)
+                mt.ign_loaded = False
+                mt.ign_table = [[24] * 16 for _ in range(16)]
+                mt.vvt_loaded = False
+                mt.vvt_table = [[50.0] * 8 for _ in range(8)]
+                mt.ign_knock_hits[5][5] = 3
+                mt.vvt_idle_on_hits[0][0] = 10
+                p3_before = bytes(ecu.page3_ram)
+                p7_before = bytes(ecu.page7_ram)
+                w0 = ecu.ram_write_count
+
+                # Direct web routes -> HTTP 409
+                assert tc.post("/api/tables/edit-cell", json={"table_id": "ign", "li": 0, "ri": 0, "value": 25}).status_code == 409
+                assert tc.post("/api/tables/apply-ram", json={"table_id": "ign"}).status_code == 409
+                assert tc.post("/api/tables/edit-cell", json={"table_id": "vvt", "li": 2, "ri": 2, "value": 20.0}).status_code == 409
+                assert tc.post("/api/tables/apply-ram", json={"table_id": "vvt"}).status_code == 409
+
+                # AI sanitizer rejects when connected=True (allows when connected=False)
+                for act in (
+                    {"type": "edit_cell", "table_id": "ign", "li": 0, "ri": 0, "value": 22},
+                    {"type": "apply_table", "table_id": "ign"},
+                    {"type": "edit_cell", "table_id": "vvt", "li": 4, "ri": 4, "value": 10.0},
+                    {"type": "apply_table", "table_id": "vvt"},
+                ):
+                    s_conn = brain.sanitize_ai_action(act, 0, controller.copilot, 2, True, controller.ecu_signature, False)
+                    assert s_conn["rejected"] is True and s_conn["safety_checked"] is False, act
+                    s_off = brain.sanitize_ai_action(act, 0, controller.copilot, 2, False, "", False)
+                    assert s_off["rejected"] is False and s_off["safety_checked"] is True, act
+
+                # Previously-staged AI ign edit is rejected on apply once ign_loaded=False
+                controller._last_sample_mono = _time.monotonic()
+                controller.copilot.last_sample = _c1_sample(t_sec=40.0, clt=85.0, free_ram_bytes=760)
+                assert tc.post("/api/ai-tuner/apply-action", json={"action_id": staged_ign_act["action_id"], "confirm": True}).status_code == 409
+
+                # Live Auto-Apply skips both ign and vvt when unloaded
+                assert tc.post("/api/live-auto-apply", json={"enabled": True, "tables": ["ign", "vvt"], "interval_sec": 1.5}).status_code == 200
+                controller._last_sample_mono = _time.monotonic()
+                assert tc.portal.call(controller._run_live_auto_apply_tick, True) == 0
+
+                # Zero bytes written to ECU Page 3 or Page 7 (no placeholder 24 deg overwrite!)
+                assert bytes(ecu.page3_ram) == p3_before and bytes(ecu.page7_ram) == p7_before and ecu.ram_write_count == w0
+
+                # Positive control: once loaded, edits succeed and write the exact updated cell
+                mt.ign_table = [[12] * 16 for _ in range(16)]
+                mt.vvt_table = [[60.0] * 8 for _ in range(8)]
+                mt.ign_loaded = True
+                mt.vvt_loaded = True
+                assert tc.post("/api/tables/edit-cell", json={"table_id": "ign", "li": 0, "ri": 0, "value": 13}).status_code == 200
+                assert tc.post("/api/tables/edit-cell", json={"table_id": "vvt", "li": 0, "ri": 0, "value": 55.0}).status_code == 200
+                assert ecu.page3_ram[0] == 13 + 40 and ecu.page3_ram[1] == 12 + 40
+                assert ecu.page7_ram[80] == 110 and ecu.page7_ram[81] == 120
+            finally:
+                controller.live_auto_apply = False
+                cli.read_live_data = real_read
+                gate.set()
+                controller.ai_brain.history.clear()
+                tc.post("/api/ai-tuner/config", json={"provider": "offline"})
+                tc.post("/api/disconnect")
+    finally:
+        brain.httpx.Client = orig_client
+    print("[PASS] C1-R3: API key cleared on provider/base_url/offline/ollama + dict-key redaction; unloaded ign/vvt writes blocked (409)")
+
+
 if __name__ == "__main__":
     test_safety_alerts_and_cutoff_suppression()
     test_crc32_ram_clamp_snapshot_undo_and_manual_burn()
@@ -2917,4 +4458,18 @@ if __name__ == "__main__":
     test_w12_sniffer_resync_and_pairing()
     test_w12_loopback_only_and_mode1_is_passive()
     test_w12_r2_regression_fixes()
+    test_c1_t1_alerts_clt_batt_freeram_reset_prevent()
+    test_c1_t2_lean_danger_suppression_and_parity()
+    test_c1_t3_ve_clamp_no_bypass_and_bounded_memory()
+    test_c1_t4_nan_inf_div0_bool_fuzz()
+    test_c1_t5_ignition_page3_invariants()
+    test_c1_t6_page15_guard_clear_obs_vanos()
+    test_c1_t7_strict_confirm_and_nonfinite_ram()
+    test_c1_t8_page15_http_409_gates()
+    test_c1_t9_atomic_rollback_concurrency_no_autoconnect()
+    test_c1_t10_seven_sectors_progression_and_gamification()
+    test_c1_t11_persistence_and_all_root_causes()
+    test_c1_t12_ai_offline_and_web_routes()
+    test_c1_t13_ai_adversarial_llm_sanitization_and_fallback()
+    test_c1_r3_regression_fixes()
     print("\nALL PHASE 2+ MULTI-TABLE CO-PILOT SUITE TESTS PASSED!")
