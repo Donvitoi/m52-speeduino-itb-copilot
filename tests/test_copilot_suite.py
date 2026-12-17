@@ -238,7 +238,10 @@ def test_mode1_tcp_proxy() -> None:
 def test_fastapi_webapp_modes_and_csv() -> None:
     with TestClient(app) as tc:
         r_idx = tc.get("/")
-        assert r_idx.status_code == 200 and "M52 Virtual Tuner Co-Pilot" in r_idx.text
+        assert r_idx.status_code == 200 and (
+            "M52 Virtual Tuner Co-Pilot" in r_idx.text
+            or "M52B28 ITB Virtual Tuner Co-Pilot" in r_idx.text
+        )
 
         r_st = tc.get("/api/status").json()
         assert r_st["mode"] == 2, f"Expected default mode=2, got {r_st['mode']}"
@@ -4435,6 +4438,963 @@ def test_c1_r3_regression_fixes() -> None:
     print("[PASS] C1-R3: API key cleared on provider/base_url/offline/ollama + dict-key redaction; unloaded ign/vvt writes blocked (409)")
 
 
+# ---------------------------------------------------------------------------
+# Wave C2 — Cockpit HMI, 4 Themes, 60fps Canvas Motion & Offline Audio Tests
+# ---------------------------------------------------------------------------
+
+def _c2_static_texts():
+    static_dir = ROOT_DIR / "copilot" / "static"
+    return {
+        "index.html": (static_dir / "index.html").read_text(encoding="utf-8"),
+        "cockpit.css": (static_dir / "cockpit.css").read_text(encoding="utf-8"),
+        "layout_manager.js": (static_dir / "layout_manager.js").read_text(encoding="utf-8"),
+        "telemetry_motion.js": (static_dir / "telemetry_motion.js").read_text(encoding="utf-8"),
+        "race_engineer_audio.js": (static_dir / "race_engineer_audio.js").read_text(encoding="utf-8"),
+    }
+
+
+def _c2_strip_js_comments(src: str) -> str:
+    import re
+    out = []
+    i, n = 0, len(src)
+    while i < n:
+        ch = src[i]
+        if ch in ("'", '"', "`"):
+            q = ch
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = src[i]
+                out.append(c)
+                if c == "\\" and i + 1 < n:
+                    out.append(src[i + 1])
+                    i += 2
+                    continue
+                if c == q:
+                    i += 1
+                    break
+                i += 1
+        elif ch == "/" and i + 1 < n and src[i + 1] == "/":
+            nl = src.find("\n", i)
+            if nl < 0:
+                break
+            out.append("\n")
+            i = nl + 1
+        elif ch == "/" and i + 1 < n and src[i + 1] == "*":
+            end = src.find("*/", i + 2)
+            if end < 0:
+                break
+            out.append("\n" * src.count("\n", i, end + 2))
+            i = end + 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _c2_scan_security(texts: dict) -> list:
+    import re
+    from html.parser import HTMLParser
+
+    findings = []
+    sec_re = re.compile("m52" + r"_[A-Za-z0-9_-]{24,}")
+    xss_res = [
+        ("innerHTML", re.compile(r"\binnerHTML\b")),
+        ("outerHTML", re.compile(r"\bouterHTML\b")),
+        ("insertAdjacentHTML", re.compile(r"\binsertAdjacentHTML\b")),
+        ("document.write", re.compile(r"\bdocument\.write\b")),
+        ("eval", re.compile(r"\beval\s*\(")),
+        ("new Function", re.compile(r"\bnew\s+Function\b")),
+        ("setTimeout_str", re.compile(r"\bset(?:Timeout|Interval)\s*\(\s*['\"`]")),
+        ("javascript:", re.compile(r"javascript\s*:", re.I)),
+        ("srcdoc", re.compile(r"\bsrcdoc\b")),
+    ]
+    cdn_re = re.compile(
+        r"(?:fonts\.googleapis\.com|fonts\.gstatic\.com|cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com|stackpath\.bootstrapcdn\.com)",
+        re.I,
+    )
+    ext_tag_re = re.compile(
+        r"""(?:<script\b[^>]*\bsrc\s*=\s*['"]https?:|<link\b[^>]*\bhref\s*=\s*['"]https?:|@import\s+(?:url\s*\(\s*)?['"]?https?:)""",
+        re.I,
+    )
+    url_re = re.compile(r"https?://[^\s'\"`)<>]+", re.I)
+
+    class _InlineHandlerParser(HTMLParser):
+        def __init__(self, fname: str):
+            super().__init__()
+            self.fname = fname
+
+        def handle_starttag(self, tag, attrs):
+            for k, v in attrs:
+                kl = k.lower()
+                if kl.startswith("on"):
+                    findings.append(f"{self.fname}: inline handler {k} on <{tag}>")
+                if kl in ("href", "src", "action", "formaction") and v and v.strip().lower().startswith("javascript:"):
+                    findings.append(f"{self.fname}: javascript: URI in {k} on <{tag}>")
+
+    for name, raw in texts.items():
+        if sec_re.search(raw):
+            findings.append(f"{name}: matches Zero-Trust secret pattern")
+        if not name.endswith((".html", ".css", ".js")):
+            continue
+        if cdn_re.search(raw):
+            findings.append(f"{name}: contains external CDN domain")
+        if ext_tag_re.search(raw):
+            findings.append(f"{name}: contains external script/link/@import URL")
+        if name.endswith(".html"):
+            p = _InlineHandlerParser(name)
+            p.feed(raw)
+            body = re.sub(r"<!--.*?-->", "", raw, flags=re.S)
+        elif name.endswith(".js"):
+            body = _c2_strip_js_comments(raw)
+        elif name.endswith(".css"):
+            body = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
+        else:
+            body = raw
+        for label, rx in xss_res:
+            if rx.search(body):
+                findings.append(f"{name}: forbidden XSS sink {label}")
+        if name in ("index.html", "cockpit.css", "layout_manager.js", "telemetry_motion.js", "race_engineer_audio.js"):
+            for m in url_re.finditer(body):
+                u = m.group(0)
+                if not u.startswith(("http://127.0.0.1", "http://localhost")):
+                    findings.append(f"{name}: external URL {u}")
+    return findings
+
+
+def _c2_extract_js_function_body(src: str, func_name: str) -> str:
+    import re
+    m = re.search(rf"\bfunction\s+{re.escape(func_name)}\s*\([^)]*\)\s*\{{", src)
+    assert m is not None, f"Function {func_name} not found"
+    i = m.end()
+    depth = 1
+    while i < len(src) and depth > 0:
+        if src[i] == "{":
+            depth += 1
+        elif src[i] == "}":
+            depth -= 1
+        i += 1
+    assert depth == 0, f"Unbalanced braces in {func_name}"
+    return src[m.end():i - 1]
+
+
+def test_c2_t1_static_assets_serving_and_offline() -> None:
+    expected = [
+        ("/", "text/html"),
+        ("/static/cockpit.css", "text/css"),
+        ("/static/layout_manager.js", "javascript"),
+        ("/static/telemetry_motion.js", "javascript"),
+        ("/static/race_engineer_audio.js", "javascript"),
+    ]
+    with TestClient(app) as tc:
+        for path, ctype_sub in expected:
+            r = tc.get(path)
+            assert r.status_code == 200, f"GET {path} returned {r.status_code}"
+            assert ctype_sub in (r.headers.get("content-type") or "").lower(), (
+                f"GET {path} unexpected content-type: {r.headers.get('content-type')}"
+            )
+            assert len(r.content) > 1000, f"GET {path} unexpectedly small ({len(r.content)} B)"
+        assert controller.connected is False, "GET / must not auto-connect serial"
+        st = tc.get("/api/status").json()
+        assert st["auto_burn"] is False, "auto_burn must remain False"
+
+    texts = _c2_static_texts()
+    assert "http://" not in texts["index.html"] and "https://" not in texts["index.html"], (
+        "index.html must be 100% offline (no external http/https URLs)"
+    )
+    assert "http://" not in texts["cockpit.css"] and "https://" not in texts["cockpit.css"], (
+        "cockpit.css must be 100% offline"
+    )
+    print("[PASS] C2-T1: Static assets HTTP 200 (HTML/CSS/3 JS), 100% offline, zero auto-connect")
+
+
+def test_c2_t2_dom_js_contract_crosscheck() -> None:
+    import re
+    from collections import Counter
+    from html.parser import HTMLParser
+
+    texts = _c2_static_texts()
+    html = texts["index.html"]
+    css = texts["cockpit.css"]
+    layout_js = _c2_strip_js_comments(texts["layout_manager.js"])
+    motion_js = _c2_strip_js_comments(texts["telemetry_motion.js"])
+    audio_js = _c2_strip_js_comments(texts["race_engineer_audio.js"])
+
+    # 1. Balanced HTML tags + unique IDs
+    void_tags = {
+        "meta", "link", "input", "br", "hr", "img", "source",
+        "area", "base", "col", "embed", "param", "track", "wbr",
+    }
+
+    class _StructParser(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.stack = []
+            self.ids = []
+            self.attrs_by_id = {}
+            self.errors = []
+
+        def handle_starttag(self, tag, attrs):
+            ad = {k.lower(): (v if v is not None else "") for k, v in attrs}
+            if "id" in ad:
+                self.ids.append(ad["id"])
+                self.attrs_by_id[ad["id"]] = (tag.lower(), ad)
+            if tag.lower() not in void_tags:
+                self.stack.append((tag.lower(), self.getpos()[0]))
+
+        def handle_endtag(self, tag):
+            tl = tag.lower()
+            if tl in void_tags:
+                return
+            if not self.stack:
+                self.errors.append(f"Unexpected </{tl}> at L{self.getpos()[0]}")
+                return
+            top, ln = self.stack.pop()
+            if top != tl:
+                self.errors.append(f"<{top}> (L{ln}) closed by </{tl}> (L{self.getpos()[0]})")
+
+    sp = _StructParser()
+    sp.feed(html)
+    assert not sp.errors and not sp.stack, f"HTML structure errors: {sp.errors}, unclosed={sp.stack}"
+    dups = [k for k, v in Counter(sp.ids).items() if v > 1]
+    assert not dups, f"Duplicate HTML IDs: {dups}"
+    id_set = set(sp.ids)
+
+    # 2. All 195 required IDs from spec §4.1–4.6
+    required_ids = (
+        "ve-table ign-table vvt-table p15-itb-table p15-nltps-table p15-ct-table p15-xtau-table "
+        "p15-ego-table p15-flags-grid p15-scalars-grid p15-flags-hex "
+        "fw-alert-banner btn-mode-1 btn-mode-2 btn-mode-3 port-select btn-connect btn-voice "
+        "ws-badge ecu-sig-badge freeram-badge err-badge cutoff-badge alert-badges btn-live-auto "
+        "auto-chk-ve auto-chk-ign auto-chk-vvt auto-chk-p15 ram-counters mt-p15-badge mt-dirty-badge "
+        "btn-mt-burn btn-burn btn-apply-ram btn-undo btn-mt-all btn-apply-ign btn-apply-vvt "
+        "btn-apply-itb btn-apply-nltps btn-apply-ct btn-apply-xtau btn-apply-ego "
+        "live-changes-box feed-count-badge transcript-box proxy-card proxy-stats csv-card csv-file "
+        "csv-report btn-colab-csv view-ve view-cnt snap-info cov-badge active-coords-badge itb-switch-box "
+        "ve-edit-bar ve-sel-lbl ve-sel-val ve-btn-minus ve-btn-plus ve-btn-set "
+        "ign-edit-bar ign-sel-lbl ign-sel-val ign-btn-minus ign-btn-plus ign-btn-set ign-conf-badge ign-summary "
+        "vvt-edit-bar vvt-sel-lbl vvt-sel-val vvt-btn-toggle vvt-btn-set vvt-conf-badge vvt-summary "
+        "g-rpm g-afr g-afr-tgt g-map g-baro g-clt g-ct g-batt g-pw g-itb g-load g-adv g-knock g-xtau g-flags-txt "
+        "p15-itb-conf p15-itb-sum p15-nltps-conf p15-nltps-sum p15-ct-conf p15-ct-sum "
+        "p15-xtau-conf p15-xtau-sum p15-ego-conf p15-ego-sum "
+        "theme-switcher btn-theme-gt btn-theme-forza btn-theme-f1 btn-theme-nfs "
+        "layout-toolbar btn-layout-compact btn-layout-reset btn-snapshot btn-undo-all btn-ai-drawer-toggle "
+        "maps-workspace panel-map-ve panel-map-ign panel-map-vvt panel-map-itb panel-map-nltps "
+        "panel-map-ct panel-map-xtau panel-map-ego panel-map-flags "
+        "active-cell-spotlight btn-spotlight-debug ve-edit-err ign-edit-err vvt-edit-err p15-edit-err "
+        "burn-modal-backdrop burn-modal-title burn-modal-pages burn-modal-ram-status burn-modal-rpm-warn "
+        "burn-modal-chk burn-modal-err btn-burn-cancel btn-burn-confirm "
+        "mission-hud mission-sectors-bar mission-sector-title mission-sector-gear mission-instruction "
+        "mission-sync-score mission-streak mission-combo mission-points mission-persistence-badge "
+        "mission-koeo-bar mission-koeo-checks btn-koeo-ack mission-criteria-grid "
+        "btn-mission-reset-sector btn-mission-reset-all "
+        "ai-debug-drawer btn-ai-drawer-close ai-drawer-status-badge ai-stuck-summary ai-root-causes-list "
+        "ai-cfg-form ai-provider-select ai-model-input ai-url-input ai-key-input btn-ai-save-cfg "
+        "ai-cfg-badge ai-question-input btn-ai-advise ai-advisory-box ai-advisory-summary "
+        "ai-advisory-instruction ai-advisory-warnings ai-actions-list ai-advisory-err "
+        "motion-tach-wrap motion-tach-canvas motion-gauges-wrap motion-gauges-canvas "
+        "motion-target-wrap motion-target-bar-canvas motion-progress-ring-canvas "
+        "audio-control-bar audio-mode-group btn-audio-mute btn-audio-beeps btn-audio-radio "
+        "audio-volume-slider audio-volume-val btn-audio-test audio-status-badge "
+        "audio-safety-override-badge audio-radio-caption"
+    ).split()
+    missing_req = [rid for rid in required_ids if rid not in id_set]
+    assert not missing_req, f"Missing spec §4.1-4.6 IDs in index.html: {missing_req}"
+
+    # 3. Every full static ID literal referenced in the 3 JS modules resolves in index.html
+    for fname, js in [("layout_manager.js", layout_js), ("telemetry_motion.js", motion_js), ("race_engineer_audio.js", audio_js)]:
+        for pat in [
+            r"""getElementById\s*\(\s*['"]([A-Za-z0-9_-]+)['"]\s*\)""",
+            r"""\b(?:byId)\s*\(\s*['"]([A-Za-z0-9_-]+)['"]\s*\)""",
+            r"""\b(?:on|setInlineError|setChk|setTxt)\s*\(\s*['"]([A-Za-z0-9_-]+)['"]\s*,""",
+            r"""querySelector(?:All)?\s*\(\s*['"]#([A-Za-z0-9_-]+)['"]\s*\)""",
+        ]:
+            for m in re.finditer(pat, js):
+                rid = m.group(1)
+                assert rid in id_set, f"{fname} references non-existent DOM ID #{rid}"
+    # Surface mount IDs in telemetry_motion.js
+    for m in re.finditer(r"""\b(?:id|wrapId)\s*:\s*['"](motion-[a-z-]+)['"]""", motion_js):
+        assert m.group(1) in id_set, f"telemetry_motion.js mount #{m.group(1)} missing"
+
+    # 4. All 9 map panels have drag/move/resize controls
+    expected_panels = ["ve", "ign", "vvt", "itb_switch", "nl_tps", "charge_temp", "xtau", "ego_delay", "p15_flags"]
+    for pid in expected_panels:
+        pm = re.search(rf'<article[^>]*data-panel-id="{pid}"[^>]*>.*?</article>', html, re.S)
+        assert pm is not None, f"Missing panel article for {pid}"
+        blk = pm.group(0)
+        assert 'panel-drag-handle' in blk and 'draggable="true"' in blk, f"Panel {pid} missing drag handle"
+        for sz in ("sm", "md", "lg", "full"):
+            assert f'data-resize="{sz}"' in blk, f"Panel {pid} missing resize {sz}"
+        assert 'data-move="up"' in blk and 'data-move="down"' in blk, f"Panel {pid} missing touch move buttons"
+        assert 'panel-resize-grip' in blk, f"Panel {pid} missing resize grip"
+
+    # 5. Key security/accessibility attributes + defer script load order
+    _, bm = sp.attrs_by_id["burn-modal-backdrop"]
+    assert bm.get("role") == "dialog" and bm.get("aria-modal") == "true" and "hidden" in bm.get("class", "").split()
+    assert sp.attrs_by_id["btn-burn-confirm"][1].get("disabled") is not None
+    _, ak = sp.attrs_by_id["ai-key-input"]
+    assert ak.get("type") == "password" and ak.get("autocomplete") == "off"
+    _, sl = sp.attrs_by_id["audio-volume-slider"]
+    assert sl.get("type") == "range" and sl.get("min") == "0" and sl.get("max") == "100" and sl.get("step") == "5"
+    assert sp.attrs_by_id["audio-radio-caption"][1].get("aria-live") == "polite"
+    assert sp.attrs_by_id["theme-switcher"][1].get("role") == "radiogroup"
+    scripts = re.findall(r'<script\s+src="(/static/[^"]+\.js)"\s+defer\s*></script>', html)
+    assert scripts == [
+        "/static/telemetry_motion.js",
+        "/static/race_engineer_audio.js",
+        "/static/layout_manager.js",
+    ], f"Unexpected script tags/order: {scripts}"
+    assert '<link rel="stylesheet" href="/static/cockpit.css"' in html
+
+    # 6. Every /api/* and /ws/* route & method called by JS exists in FastAPI app.routes
+    routes = {}
+    for r in app.routes:
+        path = getattr(r, "path", None)
+        methods = getattr(r, "methods", None) or {"WS"}
+        if path:
+            routes.setdefault(path, set()).update(methods)
+    for fname, js in [("layout_manager.js", layout_js), ("telemetry_motion.js", motion_js), ("race_engineer_audio.js", audio_js)]:
+        for m in re.finditer(r"""['"](/(?:api|ws)/[A-Za-z0-9_/-]+)['"]""", js):
+            assert m.group(1) in routes, f"{fname} calls unknown route {m.group(1)}"
+        for m in re.finditer(r"""api\s*\(\s*['"](/api/[^'"]+)['"]\s*,\s*['"]([A-Z]+)['"]""", js):
+            assert m.group(2) in routes.get(m.group(1), set()), (
+                f"{fname} calls {m.group(2)} {m.group(1)}, allowed={routes.get(m.group(1))}"
+            )
+
+    # 7. CustomEvent bus & namespace consistency
+    for ev in ("cockpit:telemetry", "cockpit:theme-change", "cockpit:layout-change", "cockpit:mission-event", "cockpit:cell-focus"):
+        assert ev in layout_js and ev in motion_js, f"Event {ev} missing in layout/motion"
+    for ev in ("cockpit:telemetry", "cockpit:mission-event", "cockpit:audio-config"):
+        assert ev in audio_js, f"Event {ev} missing in audio"
+    assert "cockpit:audio-config" in audio_js
+    for key in ("cockpit.theme.v1", "cockpit.layout.v1", "cockpit.drawer.v1"):
+        assert key in layout_js, f"localStorage key {key} missing in layout_manager.js"
+    assert "cockpit.audio.v1" in audio_js, "localStorage key cockpit.audio.v1 missing in race_engineer_audio.js"
+
+    # 8. All --ck-* CSS variables read by telemetry_motion.js exist in cockpit.css (and colors are hex)
+    css_vars_used = sorted(set(re.findall(r'"(--ck-[a-z0-9-]+)"', motion_js)))
+    css_vars_def = set(re.findall(r'(--[a-z0-9-]+)\s*:', css))
+    missing_vars = [v for v in css_vars_used if v not in css_vars_def]
+    assert not missing_vars, f"Missing CSS vars in cockpit.css: {missing_vars}"
+    for v in css_vars_used:
+        if v.startswith("--ck-font"):
+            continue
+        vals = re.findall(re.escape(v) + r"\s*:\s*([^;]+);", css)
+        for val in vals:
+            assert val.strip().startswith("#"), f"CSS var {v} must be #hex for hexToRgba, got {val!r}"
+    print("[PASS] C2-T2: DOM↔JS contract (195 spec IDs, 0 dups, 9 panels, FastAPI routes, events, CSS vars)")
+
+
+def test_c2_t3_design_tokens_and_four_themes() -> None:
+    import re
+    css = _c2_static_texts()["cockpit.css"]
+    css_clean = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    css_low = css_clean.lower()
+    depth, min_d = 0, 0
+    for ch in css_clean:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            min_d = min(min_d, depth)
+    assert depth == 0 and min_d == 0, f"Unbalanced CSS braces: end={depth}, min={min_d}"
+    for tok in ("#0a0b0e", "#00f0ff", "#ff6b00", "tabular-nums", '"tnum"', "@media"):
+        assert tok in css_low, f"Missing required CSS token {tok}"
+    for theme in ("gt", "forza", "f1", "nfs"):
+        assert f'[data-theme="{theme}"]' in css_low, f"Missing theme block for {theme}"
+    assert css_low.count("@media") >= 3, "Expected responsive @media queries for desktop/tablet/mobile"
+    for cls in (".hidden", ".active-cell", ".target-cell", ".stuck-cell", ".sector-region-cell", ".wot-cap", ".drop-target", ".badge.crit"):
+        assert cls in css_clean, f"Missing CSS class {cls}"
+    print("[PASS] C2-T3: Design tokens (#0A0B0E/#00F0FF/#FF6B00, tabular-nums), @media, 4 themes (gt/forza/f1/nfs)")
+
+
+def test_c2_t4_security_xss_burn_and_zero_trust() -> None:
+    import re
+    texts = _c2_static_texts()
+    spec_text = (ROOT_DIR / "docs" / "specs" / "c2_cockpit_hmi_60fps_audio.md").read_text(encoding="utf-8")
+    suite_text = Path(__file__).read_text(encoding="utf-8")
+    scan_targets = dict(texts)
+    scan_targets["c2_spec.md"] = spec_text
+    scan_targets["test_copilot_suite.py"] = suite_text
+    findings = _c2_scan_security(scan_targets)
+    assert not findings, f"C2 security audit findings: {findings}"
+
+    # Self-test scanner rejects injected violations (no vacuous regexes)
+    for label, sample in [
+        ("innerHTML", {"x.js": "el.innerHTML = '<b>x</b>';"}),
+        ("eval", {"x.js": "eval('1+1');"}),
+        ("new Function", {"x.js": "new Function('return 1');"}),
+        ("onclick", {"x.html": '<button onclick="x()">hi</button>'}),
+        ("cdn", {"x.html": '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">'}),
+        ("secret", {"x.js": "const t = '" + "m52" + "_" + "A" * 24 + "';"}),
+    ]:
+        assert _c2_scan_security(sample), f"Security scanner missed synthetic {label} violation"
+
+    layout_js = _c2_strip_js_comments(texts["layout_manager.js"])
+    motion_js = _c2_strip_js_comments(texts["telemetry_motion.js"])
+    audio_js = _c2_strip_js_comments(texts["race_engineer_audio.js"])
+
+    # Burn modal & freeRAM >= 250 B + strict boolean confirm + p15Blocked
+    assert "MIN_FREE_RAM_BYTES = 250" in layout_js
+    assert "Number.isFinite" in layout_js
+    burn_fn = _c2_extract_js_function_body(layout_js, "executeConfirmedBurn")
+    assert "chk.checked !== true" in burn_fn
+    assert "freeRam < MIN_FREE_RAM_BYTES" in burn_fn
+    assert "st.mode !== 2" in burn_fn
+    assert "p15Blocked" in burn_fn
+    assert "{ confirm: true }" in burn_fn and "{ confirm: true, pages:" in burn_fn
+
+    # No auto /api/connect inside init()
+    init_fn = _c2_extract_js_function_body(layout_js, "init")
+    assert "/api/connect" not in init_fn, "init() must never call /api/connect"
+    assert ".catch(" in init_fn, "init() must guard refreshStatus before connectWs"
+
+    # AI API key never written to localStorage/sessionStorage (strict key allowlist)
+    for fname, js in [("layout_manager.js", layout_js), ("telemetry_motion.js", motion_js), ("race_engineer_audio.js", audio_js)]:
+        assert "sessionStorage" not in js, f"{fname} must not touch sessionStorage"
+    assert "localStorage" not in motion_js, "telemetry_motion.js must not touch localStorage"
+    layout_ls_writes = re.findall(r"localStorage\.setItem\s*\(([^)]*)\)", layout_js, re.S)
+    assert len(layout_ls_writes) == 1 and layout_ls_writes[0].strip() == "key, val", (
+        f"Unexpected direct localStorage.setItem in layout_manager.js: {layout_ls_writes}"
+    )
+    allowed_storage_syms = {"STORAGE_THEME", "STORAGE_LAYOUT", "STORAGE_DRAWER"}
+    for m in re.finditer(r"\bstorageSet\s*\(\s*([^,\s]+)", layout_js):
+        arg = m.group(1)
+        if arg == "key":
+            continue  # function storageSet(key, val) definition
+        assert arg in allowed_storage_syms, f"Disallowed storageSet key in layout_manager.js: {arg}"
+    audio_ls_writes = re.findall(r"localStorage\.setItem\s*\(\s*([^,\s]+)", audio_js, re.S)
+    assert audio_ls_writes == ["STORAGE_KEY"], f"Unexpected localStorage.setItem in race_engineer_audio.js: {audio_ls_writes}"
+
+    # Inline bounds & unloaded guards
+    assert "ign_loaded" in layout_js and "vvt_loaded" in layout_js and "page15_writable" in layout_js
+    assert "ai-provider-select" in layout_js
+
+    # telemetry_motion.js: zero getBoundingClientRect / getComputedStyle inside tick() or draw/render helpers
+    for fn_name in ("tick", "renderAll", "drawTachometer", "drawRadialGauges", "drawSingleRadialGauge", "drawTargetZoneBar", "drawProgressRing"):
+        fn_body = _c2_extract_js_function_body(motion_js, fn_name)
+        assert "getBoundingClientRect" not in fn_body, f"{fn_name}() must not call getBoundingClientRect"
+        assert "getComputedStyle" not in fn_body, f"{fn_name}() must not call getComputedStyle"
+    for tok in ("requestAnimationFrame", "cancelAnimationFrame", "visibilitychange", "ResizeObserver", "6650", "6800", "120"):
+        assert tok in motion_js, f"telemetry_motion.js missing {tok}"
+
+    # race_engineer_audio.js: lazy AudioContext, bounded queue/cooldowns, mute override
+    for tok in ("AudioContext", "speechSynthesis", "pt-BR", "MAX_COOLDOWN_ENTRIES = 64", "MAX_QUEUE_LEN = 4", "audio-safety-override-badge"):
+        assert tok in audio_js, f"race_engineer_audio.js missing {tok}"
+    print("[PASS] C2-T4: XSS/offline/Burn/freeRAM/AI-key/rAF/Zero-Trust audit + scanner self-test")
+
+
+def test_c2_t5_js_syntax_and_runtime_smoke() -> None:
+    import json
+    import re
+    import shutil
+    import subprocess
+    import tempfile
+
+    static_dir = ROOT_DIR / "copilot" / "static"
+    js_files = [
+        static_dir / "telemetry_motion.js",
+        static_dir / "race_engineer_audio.js",
+        static_dir / "layout_manager.js",
+    ]
+    # Classic IIFE + "use strict" + no ESM import/export
+    for p in js_files:
+        raw = p.read_text(encoding="utf-8")
+        clean = _c2_strip_js_comments(raw).strip()
+        assert clean.startswith("(function ()") and clean.endswith("})();"), f"{p.name} must be a classic IIFE"
+        assert '"use strict";' in clean[:80], f"{p.name} missing 'use strict'"
+        assert not re.search(r"^\s*(?:import|export)\b", clean, re.M), f"{p.name} must not use ESM import/export"
+
+    ran_node = False
+    node_bin = shutil.which("node")
+    if node_bin:
+        for p in js_files:
+            res = subprocess.run([node_bin, "--check", str(p)], capture_output=True, text=True, timeout=15)
+            assert res.returncode == 0, f"node --check failed for {p.name}: {res.stderr}"
+        ran_node = True
+
+    ran_gjs = False
+    gjs_bin = shutil.which("gjs")
+    if gjs_bin:
+        # 1. Syntax + isolated load check (no ReferenceError when loaded alone)
+        for p in js_files:
+            code = (
+                "const GLib = imports.gi.GLib;\n"
+                f"const src = new TextDecoder('utf-8').decode(GLib.file_get_contents({json.dumps(str(p))})[1]);\n"
+                "globalThis.window = globalThis;\n"
+                "globalThis.document = { readyState: 'loading', addEventListener(){}, removeEventListener(){}, "
+                "getElementById:()=>null, querySelectorAll:()=>[], documentElement:{dataset:{}}, body:{classList:{toggle(){}}} };\n"
+                "globalThis.addEventListener = ()=>{}; globalThis.removeEventListener = ()=>{}; globalThis.dispatchEvent = ()=>{};\n"
+                "globalThis.localStorage = { getItem:()=>null, setItem(){} };\n"
+                "globalThis.setTimeout = ()=>1; globalThis.clearTimeout = ()=>{};\n"
+                "new Function(src)();\n"
+            )
+            res = subprocess.run([gjs_bin, "-c", code], capture_output=True, text=True, timeout=15)
+            assert res.returncode == 0, f"gjs isolated load failed for {p.name}: {res.stderr}"
+
+        # 2. Integrated 3-IIFE SpiderMonkey harness covering R2 fixes + runtime invariants
+        with TestClient(app) as tc:
+            real_status = tc.get("/api/status").json()
+        real_status["connected"] = True
+        real_status["mode"] = 2
+        real_status["ecu_signature"] = "Speeduino 2025.01.7"
+        real_status["dirty_pages"] = [2, 3]
+        real_status["latest"] = {
+            "t_sec": 1.0, "rpm": 850.0, "tps": 0.5, "map_kpa": 38.0, "baro_kpa": 92.0,
+            "load": 38.0, "afr": 14.7, "afr_target": 14.7, "clt": 88.0, "iat": 30.0,
+            "battery_v": 13.9, "ve_current": 45.0, "pw_ms": 2.4, "advance_deg": 12.0,
+            "ego_corr": 100.0, "vvt_duty": 0.0, "free_ram_bytes": 600, "has_sync": True,
+            "dfco_active": False, "knock_active": False, "knock_count": 0,
+            "m52_itb_load": 38.0, "m52_charge_temp": 48.0, "m52_xtau_corr_pct": 0.0,
+            "m52_status_flags": 0x1F, "reset_prevent_active": True, "tps_adc": 40,
+        }
+        real_status["multitable"]["page15_writable"] = True
+        real_status["multitable"]["ign_loaded"] = True
+        real_status["multitable"]["vvt_loaded"] = True
+
+        harness = r"""
+const GLib = imports.gi.GLib;
+const system = imports.system;
+const read = p => new TextDecoder('utf-8').decode(GLib.file_get_contents(p)[1]);
+const assert = (cond, msg) => { if (!cond) throw new Error("ASSERT FAIL: " + msg); };
+const cfg = JSON.parse(read(ARGV[0]));
+const html = read(cfg.html);
+const idMap = new Map();
+const allNodes = [];
+class ClassList {
+  constructor(s){ this._s = new Set((s||'').split(/\s+/).filter(Boolean)); }
+  add(...xs){ xs.forEach(x => x && this._s.add(x)); }
+  remove(...xs){ xs.forEach(x => this._s.delete(x)); }
+  contains(x){ return this._s.has(x); }
+  toggle(x, f){ if (f === undefined) return this._s.delete(x) ? false : (this._s.add(x), true); f ? this._s.add(x) : this._s.delete(x); return !!f; }
+  toString(){ return Array.from(this._s).join(' '); }
+}
+const mockCtx = () => new Proxy({}, {
+  get(_, p){
+    if (p === 'createRadialGradient' || p === 'createLinearGradient') return () => ({ addColorStop(){} });
+    if (p === 'measureText') return s => ({ width: String(s).length * 7 });
+    return () => {};
+  }
+});
+class Node {
+  constructor(tag, attrs = {}){
+    this.tagName = tag.toUpperCase(); this.attrs = Object.assign({}, attrs);
+    this._id = attrs.id || ''; this.classList = new ClassList(attrs.class || '');
+    this.dataset = {}; this.style = {}; this.children = []; this.parentElement = null;
+    this._text = ''; this._listeners = new Map();
+    this.disabled = 'disabled' in attrs; this.checked = 'checked' in attrs;
+    this.value = attrs.value || ''; this.title = ''; this.type = attrs.type || '';
+    this.width = Number(attrs.width || 400); this.height = Number(attrs.height || 200);
+    this.clientWidth = this.width; this.offsetWidth = this.width; this._ctx = null;
+    if (this._id) idMap.set(this._id, this);
+    allNodes.push(this);
+  }
+  get id(){ return this._id; }
+  set id(v){ if (this._id) idMap.delete(this._id); this._id = String(v); if (this._id) idMap.set(this._id, this); }
+  get className(){ return this.classList.toString(); }
+  set className(v){ this.classList = new ClassList(String(v)); }
+  get textContent(){ return this._text; }
+  set textContent(v){ this._text = String(v); }
+  getAttribute(k){ return k in this.attrs ? this.attrs[k] : null; }
+  setAttribute(k, v){ this.attrs[k] = String(v); if (k === 'id') this.id = v; }
+  appendChild(c){ if (!c) return c; if (c._f){ c.children.slice().forEach(x => this.appendChild(x)); return c; } c.parentElement = this; this.children.push(c); return c; }
+  replaceChildren(...ns){ this.children = []; ns.forEach(n => this.appendChild(n)); }
+  addEventListener(e, fn){ if (!this._listeners.has(e)) this._listeners.set(e, []); this._listeners.get(e).push(fn); }
+  removeEventListener(e, fn){ const a = this._listeners.get(e); if (a){ const i = a.indexOf(fn); if (i >= 0) a.splice(i, 1); } }
+  dispatchEvent(ev){ ev.target = ev.target || this; (this._listeners.get(ev.type)||[]).slice().forEach(fn => fn(ev)); }
+  focus(){} select(){}
+  closest(s){ return this.parentElement ? this.parentElement.closest(s) : null; }
+  querySelectorAll(s){
+    if (s === '#theme-switcher [data-theme-choice]') return allNodes.filter(n => 'data-theme-choice' in n.attrs);
+    if (s === '.map-panel[data-panel-id]' || s === '.map-panel') return allNodes.filter(n => n.classList.contains('map-panel'));
+    return [];
+  }
+  querySelector(s){ return this.querySelectorAll(s)[0] || null; }
+  getContext(t){ return t === '2d' ? (this._ctx || (this._ctx = mockCtx())) : null; }
+}
+const tagRe = /<([a-zA-Z0-9]+)\s+([^>]*?)>/g; let m;
+while ((m = tagRe.exec(html)) !== null){
+  if (!/(?:\bid=|\bdata-theme-choice=|\bdata-panel-id=)/.test(m[2])) continue;
+  const attrs = {}; const aRe = /([a-zA-Z0-9_-]+)(?:\s*=\s*"([^"]*)")?/g; let am;
+  while ((am = aRe.exec(m[2])) !== null) attrs[am[1]] = am[2] !== undefined ? am[2] : '';
+  new Node(m[1], attrs);
+}
+const storage = new Map();
+const fetchCalls = [];
+let lastWs = null, rafCbs = [], nowVal = 50000, audioCtxCount = 0, gcsCount = 0;
+let failStatusOnce = true, failAiCfgOnce = false;
+const spoken = [];
+const winL = new Map(), docL = new Map();
+const docEl = new Node('html', { 'data-theme': 'gt' });
+const bodyEl = new Node('body');
+Date.now = () => nowVal;
+globalThis.CustomEvent = class { constructor(t, i){ this.type = t; this.detail = i ? i.detail : null; } };
+globalThis.SpeechSynthesisUtterance = class { constructor(t){ this.text = t; } };
+globalThis.AudioContext = class {
+  constructor(){ audioCtxCount++; this.state = 'running'; this.currentTime = 0; this.destination = {}; }
+  createGain(){ return { gain: { value: 1, setValueAtTime(){}, linearRampToValueAtTime(){}, cancelScheduledValues(){} }, connect(){}, disconnect(){} }; }
+  createOscillator(){ return { type: 'sine', frequency: { setValueAtTime(){}, linearRampToValueAtTime(){} }, connect(){}, disconnect(){}, start(){}, stop(){} }; }
+  createBiquadFilter(){ return { type: 'lowpass', frequency: { setValueAtTime(){} }, Q: { setValueAtTime(){} }, connect(){}, disconnect(){} }; }
+  resume(){ this.state = 'running'; return Promise.resolve(); }
+  close(){ return Promise.resolve(); }
+};
+globalThis.WebSocket = class { constructor(u){ this.url = u; lastWs = this; } };
+globalThis.ResizeObserver = class { constructor(){} observe(){} disconnect(){} };
+globalThis.FormData = class { append(){} };
+globalThis.performance = { now: () => nowVal };
+globalThis.setTimeout = () => 1; globalThis.clearTimeout = () => {};
+globalThis.requestAnimationFrame = fn => { rafCbs.push(fn); return rafCbs.length; };
+globalThis.cancelAnimationFrame = () => {};
+globalThis.localStorage = { getItem: k => storage.has(k) ? storage.get(k) : null, setItem: (k, v) => storage.set(k, String(v)) };
+globalThis.sessionStorage = { getItem: () => null, setItem: k => { throw new Error("sessionStorage forbidden: " + k); } };
+globalThis.location = { protocol: 'http:', host: '127.0.0.1:8000' };
+globalThis.devicePixelRatio = 2;
+globalThis.getComputedStyle = () => { gcsCount++; return { getPropertyValue: () => '' }; };
+globalThis.speechSynthesis = { getVoices: () => [{ lang: 'pt-BR', localService: true }], speak: u => { spoken.push(u.text); if (u.onend) u.onend(); }, cancel(){}, addEventListener(){}, removeEventListener(){} };
+let curStatus = cfg.status;
+globalThis.fetch = async (url, opts) => {
+  const method = (opts && opts.method) || 'GET';
+  const body = opts && opts.body ? JSON.parse(opts.body) : null;
+  fetchCalls.push({ url, method, body });
+  if (url === '/api/status' && failStatusOnce){
+    failStatusOnce = false;
+    return { ok: false, status: 503, text: async () => '{"detail":"booting"}' };
+  }
+  if (url === '/api/ports') return { ok: true, status: 200, text: async () => '{"ports":[{"device":"sim://m52","description":"Sim"}]}' };
+  if (url === '/api/ai-tuner/config' && method === 'GET'){
+    return { ok: true, status: 200, text: async () => JSON.stringify({ provider: 'gemini', model: 'gemini-2.5-flash', base_url: 'https://generativelanguage.googleapis.com', api_key_configured: true }) };
+  }
+  if (url === '/api/ai-tuner/config' && method === 'POST'){
+    if (failAiCfgOnce){
+      failAiCfgOnce = false;
+      return { ok: false, status: 422, text: async () => JSON.stringify({ detail: [{ loc: ['body', 'base_url'], msg: 'invalid scheme' }] }) };
+    }
+    const defs = {
+      openai: ['gpt-4o-mini', 'https://api.openai.com/v1'],
+      offline: ['m52-deterministic-v6', ''],
+      gemini: ['gemini-2.5-flash', 'https://generativelanguage.googleapis.com'],
+    };
+    const [dm, du] = defs[body.provider] || ['m', ''];
+    return { ok: true, status: 200, text: async () => JSON.stringify({ provider: body.provider, model: body.model || dm, base_url: body.base_url || du, api_key_configured: Boolean(body.api_key) }) };
+  }
+  if (url === '/api/status') return { ok: true, status: 200, text: async () => JSON.stringify(curStatus) };
+  return { ok: true, status: 200, text: async () => '{"ok":true}' };
+};
+globalThis.document = {
+  readyState: 'complete', hidden: false, documentElement: docEl, body: bodyEl, activeElement: null,
+  getElementById: id => idMap.get(id) || null,
+  createElement: t => new Node(t),
+  createDocumentFragment: () => ({ _f: true, children: [], appendChild(c){ this.children.push(c); return c; } }),
+  createTextNode: t => ({ _t: true, text: String(t) }),
+  querySelectorAll: s => docEl.querySelectorAll(s),
+  querySelector: s => docEl.querySelector(s),
+  addEventListener: (e, fn) => { if (!docL.has(e)) docL.set(e, []); docL.get(e).push(fn); },
+  removeEventListener(){},
+};
+globalThis.window = globalThis;
+globalThis.window.addEventListener = (e, fn) => { if (!winL.has(e)) winL.set(e, []); winL.get(e).push(fn); };
+globalThis.window.removeEventListener = () => {};
+globalThis.window.dispatchEvent = ev => (winL.get(ev.type)||[]).slice().forEach(fn => fn(ev));
+
+new Function(read(cfg.motion))();
+new Function(read(cfg.audio))();
+new Function(read(cfg.layout))();
+
+const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+let exitCode = 0;
+const loop = new GLib.MainLoop(null, false);
+GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+  (async () => {
+    try {
+      await flush();
+      assert(audioCtxCount === 0, 'AudioContext must be lazy (not created on load)');
+      assert(!fetchCalls.some(c => c.url === '/api/connect'), 'No auto /api/connect');
+      assert(lastWs && lastWs.url === 'ws://127.0.0.1:8000/ws/telemetry', 'WS must connect even if initial /api/status returned 503');
+
+      // Initial WS telemetry + verify no duplicate motion packetCount
+      const p0 = window.M52Cockpit.motion.getStats().packetCount;
+      lastWs.onmessage({ data: JSON.stringify(curStatus) });
+      assert(window.M52Cockpit.motion.getStats().packetCount === p0 + 1, 'packetCount must increment once per status frame');
+      assert(idMap.get('fw-alert-banner').className.includes('ok'), '2025.01.7 banner should be ok');
+
+      // rAF loop zero getComputedStyle
+      const g0 = gcsCount;
+      for (let i = 0; i < 4; i++){ const cbs = rafCbs.slice(); rafCbs = []; cbs.forEach(f => f(50000 + i * 16.6)); }
+      assert(gcsCount === g0, 'getComputedStyle called inside tick()');
+
+      // 4 themes + single getComputedStyle per theme change
+      for (const th of ['gt', 'forza', 'f1', 'nfs']){
+        const gt0 = gcsCount;
+        window.M52Cockpit.layout.setTheme(th);
+        assert(gcsCount === gt0 + 1, 'theme change should call getComputedStyle once, got ' + (gcsCount - gt0));
+        const cbs = rafCbs.slice(); rafCbs = []; cbs.forEach(f => f(51000));
+        assert(window.M52Cockpit.motion.getStats().theme === th, 'theme mismatch ' + th);
+      }
+
+      // visibilitychange pause/resume
+      document.hidden = true; (docL.get('visibilitychange')||[]).forEach(f => f());
+      assert(window.M52Cockpit.motion.getStats().paused === true, 'must pause on hidden');
+      document.hidden = false; (docL.get('visibilitychange')||[]).forEach(f => f());
+      assert(window.M52Cockpit.motion.getStats().paused === false, 'must resume on visible');
+
+      // R2-1: AI provider switch clears stale model/url/key, prevents sending new key to old endpoint, syncs response, clears key in finally
+      assert(idMap.get('ai-url-input').value.includes('googleapis.com'), 'loaded gemini url');
+      idMap.get('ai-key-input').value = 'old-typed-key';
+      idMap.get('ai-provider-select').value = 'openai';
+      idMap.get('ai-provider-select').dispatchEvent({ type: 'change' });
+      assert(idMap.get('ai-model-input').value === '', 'provider change must clear model');
+      assert(idMap.get('ai-url-input').value === '', 'provider change must clear url');
+      assert(idMap.get('ai-key-input').value === '', 'provider change must clear key');
+      idMap.get('ai-key-input').value = 'sk-dummy-0001';
+      idMap.get('ai-cfg-form').dispatchEvent({ type: 'submit', preventDefault(){} });
+      await flush();
+      const post1 = fetchCalls.filter(c => c.url === '/api/ai-tuner/config' && c.method === 'POST').pop();
+      assert(post1.body.model === null && post1.body.base_url === null && post1.body.provider === 'openai', 'bad post1: ' + JSON.stringify(post1.body));
+      assert(idMap.get('ai-model-input').value === 'gpt-4o-mini', 'response model not synced');
+      assert(idMap.get('ai-url-input').value === 'https://api.openai.com/v1', 'response url not synced');
+      assert(idMap.get('ai-key-input').value === '', 'key input not cleared on success');
+
+      // Error 422 clears key in finally and formats array detail
+      failAiCfgOnce = true;
+      idMap.get('ai-key-input').value = 'sk-dummy-err';
+      idMap.get('ai-cfg-form').dispatchEvent({ type: 'submit', preventDefault(){} });
+      await flush();
+      assert(idMap.get('ai-key-input').value === '', 'key input not cleared on HTTP 422');
+      const errTxt = idMap.get('ai-advisory-err').textContent;
+      assert(errTxt.includes('body.base_url: invalid scheme') && !errTxt.includes('[object Object]'), 'bad 422 error text: ' + errTxt);
+
+      // Offline omits api_key
+      idMap.get('ai-provider-select').value = 'offline';
+      idMap.get('ai-provider-select').dispatchEvent({ type: 'change' });
+      idMap.get('ai-key-input').value = 'should-not-send';
+      idMap.get('ai-cfg-form').dispatchEvent({ type: 'submit', preventDefault(){} });
+      await flush();
+      const postOff = fetchCalls.filter(c => c.url === '/api/ai-tuner/config' && c.method === 'POST').pop();
+      assert(!('api_key' in postOff.body), 'offline must omit api_key');
+      for (const [, v] of storage.entries()) assert(!v.includes('dummy') && !v.includes('should-not-send'), 'secret in localStorage');
+
+      // Burn modal gating: checkbox, dynamic freeRAM drop, p15Blocked, exact 250 B
+      idMap.get('btn-mt-burn').dispatchEvent({ type: 'click' });
+      assert(idMap.get('btn-burn-confirm').disabled === true, 'burn disabled before checkbox');
+      idMap.get('burn-modal-chk').checked = true;
+      idMap.get('burn-modal-chk').dispatchEvent({ type: 'change' });
+      assert(idMap.get('btn-burn-confirm').disabled === false, 'burn enabled at 600 B');
+      curStatus.latest.free_ram_bytes = 249;
+      lastWs.onmessage({ data: JSON.stringify(curStatus) });
+      assert(idMap.get('btn-burn-confirm').disabled === true, 'burn disabled at 249 B');
+      curStatus.latest.free_ram_bytes = 0;
+      lastWs.onmessage({ data: JSON.stringify(curStatus) });
+      assert(idMap.get('freeram-badge').className.includes('crit') && idMap.get('freeram-badge').textContent.includes('0 B'), '0 B must show crit');
+      curStatus.latest.free_ram_bytes = 250;
+      lastWs.onmessage({ data: JSON.stringify(curStatus) });
+      assert(idMap.get('btn-burn-confirm').disabled === false, 'burn enabled at 250 B');
+      idMap.get('btn-burn-confirm').dispatchEvent({ type: 'click' });
+      await flush();
+      const bcall = fetchCalls.find(c => c.url === '/api/tables/burn');
+      assert(bcall && bcall.body.confirm === true && JSON.stringify(bcall.body.pages) === '[2,3]', 'bad burn payload');
+
+      // Page 15 blocked in executeConfirmedBurn even if invoked programmatically
+      curStatus.dirty_pages = [2, 15];
+      curStatus.ecu_signature = 'Speeduino 2025.01.6';
+      curStatus.multitable.page15_writable = false;
+      curStatus.latest.free_ram_bytes = 500;
+      lastWs.onmessage({ data: JSON.stringify(curStatus) });
+      assert(idMap.get('fw-alert-banner').className.includes('warn'), '2025.01.6 banner should be warn');
+      idMap.get('btn-mt-burn').dispatchEvent({ type: 'click' });
+      idMap.get('burn-modal-chk').checked = true;
+      const burnsBefore = fetchCalls.filter(c => c.url === '/api/tables/burn').length;
+      idMap.get('btn-burn-confirm').dispatchEvent({ type: 'click' });
+      await flush();
+      assert(fetchCalls.filter(c => c.url === '/api/tables/burn').length === burnsBefore, 'p15Blocked must stop burn POST');
+      idMap.get('btn-burn-cancel').dispatchEvent({ type: 'click' });
+
+      // Inline bounds: unloaded ign + WOT 28 deg cap
+      const editsBefore = fetchCalls.filter(c => c.url === '/api/tables/edit-cell').length;
+      curStatus.multitable.ign_loaded = false;
+      lastWs.onmessage({ data: JSON.stringify(curStatus) });
+      window.M52Cockpit.layout.focusCell('ign', 15, 10, false);
+      idMap.get('ign-sel-val').value = '20';
+      idMap.get('ign-btn-set').dispatchEvent({ type: 'click' });
+      assert(fetchCalls.filter(c => c.url === '/api/tables/edit-cell').length === editsBefore, 'unloaded ign must block POST');
+      curStatus.multitable.ign_loaded = true;
+      lastWs.onmessage({ data: JSON.stringify(curStatus) });
+      idMap.get('ign-sel-val').value = '35';
+      idMap.get('ign-btn-set').dispatchEvent({ type: 'click' });
+      assert(fetchCalls.filter(c => c.url === '/api/tables/edit-cell').length === editsBefore, 'WOT >28 must block POST');
+
+      // R2-2: sector_change to sector 3 carries target_zone -> tailored RPM coaching spoken
+      spoken.length = 0;
+      nowVal += 30000;
+      curStatus.missions.current_sector = 3;
+      curStatus.missions.target_zone.target_rpm = 3200;
+      curStatus.missions.target_zone.target_gear = '3ª';
+      curStatus.missions.target_zone.hold_seconds = 10;
+      lastWs.onmessage({ data: JSON.stringify(curStatus) });
+      assert(spoken.some(s => s.includes('3200 RPM') && s.includes('10 segundos')), 'R2-2 missing RPM coaching: ' + JSON.stringify(spoken));
+
+      // R2-3: persistence_change carries status alongside to (standalone event works)
+      let lastPersEvt = null;
+      window.addEventListener('cockpit:mission-event', ev => { if (ev.detail && ev.detail.kind === 'persistence_change') lastPersEvt = ev.detail; });
+      curStatus.missions.persistence = { status: 'debug_active', apply_cycles: 3, stuck_cell: { load_idx: 2, rpm_idx: 4, load_bin: 30, rpm_bin: 2000, stuck_sec: 15 } };
+      curStatus.missions.root_causes = [{ code: 'ego_saturated', severity: 'high', title: 'EGO saturado' }];
+      lastWs.onmessage({ data: JSON.stringify(curStatus) });
+      assert(lastPersEvt && lastPersEvt.payload.status === 'debug_active' && lastPersEvt.payload.to === 'debug_active', 'R2-3 persistence payload missing status');
+      // Standalone persistence_change directly to audio after reset
+      nowVal += 30000;
+      spoken.length = 0;
+      window.dispatchEvent(new CustomEvent('cockpit:mission-event', { detail: { kind: 'persistence_change', sectorId: 3, payload: { from: 'debug_active', to: 'tracking', status: 'tracking', root_causes: [] } } }));
+      window.dispatchEvent(new CustomEvent('cockpit:mission-event', { detail: { kind: 'persistence_change', sectorId: 3, payload: { from: 'tracking', to: 'debug_active', status: 'debug_active', root_causes: [{ title: 'Vazamento' }] } } }));
+      assert(spoken.some(s => s.includes('Vazamento')), 'R2-3 standalone persistence_change not spoken: ' + JSON.stringify(spoken));
+
+      // Audio mute safety override + bounded queue (<= 4)
+      window.M52Cockpit.audio.setMode('mute');
+      curStatus.alerts.overheat_critical = true;
+      curStatus.latest.clt = 105;
+      lastWs.onmessage({ data: JSON.stringify(curStatus) });
+      assert(!idMap.get('audio-safety-override-badge').classList.contains('hidden'), 'override badge must show when muted + critical');
+      assert(idMap.get('audio-radio-caption').textContent.includes('105'), 'caption must show critical CLT while muted');
+      window.M52Cockpit.audio.setMode('radio');
+      for (let i = 0; i < 80; i++) window.M52Cockpit.audio.speak('msg ' + i, 'P3', 'k_' + i);
+      assert(window.M52Cockpit.audio.getState().queueLength <= 4, 'audio queue exceeded 4');
+    } catch (e) {
+      printerr(e + '\n' + (e.stack || ''));
+      exitCode = 1;
+    } finally {
+      loop.quit();
+    }
+  })();
+  return GLib.SOURCE_REMOVE;
+});
+loop.run();
+if (exitCode !== 0) system.exit(exitCode);
+"""
+        with tempfile.TemporaryDirectory() as td:
+            cfg_p = Path(td) / "cfg.json"
+            js_p = Path(td) / "harness.js"
+            cfg_p.write_text(json.dumps({
+                "html": str(static_dir / "index.html"),
+                "motion": str(static_dir / "telemetry_motion.js"),
+                "audio": str(static_dir / "race_engineer_audio.js"),
+                "layout": str(static_dir / "layout_manager.js"),
+                "status": real_status,
+            }), encoding="utf-8")
+            js_p.write_text(harness, encoding="utf-8")
+            res = subprocess.run([gjs_bin, str(js_p), str(cfg_p)], capture_output=True, text=True, timeout=15)
+            assert res.returncode == 0, f"gjs integrated harness failed:\nSTDOUT:{res.stdout}\nSTDERR:{res.stderr}"
+        ran_gjs = True
+
+    print(f"[PASS] C2-T5: Classic IIFE syntax/strict/no-ESM (node={ran_node}, gjs_runtime={ran_gjs})")
+
+
+def test_c2_t6_e2e_api_status_and_frontend_contract() -> None:
+    import time
+
+    with TestClient(app) as tc:
+        try:
+            assert controller.connected is False
+            ports = tc.get("/api/ports").json()
+            assert isinstance(ports.get("ports"), list)
+
+            r_conn = tc.post("/api/connect", json={"port": "sim://m52"})
+            assert r_conn.status_code == 200
+            st = None
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                cand = tc.get("/api/status").json()
+                if cand.get("connected") and cand.get("latest") is not None:
+                    st = cand
+                    break
+                time.sleep(0.05)
+            assert st is not None, "Timed out waiting for sim://m52 telemetry sample"
+
+            # Verify every JSON key path read by layout_manager.js, telemetry_motion.js, race_engineer_audio.js
+            for k in (
+                "connected", "mode", "auto_burn", "ecu_signature", "dirty_pages", "ram_write_count",
+                "burn_count", "snapshot_count", "pending_changes", "recent_changes", "transcript",
+                "rpm_bins", "load_bins", "current_ve_table", "proposed_ve_table", "base_ve_table",
+                "sample_cnt", "active_cell", "tuned_cells", "total_cells", "itb_switchpoints",
+                "live_auto_apply", "live_auto_tables", "voice_enabled", "alerts", "limits",
+                "latest", "multitable", "missions", "ai_tuner", "tcp_proxy",
+            ):
+                assert k in st, f"/api/status missing key {k}"
+            assert st["auto_burn"] is False
+            for k in (
+                "rpm", "afr", "afr_target", "map_kpa", "baro_kpa", "clt", "iat", "battery_v",
+                "pw_ms", "vvt_duty", "m52_itb_load", "load", "ve_current", "advance_deg",
+                "knock_active", "knock_count", "m52_xtau_corr_pct", "m52_status_flags",
+                "tps", "free_ram_bytes", "has_sync", "dfco_active",
+            ):
+                assert k in st["latest"], f"latest missing key {k}"
+            for k in (
+                "overheat_critical", "overheat", "low_batt", "high_batt", "low_ram",
+                "lean_danger", "hard_limit", "soft_limit", "reset_prevent_warning", "cutoff_suppressed",
+            ):
+                assert k in st["alerts"], f"alerts missing key {k}"
+            mt = st["multitable"]
+            for k in ("ign_loaded", "vvt_loaded", "page15_writable", "page15_note", "tables", "ign", "vvt", "page15"):
+                assert k in mt, f"multitable missing key {k}"
+            assert "config" in st["ai_tuner"]
+
+            ms = st["missions"]
+            for k in ("current_sector", "sector_title", "sectors", "target_zone", "active_cell", "gamification", "persistence", "koeo_checks", "criteria", "root_causes"):
+                assert k in ms, f"missions missing key {k}"
+            assert len(ms["sectors"]) == 8
+
+            # AI config exact payload shape for all 4 providers (model=None, base_url=None)
+            expected_defaults = {
+                "offline": ("m52-deterministic-v6", ""),
+                "ollama": ("qwen2.5:7b", "http://127.0.0.1:11434"),
+                "gemini": ("gemini-2.5-flash", "https://generativelanguage.googleapis.com"),
+                "openai": ("gpt-4o-mini", "https://api.openai.com/v1"),
+            }
+            for prov, (exp_m, exp_u) in expected_defaults.items():
+                rc = tc.post("/api/ai-tuner/config", json={"provider": prov, "model": None, "base_url": None})
+                assert rc.status_code == 200, f"AI config {prov} failed: {rc.text}"
+                body = rc.json()
+                assert body["model"] == exp_m and body["base_url"] == exp_u and body["api_key_configured"] is False
+            tc.post("/api/ai-tuner/config", json={"provider": "offline", "model": None, "base_url": None})
+
+            # AI advise exact payload shape
+            ra = tc.post("/api/ai-tuner/advise", json={"question": None, "include_llm": True})
+            assert ra.status_code == 200
+            adv = ra.json()
+            assert adv["burn_allowed"] is False
+            for k in ("provider", "safety_status", "summary", "driver_instruction", "safety_warnings", "proposed_actions", "llm_fallback_used", "llm_error"):
+                assert k in adv, f"advise missing key {k}"
+
+            # Mission & burn & edit-cell exact payload shapes
+            assert tc.post("/api/missions/select-sector", json={"sector_id": 2}).status_code == 200
+            assert tc.post("/api/missions/select-sector", json={"sector_id": "2"}).status_code == 422
+            assert tc.post("/api/missions/reset-sector", json={}).status_code == 200
+            assert tc.post("/api/missions/reset-all", json={}).status_code == 200
+            rk = tc.post("/api/missions/ack-koeo", json={"confirm_sensors": True})
+            assert rk.status_code in (200, 409), f"ack-koeo unexpected {rk.status_code}: {rk.text}"
+            assert tc.post("/api/missions/ack-koeo", json={"confirm_sensors": "true"}).status_code == 422
+
+            # Burn refused in Mode 1 (passive) and strict confirm in Mode 2
+            tc.post("/api/mode", json={"mode": 1})
+            assert tc.post("/api/ve/burn", json={"confirm": True}).status_code == 400
+            assert tc.post("/api/tables/burn", json={"confirm": True, "pages": [2]}).status_code == 400
+            tc.post("/api/mode", json={"mode": 2})
+            assert tc.post("/api/ve/burn", json={"confirm": "true"}).status_code == 400
+            assert tc.post("/api/tables/burn", json={"confirm": 1, "pages": [2]}).status_code == 400
+            assert tc.post("/api/tables/burn", json={"confirm": True, "pages": ["2"]}).status_code == 422
+
+            # Edit cell exact payload shapes + undo cleanup
+            cur_ve = st["current_ve_table"][0][0]
+            new_ve = cur_ve + 1 if cur_ve < 250 else cur_ve - 1
+            re_ve = tc.post("/api/tables/edit-cell", json={"table_id": "ve", "li": 0, "ri": 0, "value": new_ve})
+            assert re_ve.status_code == 200, f"edit-cell ve failed: {re_ve.text}"
+            assert tc.post("/api/tables/undo", json={}).status_code == 200
+        finally:
+            controller.ai_brain.history.clear()
+            tc.post("/api/ai-tuner/config", json={"provider": "offline", "model": None, "base_url": None})
+            tc.post("/api/missions/reset-all", json={})
+            tc.post("/api/mode", json={"mode": 2})
+            tc.post("/api/disconnect", json={})
+    print("[PASS] C2-T6: E2E sim://m52 /api/status, AI config/advise, missions, strict burn & edit-cell contracts")
+
+
 if __name__ == "__main__":
     test_safety_alerts_and_cutoff_suppression()
     test_crc32_ram_clamp_snapshot_undo_and_manual_burn()
@@ -4472,4 +5432,10 @@ if __name__ == "__main__":
     test_c1_t12_ai_offline_and_web_routes()
     test_c1_t13_ai_adversarial_llm_sanitization_and_fallback()
     test_c1_r3_regression_fixes()
+    test_c2_t1_static_assets_serving_and_offline()
+    test_c2_t2_dom_js_contract_crosscheck()
+    test_c2_t3_design_tokens_and_four_themes()
+    test_c2_t4_security_xss_burn_and_zero_trust()
+    test_c2_t5_js_syntax_and_runtime_smoke()
+    test_c2_t6_e2e_api_status_and_frontend_contract()
     print("\nALL PHASE 2+ MULTI-TABLE CO-PILOT SUITE TESTS PASSED!")

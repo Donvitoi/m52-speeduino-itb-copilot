@@ -1,1643 +1,619 @@
 <!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="pt-BR" data-theme="gt">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>M52 Virtual Tuner Co-Pilot v5 — Painel Único Ao Vivo</title>
-  <style>
-    :root {
-      --bg: #090d12;
-      --panel: #111822;
-      --panel-2: #16202d;
-      --border: #233245;
-      --text: #e6eef7;
-      --muted: #8aa0b8;
-      --blue: #1e90ff;
-      --cyan: #22d3ee;
-      --green: #22c55e;
-      --amber: #f59e0b;
-      --red: #ef4444;
-      --m-blue: #0066b1;
-      --m-violet: #432874;
-      --m-red: #e21c2a;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      font-size: 13px;
-    }
-    .m-stripe {
-      height: 4px;
-      background: linear-gradient(90deg, var(--m-blue) 0 33%, var(--m-violet) 33% 66%, var(--m-red) 66% 100%);
-    }
-    header {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-      align-items: center;
-      justify-content: space-between;
-      padding: 10px 18px;
-      background: var(--panel);
-      border-bottom: 1px solid var(--border);
-    }
-    .brand h1 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: 0.3px; }
-    .brand small { color: var(--muted); display: block; font-size: 11px; }
-    .toolbar { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
-    select, button, input[type="file"], input[type="number"] {
-      background: var(--panel-2);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 5px 9px;
-      font-size: 12px;
-    }
-    button, select, input[type="file"] { cursor: pointer; }
-    input[type="number"] { cursor: text; font-variant-numeric: tabular-nums; }
-    button:hover { border-color: var(--blue); }
-    button.active { background: var(--m-blue); border-color: var(--blue); font-weight: 600; }
-    button.primary { background: #0d5c9e; border-color: var(--blue); font-weight: 600; }
-    button.warn { background: #6b4005; border-color: var(--amber); }
-    button.danger { background: #7f1d1d; border-color: var(--red); font-weight: 700; }
-    button.live-on {
-      background: #14532d;
-      border-color: var(--green);
-      color: #dcfce7;
-      font-weight: 700;
-      animation: livePulse 1.6s infinite;
-    }
-    @keyframes livePulse {
-      0%, 100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.45); }
-      50% { box-shadow: 0 0 0 5px rgba(34, 197, 94, 0); }
-    }
-    button:disabled { opacity: 0.45; cursor: not-allowed; }
-    .badge {
-      padding: 3px 8px;
-      border-radius: 999px;
-      font-size: 11px;
-      font-weight: 600;
-      border: 1px solid var(--border);
-      background: var(--panel-2);
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-    }
-    .badge.ok { color: var(--green); border-color: #14532d; background: #052e16; }
-    .badge.warn { color: var(--amber); border-color: #78350f; background: #2d1600; }
-    .badge.crit { color: #fecaca; border-color: var(--red); background: #450a0a; animation: pulse 1s infinite; }
-    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.65; } }
-    .safety-bar, .live-strip {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-      align-items: center;
-      padding: 7px 18px;
-      background: #0c121a;
-      border-bottom: 1px solid var(--border);
-      font-size: 11.5px;
-      color: var(--muted);
-    }
-    .live-strip {
-      background: #0e1621;
-      justify-content: space-between;
-    }
-    .strip-group {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      align-items: center;
-    }
-    label.chk-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      padding: 3px 8px;
-      border-radius: 6px;
-      background: var(--panel-2);
-      border: 1px solid var(--border);
-      color: var(--text);
-      font-size: 11px;
-      cursor: pointer;
-    }
-    .container {
-      padding: 12px 16px 24px 16px;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-    }
-    .row-2col {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 12px;
-      align-items: start;
-    }
-    .row-hero {
-      display: grid;
-      grid-template-columns: 1.25fr 1fr;
-      gap: 12px;
-      align-items: start;
-    }
-    @media (max-width: 1180px) {
-      .row-2col, .row-hero { grid-template-columns: 1fr; }
-    }
-    .card {
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 11px 13px;
-    }
-    .card h2 {
-      margin: 0 0 9px 0;
-      font-size: 12.5px;
-      text-transform: uppercase;
-      letter-spacing: 0.55px;
-      color: var(--cyan);
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: center;
-      gap: 6px;
-    }
-    .gauges {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(110px, 1fr));
-      gap: 8px;
-    }
-    @media (max-width: 760px) { .gauges { grid-template-columns: repeat(2, 1fr); } }
-    .gauge {
-      background: var(--panel-2);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 7px 9px;
-    }
-    .gauge .lbl { font-size: 10px; color: var(--muted); text-transform: uppercase; }
-    .gauge .val { font-size: 18px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
-    .gauge .sub { font-size: 10.5px; color: var(--muted); margin-top: 2px; }
-    .rpm-bar-wrap {
-      height: 7px;
-      background: #0b1017;
-      border-radius: 999px;
-      overflow: hidden;
-      margin-top: 5px;
-      border: 1px solid var(--border);
-    }
-    .rpm-bar { height: 100%; width: 0%; background: var(--blue); transition: width 0.08s linear; }
-    .heatmap-wrap { overflow-x: auto; }
-    table.ve-grid {
-      border-collapse: collapse;
-      width: 100%;
-      font-size: 10.5px;
-      font-variant-numeric: tabular-nums;
-      user-select: none;
-    }
-    table.ve-grid th, table.ve-grid td {
-      border: 1px solid #1b2736;
-      text-align: center;
-      padding: 3px 2px;
-      min-width: 28px;
-      height: 24px;
-      position: relative;
-      transition: background-color 0.2s ease;
-    }
-    table.ve-grid th { background: #0c121a; color: var(--muted); font-weight: 600; }
-    table.ve-grid td.editable { cursor: pointer; }
-    table.ve-grid td.editable:hover { border-color: var(--cyan); }
-    table.ve-grid td.selected-cell {
-      box-shadow: inset 0 0 0 2px var(--cyan);
-    }
-    table.ve-grid td.active-cell {
-      outline: 2px solid #ffffff;
-      outline-offset: -2px;
-      font-weight: 800;
-      z-index: 2;
-    }
-    table.ve-grid td.wot-cap {
-      border-top: 1px dashed rgba(245, 158, 11, 0.55);
-    }
-    .inline-cell-input {
-      width: 40px;
-      padding: 1px 2px;
-      font-size: 10.5px;
-      text-align: center;
-      background: #05080d;
-      color: #fff;
-      border: 1px solid var(--cyan);
-      border-radius: 3px;
-    }
-    .flash-up { animation: flashGreen 2.4s ease-out; }
-    .flash-down { animation: flashAmber 2.4s ease-out; }
-    @keyframes flashGreen {
-      0% { box-shadow: inset 0 0 0 2px #4ade80, 0 0 10px rgba(74, 222, 128, 0.75); }
-      100% { box-shadow: none; }
-    }
-    @keyframes flashAmber {
-      0% { box-shadow: inset 0 0 0 2px #f59e0b, 0 0 10px rgba(245, 158, 11, 0.75); }
-      100% { box-shadow: none; }
-    }
-    .quick-edit-bar {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      align-items: center;
-      margin-top: 8px;
-      padding: 6px 8px;
-      background: var(--panel-2);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      font-size: 11.5px;
-    }
-    .quick-edit-bar input[type="number"] {
-      width: 68px;
-      padding: 3px 6px;
-    }
-    .controls-row { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; align-items: center; }
-    .phases { display: grid; grid-template-columns: repeat(6, 1fr); gap: 5px; margin-bottom: 8px; }
-    .phase-pill {
-      padding: 5px 3px;
-      text-align: center;
-      border-radius: 6px;
-      background: var(--panel-2);
-      border: 1px solid var(--border);
-      font-size: 10.5px;
-      color: var(--muted);
-    }
-    .phase-pill.done { border-color: #166534; color: var(--green); background: #052e16; }
-    .phase-pill.current { border-color: var(--cyan); color: var(--text); background: #0c2a3a; font-weight: 700; }
-    .log-box {
-      background: #080b10;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 7px;
-      height: 115px;
-      overflow-y: auto;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 11px;
-      line-height: 1.45;
-      white-space: pre-wrap;
-    }
-    .change-feed {
-      background: #080b10;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 6px 8px;
-      height: 155px;
-      overflow-y: auto;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 11px;
-    }
-    .chg-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      align-items: center;
-      padding: 3px 0;
-      border-bottom: 1px solid #131c28;
-    }
-    .chg-src {
-      padding: 1px 5px;
-      border-radius: 4px;
-      font-size: 9.5px;
-      font-weight: 700;
-    }
-    .src-AUTO-RAM { background: #052e16; color: #4ade80; border: 1px solid #166534; }
-    .src-MANUAL { background: #0c2a3a; color: #38bdf8; border: 1px solid #0284c7; }
-    .src-APPLY { background: #2d1600; color: #fbbf24; border: 1px solid #92400e; }
-    .src-UNDO { background: #3b0764; color: #e9d5ff; border: 1px solid #7e22ce; }
-    .curve-card {
-      background: var(--panel-2);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 9px 10px;
-      margin-bottom: 10px;
-    }
-    .curve-card:last-child { margin-bottom: 0; }
-    .curve-hdr {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: center;
-      gap: 6px;
-      margin-bottom: 6px;
-    }
-    table.curve-tbl {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 11px;
-      font-variant-numeric: tabular-nums;
-    }
-    table.curve-tbl th, table.curve-tbl td {
-      border: 1px solid #223042;
-      padding: 4px 4px;
-      text-align: center;
-    }
-    table.curve-tbl th { background: #0d141d; color: var(--muted); font-size: 10.5px; }
-    table.curve-tbl td.active-bin {
-      background: rgba(34, 211, 238, 0.14);
-      box-shadow: inset 0 0 0 1.5px var(--cyan);
-    }
-    table.curve-tbl input[type="number"] {
-      width: 58px;
-      padding: 2px 4px;
-      text-align: center;
-      font-size: 11px;
-      background: #0a1018;
-    }
-    .prop-chip {
-      display: block;
-      font-size: 9.5px;
-      margin-top: 2px;
-      color: var(--amber);
-      font-family: ui-monospace, Menlo, monospace;
-    }
-    .flags-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(180px, 1fr));
-      gap: 6px;
-      margin-bottom: 10px;
-    }
-    .scalars-grid {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(120px, 1fr));
-      gap: 7px;
-    }
-    .scalar-item {
-      background: var(--panel-2);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 6px 8px;
-    }
-    .scalar-item label {
-      display: block;
-      font-size: 10px;
-      color: var(--muted);
-      margin-bottom: 3px;
-    }
-    .scalar-item input[type="number"] {
-      width: 100%;
-      padding: 3px 6px;
-      font-size: 11.5px;
-      background: #0a1018;
-    }
-    .hidden { display: none !important; }
-    .csv-drop {
-      border: 1.5px dashed var(--border);
-      border-radius: 8px;
-      padding: 10px;
-      text-align: center;
-      background: var(--panel-2);
-      margin-bottom: 8px;
-    }
-    .fw-banner {
-      padding: 8px 18px;
-      font-size: 12px;
-      font-weight: 600;
-      border-bottom: 1px solid var(--border);
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 10px;
-    }
-    .fw-banner.warn { background: #3b1306; color: #fde68a; border-color: #b45309; }
-    .fw-banner.ok { background: #052e16; color: #86efac; border-color: #166534; }
-  </style>
+  <meta name="description" content="M52B28 ITB Virtual Tuner Co-Pilot v6 — Cockpit Automotivo Digital 60fps, 7 Setores Gamificados, AI Master Tuner e Calibração em RAM." />
+  <title>M52B28 ITB Co-Pilot v6 — Cockpit Digital Automotivo</title>
+  <link rel="stylesheet" href="/static/cockpit.css" />
 </head>
 <body>
-  <div class="m-stripe"></div>
-  <header>
-    <div class="brand">
-      <h1>M52 Virtual Tuner Co-Pilot v5 — Painel Único Ao Vivo</h1>
-      <small>BMW E36 328i M52B28 ITB • Todas as 8 Tabelas + Flags em RAM em Tempo Real • Catalisador Seguro • Burn Manual</small>
+  <div class="m-stripe" aria-hidden="true"></div>
+
+  <header class="cockpit-header">
+    <div class="brand-wrap">
+      <h1>
+        <span>M52B28 ITB CO-PILOT</span>
+        <span class="brand-tag">v6 • 2025.01.7 M52</span>
+      </h1>
+      <small>BMW E36 328i • Pazi88 6+3 • 8 Mapas em RAM ao Vivo • Catalisador Seguro • Burn Estritamente Manual</small>
     </div>
-    <div class="toolbar">
-      <button id="btn-mode-2" class="active" onclick="setMode(2)">Modo 2: AutoTune RAM (Padrão)</button>
-      <button id="btn-mode-1" onclick="setMode(1)">Modo 1: Proxy TCP :2000</button>
-      <button id="btn-mode-3" onclick="setMode(3)">Modo 3: CSV Offline</button>
-      <select id="port-select"></select>
-      <button id="btn-connect" class="primary" onclick="toggleConnect()">Conectar ECU</button>
-      <button id="btn-voice" onclick="toggleVoice()">Voz Luciana: OFF</button>
-      <span id="ws-badge" class="badge">WS: --</span>
+
+    <div class="header-controls">
+      <div id="theme-switcher" class="theme-switcher" role="radiogroup" aria-label="Tema do Cockpit">
+        <button id="btn-theme-gt" type="button" class="theme-btn active" role="radio" aria-checked="true" data-theme-choice="gt">Gran Turismo</button>
+        <button id="btn-theme-forza" type="button" class="theme-btn" role="radio" aria-checked="false" data-theme-choice="forza">Forza</button>
+        <button id="btn-theme-f1" type="button" class="theme-btn" role="radio" aria-checked="false" data-theme-choice="f1">F1 Pit Wall</button>
+        <button id="btn-theme-nfs" type="button" class="theme-btn" role="radio" aria-checked="false" data-theme-choice="nfs">Need For Speed</button>
+      </div>
+
+      <button id="btn-mode-2" type="button" class="active">Modo 2: AutoTune RAM</button>
+      <button id="btn-mode-1" type="button">Modo 1: Proxy :2000</button>
+      <button id="btn-mode-3" type="button">Modo 3: CSV Offline</button>
+      <select id="port-select" aria-label="Porta serial ou simulador"></select>
+      <button id="btn-connect" type="button" class="primary">Conectar ECU</button>
+      <button id="btn-voice" type="button" class="btn-sm">Voz Backend: OFF</button>
+      <span id="ws-badge" class="badge tabular-num">WS: --</span>
     </div>
   </header>
 
-  <div class="safety-bar">
-    <span id="ecu-sig-badge" class="badge">ECU: Desconectada</span>
-    <span id="freeram-badge" class="badge">ECU freeRAM: -- B</span>
-    <span>Catalisador: <strong>Fuel Only</strong> Soft <strong>6650</strong> / Hard <strong>6800 RPM</strong> (Hyst 120)</span>
-    <span>Ignição WOT ≥85%: <strong>Máx 28°</strong></span>
-    <span>Burn: <strong style="color:var(--amber)">MANUAL ESTRITO</strong></span>
-    <span id="err-badge" class="badge warn hidden"></span>
-    <span id="cutoff-badge" class="badge hidden">CUTOFF/DFCO SUPRIMIDO</span>
-    <span id="alert-badges"></span>
+  <div class="safety-bar" role="status">
+    <div class="strip-group">
+      <span id="ecu-sig-badge" class="badge">ECU: Desconectada</span>
+      <span id="freeram-badge" class="badge tabular-num">ECU freeRAM: -- B</span>
+      <span>Catalisador: <strong>Fuel Only</strong> Soft <strong>6650</strong> / Hard <strong>6800 RPM</strong> (Hyst 120)</span>
+      <span>WOT ≥85%: <strong>Máx 28°</strong></span>
+      <span>Burn: <strong>MANUAL ESTRITO</strong></span>
+    </div>
+    <div class="strip-group">
+      <span id="err-badge" class="badge warn hidden"></span>
+      <span id="cutoff-badge" class="badge cyan hidden">CUTOFF/DFCO SUPRIMIDO</span>
+      <span id="alert-badges"></span>
+    </div>
   </div>
 
-  <div id="fw-alert-banner" class="fw-banner hidden"></div>
+  <div id="audio-control-bar" class="audio-bar">
+    <div class="strip-group">
+      <div id="audio-mode-group" class="audio-mode-group" role="radiogroup" aria-label="Modo de Áudio do Engenheiro de Pista">
+        <button id="btn-audio-mute" type="button" role="radio" aria-checked="false" data-audio-mode="mute">Mudo</button>
+        <button id="btn-audio-beeps" type="button" role="radio" aria-checked="false" data-audio-mode="beeps">Só Bips</button>
+        <button id="btn-audio-radio" type="button" class="active" role="radio" aria-checked="true" data-audio-mode="radio">Rádio + Bips</button>
+      </div>
+      <label class="audio-vol-wrap" for="audio-volume-slider">
+        <span>Vol</span>
+        <input id="audio-volume-slider" type="range" min="0" max="100" step="5" value="75" aria-label="Volume do áudio" />
+        <span id="audio-volume-val" class="tabular-num">75%</span>
+      </label>
+      <button id="btn-audio-test" type="button" class="btn-sm">Testar Som</button>
+      <span id="audio-status-badge" class="badge">Áudio: Toque p/ ativar</span>
+      <button id="audio-safety-override-badge" type="button" class="badge crit hidden" title="Clique para reativar alertas sonoros de segurança">ÁUDIO MUDO — ALERTA CRÍTICO</button>
+    </div>
+    <div id="audio-radio-caption" class="audio-caption" aria-live="polite">Rádio Pista: pronto para telemetria.</div>
+  </div>
+
+  <div id="fw-alert-banner" class="fw-banner hidden" role="alert"></div>
 
   <div class="live-strip">
     <div class="strip-group">
-      <button id="btn-live-auto" onclick="toggleLiveAutoApply()">Auto-Apply RAM ao Vivo: OFF</button>
-      <label class="chk-pill"><input id="auto-chk-ve" type="checkbox" checked onchange="syncLiveAutoTables()" /> VE (P2)</label>
-      <label class="chk-pill"><input id="auto-chk-ign" type="checkbox" checked onchange="syncLiveAutoTables()" /> Ignição (P3)</label>
-      <label class="chk-pill"><input id="auto-chk-vvt" type="checkbox" checked onchange="syncLiveAutoTables()" /> VANOS (P7)</label>
-      <label class="chk-pill"><input id="auto-chk-p15" type="checkbox" onchange="syncLiveAutoTables()" /> Page 15 M52 v3</label>
-      <span id="ram-counters" style="color:var(--muted);">RAM Writes: 0 | EEPROM Burns: 0</span>
+      <button id="btn-live-auto" type="button">Auto-Apply RAM ao Vivo: OFF</button>
+      <label class="chk-pill"><input id="auto-chk-ve" type="checkbox" checked /> VE (P2)</label>
+      <label class="chk-pill"><input id="auto-chk-ign" type="checkbox" checked /> Ignição (P3)</label>
+      <label class="chk-pill"><input id="auto-chk-vvt" type="checkbox" checked /> VANOS (P7)</label>
+      <label class="chk-pill"><input id="auto-chk-p15" type="checkbox" /> Page 15 M52 v3</label>
+      <span id="ram-counters" class="tabular-num">RAM Writes: 0 | EEPROM Burns: 0</span>
     </div>
     <div class="strip-group">
       <span id="mt-p15-badge" class="badge">Page 15: Aguardando ECU</span>
       <span id="mt-dirty-badge" class="badge">RAM limpa</span>
-      <button onclick="takeSnapshot()">Snapshot Manual</button>
-      <button class="warn" onclick="undoAllTables()">Undo Tudo (RAM)</button>
-      <button id="btn-mt-burn" class="danger" onclick="burnDirtyTables()">BURN Manual (Páginas Alteradas)</button>
+      <button id="btn-snapshot" type="button">Snapshot Manual</button>
+      <button id="btn-undo-all" type="button" class="warn">Undo Tudo (RAM)</button>
+      <button id="btn-mt-burn" type="button" class="danger">BURN Manual (Páginas)</button>
+      <button id="btn-ai-drawer-toggle" type="button" class="primary">AI Tuner &amp; Debug</button>
     </div>
   </div>
 
-  <div class="container">
-    <!-- ROW 1: TELEMETRY + GUIDE + REALTIME CHANGE FEED -->
-    <div class="row-hero">
+  <main class="cockpit-main">
+    <!-- HERO ROW: 60FPS INSTRUMENT CLUSTER + 7-SECTOR MISSION HUD -->
+    <section class="cockpit-hero" aria-label="Cluster de Telemetria e Missões">
       <div class="card">
-        <h2>
-          <span>Telemetria em Tempo Real</span>
-          <span id="active-coords-badge" class="badge">Cursor: aguardando RPM/Carga</span>
-        </h2>
-        <div class="gauges">
-          <div class="gauge">
+        <div class="card-hdr">
+          <span>Cluster Digital 60fps &amp; Telemetria Live</span>
+          <span id="active-coords-badge" class="badge cyan tabular-num">Cursor: aguardando RPM/Carga</span>
+        </div>
+
+        <div class="motion-cluster-top">
+          <div id="motion-tach-wrap" class="motion-wrap">
+            <canvas id="motion-tach-canvas" class="motion-canvas" width="460" height="280" aria-label="Tacômetro circular 60fps com shift-lights 6650 e 6800 RPM"></canvas>
+          </div>
+          <div id="motion-target-wrap" class="motion-wrap">
+            <canvas id="motion-progress-ring-canvas" class="motion-canvas" width="164" height="164" aria-label="Anel de progresso circular pulsante de calibração"></canvas>
+            <canvas id="motion-target-bar-canvas" class="motion-canvas" width="540" height="96" aria-label="Barra de zona alvo RPM, TPS e Carga"></canvas>
+          </div>
+        </div>
+
+        <div id="motion-gauges-wrap" class="motion-wrap">
+          <canvas id="motion-gauges-canvas" class="motion-canvas" width="540" height="156" aria-label="Gauges 60fps de AFR, MAP ITB e TPS"></canvas>
+        </div>
+
+        <div class="telemetry-grid">
+          <div class="telemetry-tile">
             <div class="lbl">RPM</div>
-            <div id="g-rpm" class="val">0</div>
-            <div class="rpm-bar-wrap"><div id="g-rpm-bar" class="rpm-bar"></div></div>
+            <div id="g-rpm" class="telemetry-val tabular-num">0</div>
+            <div class="telemetry-sub tabular-num">Soft 6650 • Hard 6800</div>
           </div>
-          <div class="gauge">
-            <div class="lbl">AFR / Alvo (Gas Scale)</div>
-            <div id="g-afr" class="val">--</div>
-            <div id="g-afr-tgt" class="sub">Alvo: -- | EGO: --%</div>
+          <div class="telemetry-tile">
+            <div class="lbl">AFR / Alvo</div>
+            <div id="g-afr" class="telemetry-val tabular-num">--</div>
+            <div id="g-afr-tgt" class="telemetry-sub tabular-num">Alvo: -- | EGO: --%</div>
           </div>
-          <div class="gauge">
+          <div class="telemetry-tile">
             <div class="lbl">MAP / Baro / TPS</div>
-            <div id="g-map" class="val">-- kPa</div>
-            <div id="g-baro" class="sub">Baro: -- | TPS: --%</div>
+            <div id="g-map" class="telemetry-val tabular-num">-- kPa</div>
+            <div id="g-baro" class="telemetry-sub tabular-num">Baro: -- | TPS: --%</div>
           </div>
-          <div class="gauge">
+          <div class="telemetry-tile">
             <div class="lbl">CLT / Charge Temp</div>
-            <div id="g-clt" class="val">-- °C</div>
-            <div id="g-ct" class="sub">Charge: -- °C | IAT: -- °C</div>
+            <div id="g-clt" class="telemetry-val tabular-num">-- °C</div>
+            <div id="g-ct" class="telemetry-sub tabular-num">Charge: -- °C | IAT: -- °C</div>
           </div>
-          <div class="gauge">
-            <div class="lbl">Bateria / PW1 / VANOS</div>
-            <div id="g-batt" class="val">-- V</div>
-            <div id="g-pw" class="sub">PW1: -- ms | VVT: --%</div>
+          <div class="telemetry-tile">
+            <div class="lbl">Bateria / PW1 / VVT</div>
+            <div id="g-batt" class="telemetry-val tabular-num">-- V</div>
+            <div id="g-pw" class="telemetry-sub tabular-num">PW1: -- ms | VVT: --%</div>
           </div>
-          <div class="gauge">
-            <div class="lbl">M52 ITB Load / VE</div>
-            <div id="g-itb" class="val">--%</div>
-            <div id="g-load" class="sub">FuelLoad: --% | VE: --%</div>
+          <div class="telemetry-tile">
+            <div class="lbl">ITB Load / VE</div>
+            <div id="g-itb" class="telemetry-val tabular-num">--%</div>
+            <div id="g-load" class="telemetry-sub tabular-num">FuelLoad: --% | VE: --%</div>
           </div>
-          <div class="gauge">
-            <div class="lbl">Avanço Ignição &amp; Knock</div>
-            <div id="g-adv" class="val">--°</div>
-            <div id="g-knock" class="sub">Knock: 0 eventos</div>
+          <div class="telemetry-tile">
+            <div class="lbl">Avanço &amp; Knock</div>
+            <div id="g-adv" class="telemetry-val tabular-num">--°</div>
+            <div id="g-knock" class="telemetry-sub tabular-num">Knock: 0 eventos</div>
           </div>
-          <div class="gauge">
-            <div class="lbl">X-Tau / Status Flags</div>
-            <div id="g-xtau" class="val">0%</div>
-            <div id="g-flags-txt" class="sub">Flags: 0x00</div>
+          <div class="telemetry-tile">
+            <div class="lbl">X-Tau / Flags</div>
+            <div id="g-xtau" class="telemetry-val tabular-num">0%</div>
+            <div id="g-flags-txt" class="telemetry-sub tabular-num">Flags: 0x00</div>
           </div>
         </div>
       </div>
 
-      <div style="display:flex; flex-direction:column; gap:10px;">
+      <div class="hero-right-col">
         <div id="proxy-card" class="card hidden">
-          <h2><span>Modo 1: Proxy Serial-TCP Transparente</span></h2>
-          <p style="margin:0 0 6px 0; color:var(--muted);">
-            TunerStudio MS via TCP/IP em <code>127.0.0.1:2000</code>.
-          </p>
-          <div id="proxy-stats" class="badge">Proxy parado</div>
+          <div class="card-hdr"><span>Modo 1: Proxy Serial-TCP Transparente</span></div>
+          <p>TunerStudio MS via TCP/IP em <code class="tabular-num">127.0.0.1:2000</code>.</p>
+          <span id="proxy-stats" class="badge tabular-num">Proxy parado</span>
         </div>
 
         <div id="csv-card" class="card hidden">
-          <h2><span>Modo 3: Análise Offline CSV</span></h2>
+          <div class="card-hdr"><span>Modo 3: Análise Offline CSV</span></div>
           <div class="csv-drop">
             <input type="file" id="csv-file" accept=".csv,.msl,.tsv,.txt" />
-            <button class="primary" onclick="uploadCsv()">Analisar CSV</button>
-            <button id="btn-colab-csv" onclick="analyzeCsvColab()">Colab GPU</button>
+            <button id="btn-csv-upload" type="button" class="primary">Analisar CSV</button>
+            <button id="btn-colab-csv" type="button">Colab GPU</button>
           </div>
           <div id="csv-report" class="log-box">Envie um .csv do MegaLogViewer.</div>
         </div>
 
-        <div class="card">
-          <h2>
-            <span>Tutorial Guiado (6 Fases)</span>
-            <span id="cov-badge" class="badge">0/256 células</span>
-          </h2>
-          <div id="phases-row" class="phases">
-            <div class="phase-pill">1. Aquec.</div>
-            <div class="phase-pill">2. Lenta</div>
-            <div class="phase-pill">3. Neutro</div>
-            <div class="phase-pill">4. ITB SW</div>
-            <div class="phase-pill">5. Carga</div>
-            <div class="phase-pill">6. X-Tau</div>
-          </div>
-          <div style="background:var(--panel-2); border:1px solid var(--border); border-radius:7px; padding:8px 10px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:4px;">
-              <strong id="tut-title" style="color:var(--cyan); font-size:12px;">Fase 1: Pré-voo e Aquecimento</strong>
-              <span id="tut-substep" class="badge">COLETANDO</span>
-            </div>
-            <div id="tut-target" style="font-size:11px; color:var(--amber); margin-bottom:3px;">Alvo: CLT >= 75 °C</div>
-            <div id="tut-instruction" style="font-size:11.5px; color:var(--text); margin-bottom:5px;">Conecte a ECU e aguarde o motor aquecer até 75 °C.</div>
-            <div class="rpm-bar-wrap" style="margin-bottom:5px;"><div id="tut-bar" class="rpm-bar" style="width:0%; background:var(--green);"></div></div>
-            <div style="display:flex; flex-wrap:wrap; justify-content:space-between; font-size:10.5px; color:var(--muted); margin-bottom:5px;">
-              <span id="tut-metrics">Tempo: 0.0/5.0s | Células: 0/0</span>
-              <span id="tut-conv">Erro AFR: -- | ΔVE máx: --</span>
-            </div>
-            <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:5px;">
-              <span id="tut-gate" class="badge">Gate: Aguardando</span>
-              <span style="display:flex; gap:5px;">
-                <button onclick="stepPhase(-1)">← Anterior</button>
-                <button onclick="resetPhase()">Revalidar</button>
-                <button onclick="stepPhase(1)">Avançar →</button>
-              </span>
+        <!-- 7-SECTOR GAMIFIED MISSION HUD -->
+        <div id="mission-hud" class="card">
+          <div class="card-hdr">
+            <span>Calibração Gamificada — 7 Setores</span>
+            <div class="strip-group">
+              <span id="mission-persistence-badge" class="badge">TRACKING</span>
+              <span id="cov-badge" class="badge tabular-num">0/256 células</span>
             </div>
           </div>
-          <div id="itb-switch-box" style="margin-top:6px; color:var(--muted); font-size:11px;">
-            ITB Switchpoints: aguardando amostras ~90% Baro...
+
+          <div id="mission-sectors-bar" class="sectors-bar" aria-label="Setores de Calibração 0 a 7"></div>
+
+          <div class="mission-header-row">
+            <span id="mission-sector-title" class="mission-title">Setor 0: KOEO &amp; Diagnóstico de Sensores</span>
+            <span id="mission-sector-gear" class="badge cyan tabular-num">Marcha: N (KOEO)</span>
+          </div>
+
+          <div id="mission-instruction" class="mission-instruction">
+            Conecte a ECU e confirme os sensores em KOEO para iniciar o roteiro sequencial.
+          </div>
+
+          <div class="mission-metrics-row">
+            <div class="mission-metric">
+              <div class="lbl">Sync Score</div>
+              <div id="mission-sync-score" class="mission-metric-val tabular-num">0%</div>
+            </div>
+            <div class="mission-metric">
+              <div class="lbl">Streak</div>
+              <div id="mission-streak" class="mission-metric-val tabular-num">0.0s</div>
+            </div>
+            <div class="mission-metric">
+              <div class="lbl">Combo</div>
+              <div id="mission-combo" class="mission-metric-val tabular-num">1.0x</div>
+            </div>
+            <div class="mission-metric">
+              <div class="lbl">Pontos</div>
+              <div id="mission-points" class="mission-metric-val tabular-num">0</div>
+            </div>
+          </div>
+
+          <div id="mission-koeo-bar" class="koeo-bar hidden">
+            <div id="mission-koeo-checks" class="koeo-checks"></div>
+            <button id="btn-koeo-ack" type="button" class="primary btn-sm">Confirmar Sensores KOEO</button>
+          </div>
+
+          <div id="mission-criteria-grid" class="criteria-grid"></div>
+
+          <div class="controls-row">
+            <button id="btn-mission-reset-sector" type="button" class="btn-sm">Resetar Setor</button>
+            <button id="btn-mission-reset-all" type="button" class="btn-sm warn">Reiniciar Campanha</button>
+            <span id="itb-switch-box" class="telemetry-sub tabular-num">ITB Switchpoints: aguardando ~90% Baro...</span>
+          </div>
+
+          <div id="active-cell-spotlight" class="spotlight-bar">
+            <span id="spotlight-text" class="tabular-num">Spotlight: aguardando telemetria da célula ativa...</span>
+            <button id="btn-spotlight-debug" type="button" class="btn-sm warn">Debug / AI Tuner</button>
           </div>
         </div>
 
         <div class="card">
-          <h2>
-            <span>Feed de Alterações em Tempo Real (RAM)</span>
-            <span id="feed-count-badge" class="badge">0 modificações</span>
-          </h2>
-          <div id="live-changes-box" class="change-feed">
-            <span style="color:var(--muted);">Aguardando modificações manuais ou Auto-Apply RAM...</span>
+          <div class="card-hdr">
+            <span>Feed de Alterações em RAM</span>
+            <span id="feed-count-badge" class="badge tabular-num">0 modificações</span>
           </div>
-          <h2 style="margin-top:9px;"><span>Transcrição do Co-Piloto &amp; Alertas</span></h2>
+          <div id="live-changes-box" class="change-feed">Aguardando modificações manuais ou Auto-Apply RAM...</div>
+          <div class="card-hdr" style="margin-top:9px; margin-bottom:6px;">
+            <span>Transcrição &amp; Alertas do Co-Piloto</span>
+          </div>
           <div id="transcript-box" class="log-box">Aguardando telemetria...</div>
         </div>
       </div>
+    </section>
+
+    <!-- LAYOUT TOOLBAR FOR DRAGGABLE / RESIZABLE MAPS -->
+    <div id="layout-toolbar" class="workspace-toolbar">
+      <div class="strip-group">
+        <span class="workspace-toolbar-title">Mapas Reorganizáveis &amp; Redimensionáveis (Arraste pelo título ou escolha S / M / L / Full)</span>
+      </div>
+      <div class="strip-group">
+        <button id="btn-mt-all" type="button" class="primary btn-sm">Aplicar Todas M52 (Page 15) em RAM</button>
+        <button id="btn-layout-compact" type="button" class="btn-sm">Modo Tablet Compacto</button>
+        <button id="btn-layout-reset" type="button" class="btn-sm">Resetar Layout</button>
+      </div>
     </div>
 
-    <!-- ROW 2: BOTH 16x16 TABLES SIDE-BY-SIDE (VE + IGNITION) -->
-    <div class="row-2col">
-      <div class="card">
-        <h2>
-          <span>1. Mapa VE 16×16 (Page 2 — RAM Editável)</span>
-          <span>
-            <button id="view-ve" class="active" onclick="setHeatmapView('ve')">VE + Δ(±8%)</button>
-            <button id="view-cnt" onclick="setHeatmapView('cnt')">Amostras</button>
-          </span>
-        </h2>
-        <div class="heatmap-wrap">
-          <table id="ve-table" class="ve-grid"></table>
+    <!-- DRAGGABLE & RESIZABLE MAPS WORKSPACE -->
+    <section id="maps-workspace" class="maps-workspace" aria-label="Workspace de Mapas de Calibração">
+      <!-- 1. VE 16x16 -->
+      <article id="panel-map-ve" class="card map-panel" data-panel-id="ve" data-size="md">
+        <div class="panel-hdr">
+          <div class="panel-drag-handle" draggable="true" title="Arraste para reordenar">
+            <span class="drag-dots" aria-hidden="true">⋮⋮</span>
+            <span>1. Mapa VE 16×16 (Page 2)</span>
+          </div>
+          <div class="panel-tools">
+            <button id="view-ve" type="button" class="btn-sm active">VE + Δ(±8%)</button>
+            <button id="view-cnt" type="button" class="btn-sm">Amostras</button>
+            <button type="button" class="panel-move-btn" data-move="up" title="Mover antes" aria-label="Mover VE antes">↑</button>
+            <button type="button" class="panel-move-btn" data-move="down" title="Mover depois" aria-label="Mover VE depois">↓</button>
+            <div class="panel-size-controls" aria-label="Tamanho do mapa VE">
+              <button type="button" class="panel-resize-btn" data-resize="sm">S</button>
+              <button type="button" class="panel-resize-btn active" data-resize="md">M</button>
+              <button type="button" class="panel-resize-btn" data-resize="lg">L</button>
+              <button type="button" class="panel-resize-btn" data-resize="full">Full</button>
+            </div>
+          </div>
         </div>
+        <div class="heatmap-wrap"><table id="ve-table" class="ve-grid"></table></div>
         <div id="ve-edit-bar" class="quick-edit-bar">
-          <span id="ve-sel-lbl">Clique numa célula VE para editar (duplo clique edita direto na célula)</span>
-          <input id="ve-sel-val" type="number" min="1" max="255" step="1" disabled onkeydown="if(event.key==='Enter') commitQuickCell('ve')" />
-          <button id="ve-btn-minus" onclick="nudgeQuickCell('ve', -1)" disabled>-1</button>
-          <button id="ve-btn-plus" onclick="nudgeQuickCell('ve', 1)" disabled>+1</button>
-          <button id="ve-btn-set" class="primary" onclick="commitQuickCell('ve')" disabled>Gravar RAM</button>
+          <span id="ve-sel-lbl">Clique numa célula VE para editar (duplo clique edita inline)</span>
+          <input id="ve-sel-val" type="number" min="1" max="255" step="1" disabled aria-label="Valor da célula VE" />
+          <button id="ve-btn-minus" type="button" class="btn-sm" disabled>-1</button>
+          <button id="ve-btn-plus" type="button" class="btn-sm" disabled>+1</button>
+          <button id="ve-btn-set" type="button" class="primary btn-sm" disabled>Gravar RAM</button>
         </div>
+        <div id="ve-edit-err" class="inline-err" role="alert"></div>
         <div class="controls-row">
-          <button id="btn-apply-ram" class="primary" onclick="applyRam()">Aplicar VE em RAM (±8%)</button>
-          <button id="btn-undo" class="warn" onclick="undoVe()">Undo VE</button>
-          <button id="btn-burn" class="danger" onclick="burnEeprom()">BURN VE</button>
-          <span id="snap-info" style="color:var(--muted); font-size:11px;">Snapshots: 0 | Pendentes: 0</span>
+          <button id="btn-apply-ram" type="button" class="primary">Aplicar VE em RAM (±8%)</button>
+          <button id="btn-undo" type="button" class="warn">Undo VE</button>
+          <button id="btn-burn" type="button" class="danger">BURN VE</button>
+          <span id="snap-info" class="telemetry-sub tabular-num">Snapshots: 0 | Pendentes: 0</span>
         </div>
-      </div>
+        <div class="panel-resize-grip" title="Arraste horizontalmente para redimensionar" aria-hidden="true"></div>
+      </article>
 
-      <div class="card">
-        <h2>
-          <span>2. Mapa de Ignição 16×16 (Page 3 — RAM Editável, ° BTDC)</span>
-          <span id="ign-conf-badge" class="badge">Conf: 0%</span>
-        </h2>
-        <div class="heatmap-wrap">
-          <table id="ign-table" class="ve-grid"></table>
+      <!-- 2. IGNITION 16x16 -->
+      <article id="panel-map-ign" class="card map-panel" data-panel-id="ign" data-size="md">
+        <div class="panel-hdr">
+          <div class="panel-drag-handle" draggable="true" title="Arraste para reordenar">
+            <span class="drag-dots" aria-hidden="true">⋮⋮</span>
+            <span>2. Ignição 16×16 (Page 3 • ° BTDC)</span>
+          </div>
+          <div class="panel-tools">
+            <span id="ign-conf-badge" class="badge tabular-num">Conf: 0%</span>
+            <button type="button" class="panel-move-btn" data-move="up" aria-label="Mover Ignição antes">↑</button>
+            <button type="button" class="panel-move-btn" data-move="down" aria-label="Mover Ignição depois">↓</button>
+            <div class="panel-size-controls" aria-label="Tamanho do mapa Ignição">
+              <button type="button" class="panel-resize-btn" data-resize="sm">S</button>
+              <button type="button" class="panel-resize-btn active" data-resize="md">M</button>
+              <button type="button" class="panel-resize-btn" data-resize="lg">L</button>
+              <button type="button" class="panel-resize-btn" data-resize="full">Full</button>
+            </div>
+          </div>
         </div>
+        <div class="heatmap-wrap"><table id="ign-table" class="ve-grid"></table></div>
         <div id="ign-edit-bar" class="quick-edit-bar">
           <span id="ign-sel-lbl">Clique numa célula Ignição (trava WOT ≥85% ≤ 28°)</span>
-          <input id="ign-sel-val" type="number" min="6" max="42" step="1" disabled onkeydown="if(event.key==='Enter') commitQuickCell('ign')" />
-          <button id="ign-btn-minus" onclick="nudgeQuickCell('ign', -1)" disabled>-1°</button>
-          <button id="ign-btn-plus" onclick="nudgeQuickCell('ign', 1)" disabled>+1°</button>
-          <button id="ign-btn-set" class="primary" onclick="commitQuickCell('ign')" disabled>Gravar RAM</button>
+          <input id="ign-sel-val" type="number" min="6" max="42" step="1" disabled aria-label="Valor da célula Ignição" />
+          <button id="ign-btn-minus" type="button" class="btn-sm" disabled>-1°</button>
+          <button id="ign-btn-plus" type="button" class="btn-sm" disabled>+1°</button>
+          <button id="ign-btn-set" type="button" class="primary btn-sm" disabled>Gravar RAM</button>
         </div>
+        <div id="ign-edit-err" class="inline-err" role="alert"></div>
         <div class="controls-row">
-          <button id="btn-apply-ign" class="primary" onclick="applyTableRam('ign')">Aplicar Ignição em RAM (Page 3)</button>
-          <span id="ign-summary" style="color:var(--amber); font-size:11.5px;">Aguardando telemetria...</span>
+          <button id="btn-apply-ign" type="button" class="primary">Aplicar Ignição em RAM (Page 3)</button>
+          <span id="ign-summary" class="curve-summary">Aguardando telemetria...</span>
         </div>
+        <div class="panel-resize-grip" aria-hidden="true"></div>
+      </article>
+
+      <!-- 3. VANOS / VVT 8x8 -->
+      <article id="panel-map-vvt" class="card map-panel" data-panel-id="vvt" data-size="md">
+        <div class="panel-hdr">
+          <div class="panel-drag-handle" draggable="true" title="Arraste para reordenar">
+            <span class="drag-dots" aria-hidden="true">⋮⋮</span>
+            <span>3. VANOS / VVT 8×8 (Page 7)</span>
+          </div>
+          <div class="panel-tools">
+            <span id="vvt-conf-badge" class="badge tabular-num">Conf: 0%</span>
+            <button type="button" class="panel-move-btn" data-move="up" aria-label="Mover VANOS antes">↑</button>
+            <button type="button" class="panel-move-btn" data-move="down" aria-label="Mover VANOS depois">↓</button>
+            <div class="panel-size-controls" aria-label="Tamanho do mapa VANOS">
+              <button type="button" class="panel-resize-btn" data-resize="sm">S</button>
+              <button type="button" class="panel-resize-btn active" data-resize="md">M</button>
+              <button type="button" class="panel-resize-btn" data-resize="lg">L</button>
+              <button type="button" class="panel-resize-btn" data-resize="full">Full</button>
+            </div>
+          </div>
+        </div>
+        <div class="heatmap-wrap"><table id="vvt-table" class="ve-grid"></table></div>
+        <div id="vvt-edit-bar" class="quick-edit-bar">
+          <span id="vvt-sel-lbl">Clique p/ editar ou duplo clique alterna 0% ↔ 100%</span>
+          <input id="vvt-sel-val" type="number" min="0" max="100" step="0.5" disabled aria-label="Valor da célula VANOS" />
+          <button id="vvt-btn-toggle" type="button" class="btn-sm" disabled>Alternar 0%/100%</button>
+          <button id="vvt-btn-set" type="button" class="primary btn-sm" disabled>Gravar RAM</button>
+        </div>
+        <div id="vvt-edit-err" class="inline-err" role="alert"></div>
+        <div class="controls-row">
+          <button id="btn-apply-vvt" type="button" class="primary">Aplicar VANOS em RAM (Page 7)</button>
+          <span id="vvt-summary" class="curve-summary">Janela VANOS limpa</span>
+        </div>
+        <div class="panel-resize-grip" aria-hidden="true"></div>
+      </article>
+
+      <!-- 4. ITB SWITCHPOINT -->
+      <article id="panel-map-itb" class="card map-panel" data-panel-id="itb_switch" data-size="md">
+        <div class="panel-hdr">
+          <div class="panel-drag-handle" draggable="true" title="Arraste para reordenar">
+            <span class="drag-dots" aria-hidden="true">⋮⋮</span>
+            <span>4. ITB Switchpoint (TPS vs RPM — P15)</span>
+          </div>
+          <div class="panel-tools">
+            <span id="p15-itb-conf" class="badge tabular-num">Conf: 0%</span>
+            <button id="btn-apply-itb" type="button" class="primary btn-sm">Aplicar</button>
+            <button type="button" class="panel-move-btn" data-move="up" aria-label="Mover ITB antes">↑</button>
+            <button type="button" class="panel-move-btn" data-move="down" aria-label="Mover ITB depois">↓</button>
+            <div class="panel-size-controls">
+              <button type="button" class="panel-resize-btn" data-resize="sm">S</button>
+              <button type="button" class="panel-resize-btn active" data-resize="md">M</button>
+              <button type="button" class="panel-resize-btn" data-resize="lg">L</button>
+              <button type="button" class="panel-resize-btn" data-resize="full">Full</button>
+            </div>
+          </div>
+        </div>
+        <div id="p15-itb-sum" class="curve-summary">--</div>
+        <div class="heatmap-wrap"><table id="p15-itb-table" class="curve-tbl"></table></div>
+        <div class="panel-resize-grip" aria-hidden="true"></div>
+      </article>
+
+      <!-- 5. NON-LINEAR TPS -->
+      <article id="panel-map-nltps" class="card map-panel" data-panel-id="nl_tps" data-size="md">
+        <div class="panel-hdr">
+          <div class="panel-drag-handle" draggable="true" title="Arraste para reordenar">
+            <span class="drag-dots" aria-hidden="true">⋮⋮</span>
+            <span>5. Non-Linear TPS (8 pts — P15)</span>
+          </div>
+          <div class="panel-tools">
+            <span id="p15-nltps-conf" class="badge tabular-num">Conf: 0%</span>
+            <button id="btn-apply-nltps" type="button" class="primary btn-sm">Aplicar</button>
+            <button type="button" class="panel-move-btn" data-move="up" aria-label="Mover NL-TPS antes">↑</button>
+            <button type="button" class="panel-move-btn" data-move="down" aria-label="Mover NL-TPS depois">↓</button>
+            <div class="panel-size-controls">
+              <button type="button" class="panel-resize-btn" data-resize="sm">S</button>
+              <button type="button" class="panel-resize-btn active" data-resize="md">M</button>
+              <button type="button" class="panel-resize-btn" data-resize="lg">L</button>
+              <button type="button" class="panel-resize-btn" data-resize="full">Full</button>
+            </div>
+          </div>
+        </div>
+        <div id="p15-nltps-sum" class="curve-summary">--</div>
+        <div class="heatmap-wrap"><table id="p15-nltps-table" class="curve-tbl"></table></div>
+        <div class="panel-resize-grip" aria-hidden="true"></div>
+      </article>
+
+      <!-- 6. CHARGE TEMP BLENDING -->
+      <article id="panel-map-ct" class="card map-panel" data-panel-id="charge_temp" data-size="md">
+        <div class="panel-hdr">
+          <div class="panel-drag-handle" draggable="true" title="Arraste para reordenar">
+            <span class="drag-dots" aria-hidden="true">⋮⋮</span>
+            <span>6. Charge Temp Blending (P15)</span>
+          </div>
+          <div class="panel-tools">
+            <span id="p15-ct-conf" class="badge tabular-num">Conf: 0%</span>
+            <button id="btn-apply-ct" type="button" class="primary btn-sm">Aplicar</button>
+            <button type="button" class="panel-move-btn" data-move="up" aria-label="Mover ChargeTemp antes">↑</button>
+            <button type="button" class="panel-move-btn" data-move="down" aria-label="Mover ChargeTemp depois">↓</button>
+            <div class="panel-size-controls">
+              <button type="button" class="panel-resize-btn" data-resize="sm">S</button>
+              <button type="button" class="panel-resize-btn active" data-resize="md">M</button>
+              <button type="button" class="panel-resize-btn" data-resize="lg">L</button>
+              <button type="button" class="panel-resize-btn" data-resize="full">Full</button>
+            </div>
+          </div>
+        </div>
+        <div id="p15-ct-sum" class="curve-summary">--</div>
+        <div class="heatmap-wrap"><table id="p15-ct-table" class="curve-tbl"></table></div>
+        <div class="panel-resize-grip" aria-hidden="true"></div>
+      </article>
+
+      <!-- 7. WALL-WETTING X-TAU -->
+      <article id="panel-map-xtau" class="card map-panel" data-panel-id="xtau" data-size="md">
+        <div class="panel-hdr">
+          <div class="panel-drag-handle" draggable="true" title="Arraste para reordenar">
+            <span class="drag-dots" aria-hidden="true">⋮⋮</span>
+            <span>7. Wall-Wetting X-Tau (P15)</span>
+          </div>
+          <div class="panel-tools">
+            <span id="p15-xtau-conf" class="badge tabular-num">Conf: 0%</span>
+            <button id="btn-apply-xtau" type="button" class="primary btn-sm">Aplicar</button>
+            <button type="button" class="panel-move-btn" data-move="up" aria-label="Mover X-Tau antes">↑</button>
+            <button type="button" class="panel-move-btn" data-move="down" aria-label="Mover X-Tau depois">↓</button>
+            <div class="panel-size-controls">
+              <button type="button" class="panel-resize-btn" data-resize="sm">S</button>
+              <button type="button" class="panel-resize-btn active" data-resize="md">M</button>
+              <button type="button" class="panel-resize-btn" data-resize="lg">L</button>
+              <button type="button" class="panel-resize-btn" data-resize="full">Full</button>
+            </div>
+          </div>
+        </div>
+        <div id="p15-xtau-sum" class="curve-summary">--</div>
+        <div class="heatmap-wrap"><table id="p15-xtau-table" class="curve-tbl"></table></div>
+        <div class="panel-resize-grip" aria-hidden="true"></div>
+      </article>
+
+      <!-- 8. EGO TRANSPORT DELAY -->
+      <article id="panel-map-ego" class="card map-panel" data-panel-id="ego_delay" data-size="md">
+        <div class="panel-hdr">
+          <div class="panel-drag-handle" draggable="true" title="Arraste para reordenar">
+            <span class="drag-dots" aria-hidden="true">⋮⋮</span>
+            <span>8. EGO Transport Delay (P15)</span>
+          </div>
+          <div class="panel-tools">
+            <span id="p15-ego-conf" class="badge tabular-num">Conf: 0%</span>
+            <button id="btn-apply-ego" type="button" class="primary btn-sm">Aplicar</button>
+            <button type="button" class="panel-move-btn" data-move="up" aria-label="Mover EGO Delay antes">↑</button>
+            <button type="button" class="panel-move-btn" data-move="down" aria-label="Mover EGO Delay depois">↓</button>
+            <div class="panel-size-controls">
+              <button type="button" class="panel-resize-btn" data-resize="sm">S</button>
+              <button type="button" class="panel-resize-btn active" data-resize="md">M</button>
+              <button type="button" class="panel-resize-btn" data-resize="lg">L</button>
+              <button type="button" class="panel-resize-btn" data-resize="full">Full</button>
+            </div>
+          </div>
+        </div>
+        <div id="p15-ego-sum" class="curve-summary">--</div>
+        <div class="heatmap-wrap"><table id="p15-ego-table" class="curve-tbl"></table></div>
+        <div class="panel-resize-grip" aria-hidden="true"></div>
+      </article>
+
+      <!-- 9. PAGE 15 FLAGS & SCALARS -->
+      <article id="panel-map-flags" class="card map-panel" data-panel-id="p15_flags" data-size="full">
+        <div class="panel-hdr">
+          <div class="panel-drag-handle" draggable="true" title="Arraste para reordenar">
+            <span class="drag-dots" aria-hidden="true">⋮⋮</span>
+            <span>Flags M52 v3 &amp; Failsafe / Rev Scalars (Page 15)</span>
+          </div>
+          <div class="panel-tools">
+            <span id="p15-flags-hex" class="badge tabular-num">Flags: 0x00</span>
+            <button type="button" class="panel-move-btn" data-move="up" aria-label="Mover Flags antes">↑</button>
+            <button type="button" class="panel-move-btn" data-move="down" aria-label="Mover Flags depois">↓</button>
+            <div class="panel-size-controls">
+              <button type="button" class="panel-resize-btn" data-resize="sm">S</button>
+              <button type="button" class="panel-resize-btn" data-resize="md">M</button>
+              <button type="button" class="panel-resize-btn" data-resize="lg">L</button>
+              <button type="button" class="panel-resize-btn active" data-resize="full">Full</button>
+            </div>
+          </div>
+        </div>
+        <div id="p15-flags-grid" class="flags-grid"></div>
+        <div id="p15-scalars-grid" class="scalars-grid"></div>
+        <div id="p15-edit-err" class="inline-err" role="alert"></div>
+        <div class="panel-resize-grip" aria-hidden="true"></div>
+      </article>
+    </section>
+  </main>
+
+  <!-- INLINE DEBUG & AI MASTER TUNER DRAWER -->
+  <aside id="ai-debug-drawer" class="ai-drawer hidden" aria-label="Painel de Debug de Causa Raiz e AI Master Tuner" aria-hidden="true">
+    <div class="ai-drawer-hdr">
+      <h2>Debug Ativo &amp; AI Master Tuner</h2>
+      <div class="strip-group">
+        <span id="ai-drawer-status-badge" class="badge ok">SAFE</span>
+        <button id="btn-ai-drawer-close" type="button" class="btn-sm" aria-label="Fechar painel AI Tuner">Fechar ✕</button>
       </div>
     </div>
 
-    <!-- ROW 3: VANOS + FLAGS/SCALARS (LEFT) & ALL 5 PAGE 15 CURVES (RIGHT) -->
-    <div class="row-2col">
-      <div style="display:flex; flex-direction:column; gap:12px;">
-        <div class="card">
-          <h2>
-            <span>3. Mapa VANOS / VVT 8×8 (Page 7 — RAM Editável)</span>
-            <span id="vvt-conf-badge" class="badge">Conf: 0%</span>
-          </h2>
-          <div class="heatmap-wrap">
-            <table id="vvt-table" class="ve-grid"></table>
-          </div>
-          <div id="vvt-edit-bar" class="quick-edit-bar">
-            <span id="vvt-sel-lbl">Clique p/ editar ou duplo clique alterna 0% ↔ 100%</span>
-            <input id="vvt-sel-val" type="number" min="0" max="100" step="0.5" disabled onkeydown="if(event.key==='Enter') commitQuickCell('vvt')" />
-            <button id="vvt-btn-toggle" onclick="toggleQuickVvt()" disabled>Alternar 0%/100%</button>
-            <button id="vvt-btn-set" class="primary" onclick="commitQuickCell('vvt')" disabled>Gravar RAM</button>
-          </div>
-          <div class="controls-row">
-            <button id="btn-apply-vvt" class="primary" onclick="applyTableRam('vvt')">Aplicar VANOS em RAM (Page 7)</button>
-            <span id="vvt-summary" style="color:var(--amber); font-size:11.5px;">Janela VANOS limpa</span>
-          </div>
-        </div>
+    <div class="ai-drawer-body">
+      <div class="ai-section">
+        <h3>
+          <span>Célula em Investigação &amp; Causas Raiz</span>
+        </h3>
+        <div id="ai-stuck-summary" class="telemetry-sub tabular-num">Nenhuma célula travada no momento.</div>
+        <div id="ai-root-causes-list" style="margin-top:8px;"></div>
+      </div>
 
-        <div class="card">
-          <h2>
-            <span>Flags M52 v3 &amp; Parâmetros Failsafe / Rev (Page 15)</span>
-            <span id="p15-flags-hex" class="badge">Flags: 0x00</span>
-          </h2>
-          <div id="p15-flags-grid" class="flags-grid"></div>
-          <div id="p15-scalars-grid" class="scalars-grid"></div>
+      <div class="ai-section">
+        <h3>
+          <span>Consultar Engenheiro AI (Offline por Padrão)</span>
+          <span id="ai-cfg-badge" class="badge cyan">offline</span>
+        </h3>
+        <div class="controls-row" style="margin-top:0; margin-bottom:8px;">
+          <input id="ai-question-input" type="text" placeholder="Ex: Por que a lenta está oscilando ou EGO saturando?" style="flex:1;" />
+          <button id="btn-ai-advise" type="button" class="primary btn-sm">Diagnosticar</button>
+        </div>
+        <div id="ai-advisory-err" class="inline-err" role="alert"></div>
+        <div id="ai-advisory-box">
+          <div id="ai-advisory-summary" class="root-cause-title">Clique em Diagnosticar para parecer técnico seguro (burn_allowed = false).</div>
+          <div id="ai-advisory-instruction" class="root-cause-rec"></div>
+          <div id="ai-advisory-warnings" style="margin-top:6px;"></div>
+          <div id="ai-actions-list" style="margin-top:8px;"></div>
         </div>
       </div>
 
-      <div class="card">
-        <h2>
-          <span>4–8. Todas as 5 Curvas Avançadas M52 v3 (Page 15 — RAM Editável)</span>
-          <button id="btn-mt-all" class="primary" onclick="applyTableRam('all_m52')">Aplicar Todas M52 (Page 15) em RAM</button>
-        </h2>
-
-        <div class="curve-card">
-          <div class="curve-hdr">
-            <strong>4. ITB Switchpoint (TPS vs RPM — 6 pts)</strong>
-            <span style="display:flex; gap:6px; align-items:center;">
-              <span id="p15-itb-conf" class="badge">Conf: 0%</span>
-              <button id="btn-apply-itb" class="primary" onclick="applyTableRam('itb_switch')">Aplicar</button>
-            </span>
+      <form id="ai-cfg-form" class="ai-section">
+        <h3><span>Provedor LLM Opcional (Somente RAM — Zero Disco)</span></h3>
+        <div class="ai-form-grid">
+          <div>
+            <label for="ai-provider-select">Provedor</label>
+            <select id="ai-provider-select">
+              <option value="offline">offline (100% local)</option>
+              <option value="ollama">ollama (local)</option>
+              <option value="gemini">gemini (opcional)</option>
+              <option value="openai">openai (opcional)</option>
+            </select>
           </div>
-          <div id="p15-itb-sum" style="font-size:11px; color:var(--amber); margin-bottom:5px;">--</div>
-          <div class="heatmap-wrap"><table id="p15-itb-table" class="curve-tbl"></table></div>
-        </div>
-
-        <div class="curve-card">
-          <div class="curve-hdr">
-            <strong>5. Non-Linear TPS (8 pts)</strong>
-            <span style="display:flex; gap:6px; align-items:center;">
-              <span id="p15-nltps-conf" class="badge">Conf: 0%</span>
-              <button id="btn-apply-nltps" class="primary" onclick="applyTableRam('nl_tps')">Aplicar</button>
-            </span>
+          <div>
+            <label for="ai-model-input">Modelo</label>
+            <input id="ai-model-input" type="text" placeholder="m52-deterministic-v6" />
           </div>
-          <div id="p15-nltps-sum" style="font-size:11px; color:var(--amber); margin-bottom:5px;">--</div>
-          <div class="heatmap-wrap"><table id="p15-nltps-table" class="curve-tbl"></table></div>
-        </div>
-
-        <div class="curve-card">
-          <div class="curve-hdr">
-            <strong>6. Charge Temp Blending (Peso CLT vs RPM — 6 pts)</strong>
-            <span style="display:flex; gap:6px; align-items:center;">
-              <span id="p15-ct-conf" class="badge">Conf: 0%</span>
-              <button id="btn-apply-ct" class="primary" onclick="applyTableRam('charge_temp')">Aplicar</button>
-            </span>
+          <div class="full">
+            <label for="ai-url-input">Base URL (apenas remoto/Ollama)</label>
+            <input id="ai-url-input" type="text" placeholder="127.0.0.1:11434 (Ollama) ou endpoint API" />
           </div>
-          <div id="p15-ct-sum" style="font-size:11px; color:var(--amber); margin-bottom:5px;">--</div>
-          <div class="heatmap-wrap"><table id="p15-ct-table" class="curve-tbl"></table></div>
-        </div>
-
-        <div class="curve-card">
-          <div class="curve-hdr">
-            <strong>7. Wall-Wetting X-Tau (Etanol — 4 CLT + 4 RPM pts)</strong>
-            <span style="display:flex; gap:6px; align-items:center;">
-              <span id="p15-xtau-conf" class="badge">Conf: 0%</span>
-              <button id="btn-apply-xtau" class="primary" onclick="applyTableRam('xtau')">Aplicar</button>
-            </span>
+          <div class="full">
+            <label for="ai-key-input">API Key (RAM apenas, nunca salva em storage)</label>
+            <input id="ai-key-input" type="password" autocomplete="off" placeholder="Opcional — limpa do campo após aplicar" />
           </div>
-          <div id="p15-xtau-sum" style="font-size:11px; color:var(--amber); margin-bottom:5px;">--</div>
-          <div class="heatmap-wrap"><table id="p15-xtau-table" class="curve-tbl"></table></div>
         </div>
+        <div class="controls-row">
+          <button id="btn-ai-save-cfg" type="submit" class="btn-sm primary">Salvar Config em RAM</button>
+        </div>
+      </form>
+    </div>
+  </aside>
 
-        <div class="curve-card">
-          <div class="curve-hdr">
-            <strong>8. EGO Transport Delay (Sonda — 6 pts)</strong>
-            <span style="display:flex; gap:6px; align-items:center;">
-              <span id="p15-ego-conf" class="badge">Conf: 0%</span>
-              <button id="btn-apply-ego" class="primary" onclick="applyTableRam('ego_delay')">Aplicar</button>
-            </span>
-          </div>
-          <div id="p15-ego-sum" style="font-size:11px; color:var(--amber); margin-bottom:5px;">--</div>
-          <div class="heatmap-wrap"><table id="p15-ego-table" class="curve-tbl"></table></div>
-        </div>
+  <!-- EXPLICIT MANUAL EEPROM BURN CONFIRMATION MODAL -->
+  <div id="burn-modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="burn-modal-title">
+    <div class="modal-dialog">
+      <h2 id="burn-modal-title">Confirmação Manual de BURN EEPROM</h2>
+      <div class="modal-info-box">
+        <div id="burn-modal-pages" class="tabular-num">Páginas selecionadas: --</div>
+        <div id="burn-modal-ram-status" class="badge tabular-num">Checando ECU freeRAM (&gt;= 250 B)...</div>
+        <div id="burn-modal-rpm-warn" class="telemetry-sub"></div>
+      </div>
+      <label class="modal-chk-label" for="burn-modal-chk">
+        <input id="burn-modal-chk" type="checkbox" />
+        <span>Confirmo manualmente que desejo gravar (BURN) a RAM atual na EEPROM da Speeduino. Entendo que esta operação persiste no microcontrolador ATmega2560 e exige amostra fresca e freeRAM &gt;= 250 B.</span>
+      </label>
+      <div id="burn-modal-err" class="inline-err" role="alert"></div>
+      <div class="modal-actions">
+        <button id="btn-burn-cancel" type="button">Cancelar</button>
+        <button id="btn-burn-confirm" type="button" class="danger" disabled>Confirmar BURN EEPROM</button>
       </div>
     </div>
   </div>
 
-  <script>
-    let heatmapView = "ve";
-    let lastState = null;
-    let ws = null;
-
-    // Track previous values so we ONLY flash after an initial baseline was seen
-    const prevValues = new Map();
-    const gridBuilt = { ve: false, ign: false, vvt: false, p15Static: false, curves: false };
-    const selectedCell = { ve: null, ign: null, vvt: null };
-    let activeInlineEdit = null; // { tableId, li, ri }
-
-    const P15_FLAGS = [
-      { bit: 0, label: "Bit 0: NL-TPS Curve" },
-      { bit: 1, label: "Bit 1: ITB Blend Load" },
-      { bit: 2, label: "Bit 2: Charge Temp Blending" },
-      { bit: 3, label: "Bit 3: Wall-Wetting X-Tau" },
-      { bit: 4, label: "Bit 4: EGO Transport Delay" },
-      { bit: 5, label: "Bit 5: TPS Failsafe" },
-      { bit: 6, label: "Bit 6: ITB Load em Ign/VANOS" },
-      { bit: 7, label: "Bit 7: Rev Histerese Catalisador" },
-    ];
-
-    const P15_SCALARS = [
-      { field: "itb_baro_switch_pct", label: "ITB Baro Switch (%)", step: "1", min: 50, max: 100 },
-      { field: "itb_blend_band_pct", label: "ITB Blend Band (%)", step: "0.5", min: 0, max: 20 },
-      { field: "xtau_max_add_pct", label: "X-Tau Max Add (%)", step: "1", min: 0, max: 150 },
-      { field: "xtau_max_cut_pct", label: "X-Tau Max Cut (%)", step: "1", min: 0, max: 60 },
-      { field: "tps_fail_min_adc", label: "TPS Fail Min ADC", step: "1", min: 0, max: 255 },
-      { field: "tps_fail_max_adc", label: "TPS Fail Max ADC", step: "1", min: 0, max: 255 },
-      { field: "tps_fail_fallback_pct", label: "TPS Fallback (%)", step: "0.5", min: 0, max: 100 },
-      { field: "rev_soft_fine_rpm", label: "Rev Soft Fino (RPM)", step: "10", min: 0, max: 90 },
-      { field: "rev_hard_hyst_rpm", label: "Rev Hard Hyst (RPM)", step: "10", min: 0, max: 500 },
-    ];
-
-    async function api(url, method = "GET", body = null) {
-      const opts = { method, headers: {} };
-      if (body !== null) {
-        opts.headers["Content-Type"] = "application/json";
-        opts.body = JSON.stringify(body);
-      }
-      const r = await fetch(url, opts);
-      const raw = await r.text();
-      let data = {};
-      try { data = raw ? JSON.parse(raw) : {}; } catch (_) { data = { detail: raw || `HTTP ${r.status}` }; }
-      if (!r.ok) throw new Error(data.detail || JSON.stringify(data));
-      return data;
-    }
-
-    function flashIfChanged(el, key, newVal) {
-      if (prevValues.has(key)) {
-        const oldVal = prevValues.get(key);
-        if (oldVal !== newVal) {
-          const up = Number(newVal) >= Number(oldVal);
-          el.classList.remove("flash-up", "flash-down");
-          void el.offsetWidth;
-          el.classList.add(up ? "flash-up" : "flash-down");
-        }
-      }
-      prevValues.set(key, newVal);
-    }
-
-    async function loadPorts() {
-      const data = await api("/api/ports");
-      const sel = document.getElementById("port-select");
-      sel.innerHTML = "";
-      for (const p of data.ports) {
-        const opt = document.createElement("option");
-        opt.value = p.device;
-        opt.textContent = `${p.device} — ${p.description}`;
-        sel.appendChild(opt);
-      }
-    }
-
-    async function setMode(m) {
-      try {
-        await api("/api/mode", "POST", { mode: m });
-        await refreshStatus();
-      } catch (e) { alert("Erro ao trocar modo: " + e.message); }
-    }
-
-    async function toggleConnect() {
-      const connBtn = document.getElementById("btn-connect");
-      connBtn.disabled = true;
-      if (!(lastState && lastState.connected)) connBtn.textContent = "Conectando...";
-      try {
-        if (lastState && lastState.connected) {
-          await api("/api/disconnect", "POST", {});
-        } else {
-          const port = document.getElementById("port-select").value || "sim://m52";
-          await api("/api/connect", "POST", { port });
-        }
-      } catch (e) {
-        const errBadge = document.getElementById("err-badge");
-        errBadge.textContent = `Serial: ${e.message}`;
-        errBadge.classList.remove("hidden");
-        alert("Erro ao conectar ECU: " + e.message);
-      } finally {
-        connBtn.disabled = false;
-        await refreshStatus();
-      }
-    }
-
-    async function toggleVoice() {
-      const next = !(lastState && lastState.voice_enabled);
-      await api("/api/voice", "POST", { enabled: next });
-      await refreshStatus();
-    }
-
-    function selectedAutoTables() {
-      const out = [];
-      if (document.getElementById("auto-chk-ve").checked) out.push("ve");
-      if (document.getElementById("auto-chk-ign").checked) out.push("ign");
-      if (document.getElementById("auto-chk-vvt").checked) out.push("vvt");
-      if (document.getElementById("auto-chk-p15").checked) out.push("all_m52");
-      return out;
-    }
-
-    async function toggleLiveAutoApply() {
-      const next = !(lastState && lastState.live_auto_apply);
-      try {
-        await api("/api/live-auto-apply", "POST", { enabled: next, tables: selectedAutoTables() });
-        await refreshStatus();
-      } catch (e) { alert("Erro Auto-Apply RAM: " + e.message); }
-    }
-
-    async function syncLiveAutoTables() {
-      const enabled = Boolean(lastState && lastState.live_auto_apply);
-      try {
-        await api("/api/live-auto-apply", "POST", { enabled, tables: selectedAutoTables() });
-      } catch (e) { alert("Erro Auto-Apply RAM: " + e.message); }
-    }
-
-    function setHeatmapView(v) {
-      heatmapView = v;
-      document.getElementById("view-ve").classList.toggle("active", v === "ve");
-      document.getElementById("view-cnt").classList.toggle("active", v === "cnt");
-      if (lastState) renderVeGrid(lastState);
-    }
-
-    async function editCellRam(payload) {
-      try {
-        await api("/api/tables/edit-cell", "POST", payload);
-        await refreshStatus();
-      } catch (e) { alert("Erro ao gravar edição em RAM: " + e.message); }
-    }
-
-    async function applyRam() {
-      try {
-        await api("/api/ve/apply-ram", "POST", {});
-        await refreshStatus();
-      } catch (e) { alert("Erro: " + e.message); }
-    }
-
-    async function takeSnapshot() {
-      await api("/api/ve/snapshot", "POST", {});
-      await refreshStatus();
-    }
-
-    async function undoVe() {
-      await api("/api/ve/undo", "POST", {});
-      await refreshStatus();
-    }
-
-    async function applyTableRam(tableId) {
-      try {
-        await api("/api/tables/apply-ram", "POST", { table_id: tableId });
-        await refreshStatus();
-      } catch (e) { alert("Erro ao aplicar tabela em RAM: " + e.message); }
-    }
-
-    async function undoAllTables() {
-      try {
-        await api("/api/tables/undo", "POST", {});
-        await refreshStatus();
-      } catch (e) { alert("Erro no Undo Multi-Tabela: " + e.message); }
-    }
-
-    async function stepPhase(delta) {
-      const cur = (lastState && lastState.phase) ? lastState.phase : 1;
-      const next = Math.min(6, Math.max(1, cur + delta));
-      await api("/api/tutorial/phase", "POST", { phase: next });
-      await refreshStatus();
-    }
-
-    async function resetPhase() {
-      await api("/api/tutorial/reset-phase", "POST", {});
-      await refreshStatus();
-    }
-
-    async function burnEeprom() {
-      let extra = "";
-      if (lastState && lastState.latest && (lastState.latest.rpm > 1500 || lastState.latest.tps > 15)) {
-        extra = `\n\nAVISO: Motor em ${Math.round(lastState.latest.rpm)} RPM / TPS ${lastState.latest.tps}%. Prefira gravar EEPROM em marcha lenta ou com o motor desligado.`;
-      }
-      if (!confirm("CONFIRMAÇÃO MANUAL: Deseja gravar (BURN) a Page 2 VE da RAM para a EEPROM da Speeduino?" + extra)) return;
-      try {
-        const res = await api("/api/ve/burn", "POST", { confirm: true });
-        alert(`EEPROM VE gravada manualmente (burn #${res.burn_count}).`);
-        await refreshStatus();
-      } catch (e) { alert("Erro no Burn: " + e.message); }
-    }
-
-    async function burnDirtyTables() {
-      const dirty = (lastState && lastState.dirty_pages && lastState.dirty_pages.length) ? lastState.dirty_pages : [2];
-      let extra = "";
-      if (lastState && lastState.latest && (lastState.latest.rpm > 1500 || lastState.latest.tps > 15)) {
-        extra = `\n\nAVISO: Motor em ${Math.round(lastState.latest.rpm)} RPM. Prefira gravar EEPROM em marcha lenta ou chave ligada/motor parado.`;
-      }
-      if (!confirm(`CONFIRMAÇÃO MANUAL: Gravar (BURN) para EEPROM as páginas [${dirty.join(", ")}] agora?` + extra)) return;
-      try {
-        const res = await api("/api/tables/burn", "POST", { confirm: true, pages: dirty });
-        alert(`EEPROM gravada manualmente para páginas [${res.burned_pages.join(", ")}] (burn total #${res.burn_count}).`);
-        await refreshStatus();
-      } catch (e) { alert("Erro no Burn Multi-Tabela: " + e.message); }
-    }
-
-    // --- Quick-edit & Inline 2D Cell Editing ---
-
-    function selectGridCell(tableId, li, ri) {
-      selectedCell[tableId] = { li, ri };
-      updateQuickBar(tableId);
-      if (lastState) {
-        if (tableId === "ve") renderVeGrid(lastState);
-        else if (tableId === "ign") renderIgnGrid(lastState);
-        else if (tableId === "vvt") renderVvtGrid(lastState);
-      }
-    }
-
-    function updateQuickBar(tableId) {
-      const sel = selectedCell[tableId];
-      if (!sel || !lastState) return;
-      const { li, ri } = sel;
-      let val = 0, label = "";
-      if (tableId === "ve") {
-        const rb = lastState.rpm_bins || [], lb = lastState.load_bins || [];
-        val = (lastState.current_ve_table[li] || [])[ri] ?? 0;
-        label = `VE [${Math.round(lb[li] ?? 0)} kPa @ ${Math.round(rb[ri] ?? 0)} RPM]:`;
-      } else if (tableId === "ign") {
-        const ign = lastState.multitable?.ign;
-        if (!ign) return;
-        val = (ign.current[li] || [])[ri] ?? 0;
-        const cap = (ign.load_bins[li] >= 85) ? " (Máx WOT 28°)" : "";
-        label = `Ignição [${Math.round(ign.load_bins[li])}% @ ${Math.round(ign.rpm_bins[ri])} RPM]${cap}:`;
-      } else if (tableId === "vvt") {
-        const vvt = lastState.multitable?.vvt;
-        if (!vvt) return;
-        val = (vvt.current[li] || [])[ri] ?? 0;
-        label = `VANOS [L${Math.round(vvt.load_bins[li])} @ ${Math.round(vvt.rpm_bins[ri])} RPM]:`;
-      }
-      const lblEl = document.getElementById(`${tableId}-sel-lbl`);
-      const valEl = document.getElementById(`${tableId}-sel-val`);
-      lblEl.textContent = label;
-      valEl.disabled = (lastState.mode !== 2);
-      if (document.activeElement !== valEl) valEl.value = val;
-      if (tableId === "vvt") {
-        document.getElementById("vvt-btn-toggle").disabled = (lastState.mode !== 2);
-        document.getElementById("vvt-btn-set").disabled = (lastState.mode !== 2);
-      } else {
-        document.getElementById(`${tableId}-btn-minus`).disabled = (lastState.mode !== 2);
-        document.getElementById(`${tableId}-btn-plus`).disabled = (lastState.mode !== 2);
-        document.getElementById(`${tableId}-btn-set`).disabled = (lastState.mode !== 2);
-      }
-    }
-
-    function commitQuickCell(tableId) {
-      const sel = selectedCell[tableId];
-      if (!sel) return;
-      const raw = parseFloat(document.getElementById(`${tableId}-sel-val`).value);
-      if (Number.isNaN(raw)) return;
-      editCellRam({ table_id: tableId, li: sel.li, ri: sel.ri, value: raw });
-    }
-
-    function nudgeQuickCell(tableId, delta) {
-      const sel = selectedCell[tableId];
-      if (!sel || !lastState) return;
-      let cur = 0;
-      if (tableId === "ve") cur = lastState.current_ve_table[sel.li][sel.ri];
-      else if (tableId === "ign") cur = lastState.multitable.ign.current[sel.li][sel.ri];
-      editCellRam({ table_id: tableId, li: sel.li, ri: sel.ri, value: cur + delta });
-    }
-
-    function toggleQuickVvt() {
-      const sel = selectedCell.vvt;
-      if (!sel || !lastState) return;
-      const cur = lastState.multitable.vvt.current[sel.li][sel.ri];
-      editCellRam({ table_id: "vvt", li: sel.li, ri: sel.ri, value: cur > 0 ? 0.0 : 100.0 });
-    }
-
-    function openInlineCellEditor(tableId, li, ri, td) {
-      if (!lastState || lastState.mode !== 2) return;
-      if (tableId === "vvt") {
-        const cur = lastState.multitable.vvt.current[li][ri];
-        editCellRam({ table_id: "vvt", li, ri, value: cur > 0 ? 0.0 : 100.0 });
-        return;
-      }
-      selectGridCell(tableId, li, ri);
-      const curVal = tableId === "ve"
-        ? lastState.current_ve_table[li][ri]
-        : lastState.multitable.ign.current[li][ri];
-      activeInlineEdit = { tableId, li, ri };
-      td.innerHTML = "";
-      const inp = document.createElement("input");
-      inp.type = "number";
-      inp.step = "1";
-      inp.className = "inline-cell-input";
-      inp.value = String(curVal);
-      let committed = false;
-      const finish = (save) => {
-        if (committed) return;
-        committed = true;
-        const val = parseFloat(inp.value);
-        activeInlineEdit = null;
-        if (save && !Number.isNaN(val)) {
-          editCellRam({ table_id: tableId, li, ri, value: val });
-        } else if (lastState) {
-          if (tableId === "ve") renderVeGrid(lastState);
-          else renderIgnGrid(lastState);
-        }
-      };
-      inp.onkeydown = (ev) => {
-        if (ev.key === "Enter") { ev.preventDefault(); finish(true); }
-        else if (ev.key === "Escape") { ev.preventDefault(); finish(false); }
-      };
-      inp.onblur = () => finish(false);
-      td.appendChild(inp);
-      inp.focus();
-      inp.select();
-    }
-
-    // --- 2D Grid Builders & Patch-in-place Renderers ---
-
-    function build2DGridSkeleton(tblEl, tableId, nLoad, nRpm) {
-      let html = "<thead><tr><th>Load\\RPM</th>";
-      for (let ri = 0; ri < nRpm; ri++) html += `<th id="${tableId}-th-r-${ri}">--</th>`;
-      html += "</tr></thead><tbody>";
-      for (let li = nLoad - 1; li >= 0; li--) {
-        html += `<tr><th id="${tableId}-th-l-${li}">--</th>`;
-        for (let ri = 0; ri < nRpm; ri++) {
-          html += `<td id="${tableId}-c-${li}-${ri}" class="editable" onclick="selectGridCell('${tableId}',${li},${ri})" ondblclick="openInlineCellEditor('${tableId}',${li},${ri},this)">--</td>`;
-        }
-        html += "</tr>";
-      }
-      html += "</tbody>";
-      tblEl.innerHTML = html;
-    }
-
-    function renderVeGrid(st) {
-      const tbl = document.getElementById("ve-table");
-      const rpmBins = st.rpm_bins || [];
-      const loadBins = st.load_bins || [];
-      if (!rpmBins.length || !loadBins.length) return;
-      if (!gridBuilt.ve) {
-        build2DGridSkeleton(tbl, "ve", loadBins.length, rpmBins.length);
-        gridBuilt.ve = true;
-      }
-      rpmBins.forEach((r, ri) => {
-        const th = document.getElementById(`ve-th-r-${ri}`);
-        if (th) th.textContent = Math.round(r);
-      });
-      loadBins.forEach((l, li) => {
-        const th = document.getElementById(`ve-th-l-${li}`);
-        if (th) th.textContent = Math.round(l);
-      });
-
-      const cur = st.current_ve_table || [];
-      const prop = st.proposed_ve_table || [];
-      const cnt = st.sample_cnt || [];
-      const act = st.active_cell || [-1, -1];
-      const sel = selectedCell.ve;
-
-      for (let li = 0; li < loadBins.length; li++) {
-        for (let ri = 0; ri < rpmBins.length; ri++) {
-          const td = document.getElementById(`ve-c-${li}-${ri}`);
-          if (!td) continue;
-          const v = (cur[li] && cur[li][ri]) ?? 0;
-          const p = (prop[li] && prop[li][ri]) ?? v;
-          const c = (cnt[li] && cnt[li][ri]) ?? 0;
-
-          flashIfChanged(td, `ve:${li}:${ri}`, v);
-          td.classList.toggle("active-cell", act[0] === li && act[1] === ri);
-          td.classList.toggle("selected-cell", Boolean(sel && sel.li === li && sel.ri === ri));
-
-          if (activeInlineEdit && activeInlineEdit.tableId === "ve" && activeInlineEdit.li === li && activeInlineEdit.ri === ri) {
-            continue;
-          }
-          if (heatmapView === "ve") {
-            const diff = p - v;
-            td.style.background = diff > 0 ? "#102d1d" : (diff < 0 ? "#35151a" : "#101720");
-            td.innerHTML = diff > 0
-              ? `${v}<span style="color:#4ade80">+${diff}</span>`
-              : (diff < 0 ? `${v}<span style="color:#f87171">${diff}</span>` : `${v}`);
-          } else {
-            const alpha = Math.min(1, c / 12);
-            td.style.background = c >= 8 ? `rgba(34,197,94,${0.18 + alpha * 0.45})` : `rgba(30,144,255,${alpha * 0.35})`;
-            td.textContent = `${c}`;
-          }
-        }
-      }
-      updateQuickBar("ve");
-    }
-
-    function renderIgnGrid(st) {
-      const ign = st.multitable?.ign;
-      const tbl = document.getElementById("ign-table");
-      if (!ign || !tbl) return;
-      const rpmBins = ign.rpm_bins || [], loadBins = ign.load_bins || [];
-      if (!gridBuilt.ign) {
-        build2DGridSkeleton(tbl, "ign", loadBins.length, rpmBins.length);
-        gridBuilt.ign = true;
-      }
-      rpmBins.forEach((r, ri) => {
-        const th = document.getElementById(`ign-th-r-${ri}`);
-        if (th) th.textContent = Math.round(r);
-      });
-      loadBins.forEach((l, li) => {
-        const th = document.getElementById(`ign-th-l-${li}`);
-        if (th) th.textContent = Math.round(l);
-      });
-
-      const cur = ign.current || [], prop = ign.proposed || [], knocks = ign.knock_hits || [];
-      const act = ign.active_cell || [-1, -1];
-      const sel = selectedCell.ign;
-      for (let li = 0; li < loadBins.length; li++) {
-        for (let ri = 0; ri < rpmBins.length; ri++) {
-          const td = document.getElementById(`ign-c-${li}-${ri}`);
-          if (!td) continue;
-          const v = (cur[li] && cur[li][ri]) ?? 0;
-          const p = (prop[li] && prop[li][ri]) ?? v;
-          const kh = (knocks[li] && knocks[li][ri]) ?? 0;
-
-          flashIfChanged(td, `ign:${li}:${ri}`, v);
-          td.classList.toggle("active-cell", act[0] === li && act[1] === ri);
-          td.classList.toggle("selected-cell", Boolean(sel && sel.li === li && sel.ri === ri));
-          td.classList.toggle("wot-cap", loadBins[li] >= 85);
-
-          if (activeInlineEdit && activeInlineEdit.tableId === "ign" && activeInlineEdit.li === li && activeInlineEdit.ri === ri) {
-            continue;
-          }
-          const diff = p - v;
-          if (kh > 0) td.style.background = "#4c0f16";
-          else if (diff < 0) td.style.background = "#35151a";
-          else if (diff > 0) td.style.background = "#102d1d";
-          else {
-            const norm = Math.max(0, Math.min(1, (v - 8) / 30));
-            td.style.background = `rgba(30, 144, 255, ${(0.08 + norm * 0.25).toFixed(2)})`;
-          }
-          const kBadge = kh > 0 ? `<span style="color:#fca5a5">!</span>` : "";
-          const dSpan = diff !== 0 ? `<span style="color:${diff > 0 ? "#4ade80" : "#f87171"}">${diff > 0 ? "+" + diff : diff}</span>` : "";
-          td.innerHTML = `${v}°${dSpan}${kBadge}`;
-        }
-      }
-      updateQuickBar("ign");
-    }
-
-    function renderVvtGrid(st) {
-      const vvt = st.multitable?.vvt;
-      const tbl = document.getElementById("vvt-table");
-      if (!vvt || !tbl) return;
-      const rpmBins = vvt.rpm_bins || [], loadBins = vvt.load_bins || [];
-      if (!gridBuilt.vvt) {
-        build2DGridSkeleton(tbl, "vvt", loadBins.length, rpmBins.length);
-        gridBuilt.vvt = true;
-      }
-      rpmBins.forEach((r, ri) => {
-        const th = document.getElementById(`vvt-th-r-${ri}`);
-        if (th) th.textContent = Math.round(r);
-      });
-      loadBins.forEach((l, li) => {
-        const th = document.getElementById(`vvt-th-l-${li}`);
-        if (th) th.textContent = Math.round(l);
-      });
-
-      const cur = vvt.current || [], prop = vvt.proposed || [];
-      const act = vvt.active_cell || [-1, -1];
-      const sel = selectedCell.vvt;
-      for (let li = 0; li < loadBins.length; li++) {
-        for (let ri = 0; ri < rpmBins.length; ri++) {
-          const td = document.getElementById(`vvt-c-${li}-${ri}`);
-          if (!td) continue;
-          const v = (cur[li] && cur[li][ri]) ?? 0;
-          const p = (prop[li] && prop[li][ri]) ?? v;
-
-          flashIfChanged(td, `vvt:${li}:${ri}`, v);
-          td.classList.toggle("active-cell", act[0] === li && act[1] === ri);
-          td.classList.toggle("selected-cell", Boolean(sel && sel.li === li && sel.ri === ri));
-          if (Math.abs(p - v) >= 0.5) {
-            td.style.background = "#3b1d12";
-            td.innerHTML = `${v}%<span style="color:#fbbf24">→${p}</span>`;
-          } else {
-            td.style.background = v >= 40 ? "#0e3b24" : "#101720";
-            td.textContent = v >= 40 ? `ON(${v}%)` : `OFF`;
-          }
-        }
-      }
-      updateQuickBar("vvt");
-    }
-
-    // --- Page 15 Flags, Scalars & 5 Live Editable Curves ---
-
-    function buildPage15Skeleton() {
-      if (!gridBuilt.p15Static) {
-        const fg = document.getElementById("p15-flags-grid");
-        fg.innerHTML = P15_FLAGS.map(f =>
-          `<label class="chk-pill"><input id="p15-flag-${f.bit}" type="checkbox" onchange="editCellRam({table_id:'page15',field:'flag_bit',index:${f.bit},value:this.checked})" /> ${f.label}</label>`
-        ).join("");
-        const sg = document.getElementById("p15-scalars-grid");
-        sg.innerHTML = P15_SCALARS.map(sc =>
-          `<div class="scalar-item"><label for="p15-sc-${sc.field}">${sc.label}</label><input id="p15-sc-${sc.field}" type="number" step="${sc.step}" min="${sc.min}" max="${sc.max}" onchange="editCellRam({table_id:'page15',field:'${sc.field}',value:parseFloat(this.value)})" /></div>`
-        ).join("");
-        gridBuilt.p15Static = true;
-      }
-
-      if (!gridBuilt.curves) {
-        const mkRow = (idPrefix, len, field, step, min, max, rowTitle, propPrefix = null) => {
-          let h = `<tr><th>${rowTitle}</th>`;
-          for (let i = 0; i < len; i++) {
-            h += `<td data-bin-col="${idPrefix}-${i}"><input id="p15-${field}-${i}" type="number" step="${step}" min="${min}" max="${max}" onchange="editCellRam({table_id:'page15',field:'${field}',index:${i},value:parseFloat(this.value)})" />`;
-            if (propPrefix) h += `<span id="prop-${propPrefix}-${i}" class="prop-chip"></span>`;
-            h += `</td>`;
-          }
-          return h + "</tr>";
-        };
-        const mkHdr = (idPrefix, len, labelPrefix) => {
-          let h = `<tr><th>${labelPrefix}</th>`;
-          for (let i = 0; i < len; i++) h += `<th id="hdr-${idPrefix}-${i}" data-bin-col="${idPrefix}-${i}">#${i}</th>`;
-          return h + "</tr>";
-        };
-
-        document.getElementById("p15-itb-table").innerHTML =
-          mkHdr("itb_rpm", 6, "RPM")
-          + mkRow("itb_rpm", 6, "itb_switch_tps_pct", "0.5", 1, 90, "TPS Switch (%)", "itb_switch_tps_pct")
-          + mkRow("itb_rpm", 6, "itb_switch_load_pct", "1", 10, 95, "Switch Load (%)");
-
-        document.getElementById("p15-nltps-table").innerHTML =
-          `<tr><th>Ponto</th>${[0,1,2,3,4,5,6,7].map(i => `<th data-bin-col="nl_tps-${i}">#${i+1}</th>`).join("")}</tr>`
-          + mkRow("nl_tps", 8, "nl_tps_raw_bins_pct", "0.5", 0, 100, "Raw TPS (%)")
-          + mkRow("nl_tps", 8, "nl_tps_out_vals_pct", "0.5", 0, 100, "Mapped (%)", "nl_tps_out_vals_pct");
-
-        document.getElementById("p15-ct-table").innerHTML =
-          mkHdr("ct_rpm", 6, "RPM")
-          + mkRow("ct_rpm", 6, "ct_clt_weight_low", "1", 0, 100, "Peso Baixa (%)", "ct_clt_weight_low")
-          + mkRow("ct_rpm", 6, "ct_clt_weight_high", "1", 0, 100, "Peso Alta (%)", "ct_clt_weight_high");
-
-        document.getElementById("p15-xtau-table").innerHTML =
-          mkHdr("xtau_clt", 4, "CLT (°C)")
-          + mkRow("xtau_clt", 4, "xtau_puddle_frac", "1", 0, 80, "Puddle X (%)", "xtau_puddle_frac")
-          + mkRow("xtau_clt", 4, "xtau_evap_ms", "10", 10, 2550, "Evap Tau (ms)", "xtau_evap_ms")
-          + mkHdr("xtau_rpm", 4, "RPM Mult")
-          + mkRow("xtau_rpm", 4, "xtau_rpm_mult", "1", 20, 250, "Mult (%)", "xtau_rpm_mult");
-
-        document.getElementById("p15-ego-table").innerHTML =
-          mkHdr("ego_rpm", 6, "RPM")
-          + mkRow("ego_rpm", 6, "ego_delay_ms", "10", 50, 2550, "Delay (ms)", "ego_delay_ms");
-
-        gridBuilt.curves = true;
-      }
-    }
-
-    function patchFieldInput(el, trackKey, val, disabled, titleTxt) {
-      if (!el) return;
-      el.disabled = disabled;
-      if (titleTxt) el.title = titleTxt;
-      flashIfChanged(el, trackKey, val);
-      if (document.activeElement !== el) el.value = String(val);
-    }
-
-    function renderPage15Live(st) {
-      const mt = st.multitable;
-      const p15 = mt?.page15;
-      if (!mt || !p15) return;
-      buildPage15Skeleton();
-
-      const cur = p15.current || {};
-      const prop = p15.proposed || {};
-      const activeBins = p15.active_bins || {};
-      const locked = (st.mode !== 2) || (st.connected && !mt.page15_writable);
-      const lockTip = locked ? (mt.page15_note || "Page 15 bloqueada nesta ECU") : "";
-
-      // Flags
-      const flags = Number(cur.m52_adv_flags ?? 0);
-      document.getElementById("p15-flags-hex").textContent = `Flags: 0x${flags.toString(16).padStart(2, "0").toUpperCase()}`;
-      P15_FLAGS.forEach(f => {
-        const chk = document.getElementById(`p15-flag-${f.bit}`);
-        if (chk) {
-          chk.disabled = locked;
-          chk.title = lockTip;
-          const isSet = Boolean(flags & (1 << f.bit));
-          flashIfChanged(chk.parentElement, `p15:flag:${f.bit}`, isSet ? 1 : 0);
-          if (document.activeElement !== chk) chk.checked = isSet;
-        }
-      });
-
-      // Scalars
-      P15_SCALARS.forEach(sc => {
-        const el = document.getElementById(`p15-sc-${sc.field}`);
-        patchFieldInput(el, `p15:sc:${sc.field}`, cur[sc.field] ?? 0, locked, lockTip);
-      });
-
-      // Headers
-      (cur.itb_rpm_bins || []).forEach((v, i) => { const h = document.getElementById(`hdr-itb_rpm-${i}`); if (h) h.textContent = v; });
-      (cur.ct_rpm_bins || []).forEach((v, i) => { const h = document.getElementById(`hdr-ct_rpm-${i}`); if (h) h.textContent = v; });
-      (cur.xtau_clt_bins_c || []).forEach((v, i) => { const h = document.getElementById(`hdr-xtau_clt-${i}`); if (h) h.textContent = `${v}°C`; });
-      (cur.xtau_rpm_bins || []).forEach((v, i) => { const h = document.getElementById(`hdr-xtau_rpm-${i}`); if (h) h.textContent = v; });
-      (cur.ego_delay_rpm_bins || []).forEach((v, i) => { const h = document.getElementById(`hdr-ego_rpm-${i}`); if (h) h.textContent = v; });
-
-      // Array fields + proposals
-      const arrays = [
-        ["itb_switch_tps_pct", true],
-        ["itb_switch_load_pct", false],
-        ["nl_tps_raw_bins_pct", false],
-        ["nl_tps_out_vals_pct", true],
-        ["ct_clt_weight_low", true],
-        ["ct_clt_weight_high", true],
-        ["xtau_puddle_frac", true],
-        ["xtau_evap_ms", true],
-        ["xtau_rpm_mult", true],
-        ["ego_delay_ms", true],
-      ];
-      arrays.forEach(([field, hasProp]) => {
-        const arr = cur[field] || [];
-        const pArr = prop[field] || [];
-        arr.forEach((v, i) => {
-          const inp = document.getElementById(`p15-${field}-${i}`);
-          patchFieldInput(inp, `p15:${field}:${i}`, v, locked, lockTip);
-          if (hasProp) {
-            const pe = document.getElementById(`prop-${field}-${i}`);
-            if (pe) {
-              const pv = pArr[i];
-              pe.textContent = (pv !== undefined && Math.abs(pv - v) >= 0.1) ? `Prop: ${pv}` : "";
-            }
-          }
-        });
-      });
-
-      // Highlight live operating bin columns
-      Object.entries(activeBins).forEach(([group, activeIdx]) => {
-        document.querySelectorAll(`[data-bin-col^="${group}-"]`).forEach(el => {
-          const colIdx = Number(el.getAttribute("data-bin-col").split("-").pop());
-          el.classList.toggle("active-bin", colIdx === activeIdx);
-        });
-      });
-
-      // Confidence & Apply button state per card
-      const byId = {};
-      (mt.tables || []).forEach(c => { byId[c.id] = c; });
-      const cardMeta = [
-        ["ign", "ign-conf-badge", "ign-summary", "btn-apply-ign"],
-        ["vvt", "vvt-conf-badge", "vvt-summary", "btn-apply-vvt"],
-        ["itb_switch", "p15-itb-conf", "p15-itb-sum", "btn-apply-itb"],
-        ["nl_tps", "p15-nltps-conf", "p15-nltps-sum", "btn-apply-nltps"],
-        ["charge_temp", "p15-ct-conf", "p15-ct-sum", "btn-apply-ct"],
-        ["xtau", "p15-xtau-conf", "p15-xtau-sum", "btn-apply-xtau"],
-        ["ego_delay", "p15-ego-conf", "p15-ego-sum", "btn-apply-ego"],
-      ];
-      cardMeta.forEach(([cid, badgeId, sumId, btnId]) => {
-        const c = byId[cid];
-        if (!c) return;
-        const b = document.getElementById(badgeId);
-        if (b) {
-          b.textContent = `Conf: ${c.confidence_pct}% (${c.samples})`;
-          b.className = "badge " + (c.changed_count > 0 ? "warn" : (c.confidence_pct >= 80 ? "ok" : ""));
-        }
-        const s = document.getElementById(sumId);
-        if (s) s.textContent = `${c.summary} — ${c.reason}`;
-        const btn = document.getElementById(btnId);
-        if (btn) {
-          btn.disabled = (st.mode !== 2 || (c.page === 15 && st.connected && !mt.page15_writable) || c.changed_count === 0);
-          btn.title = (c.page === 15 && st.connected && !mt.page15_writable) ? lockTip : "";
-        }
-      });
-    }
-
-    function renderChangeFeed(st) {
-      const box = document.getElementById("live-changes-box");
-      const badge = document.getElementById("feed-count-badge");
-      const items = st.recent_changes || [];
-      badge.textContent = `${items.length} modificações`;
-      if (!items.length) {
-        box.innerHTML = `<span style="color:var(--muted);">Aguardando modificações manuais ou Auto-Apply RAM...</span>`;
-        return;
-      }
-      box.innerHTML = items.map(it =>
-        `<div class="chg-row">`
-        + `<span style="color:var(--muted)">${it.ts}</span>`
-        + `<span class="chg-src src-${it.source}">${it.source}</span>`
-        + `<strong>${it.table} (P${it.page})</strong>`
-        + `<span><code>${it.cell}</code>: ${it.old} → <strong style="color:var(--cyan)">${it.new}</strong> ${it.delta ? `(${it.delta})` : ""}</span>`
-        + `</div>`
-      ).join("");
-    }
-
-    function renderStatus(st) {
-      lastState = st;
-
-      [1, 2, 3].forEach(m => {
-        document.getElementById(`btn-mode-${m}`).classList.toggle("active", st.mode === m);
-      });
-      document.getElementById("proxy-card").classList.toggle("hidden", st.mode !== 1);
-      document.getElementById("csv-card").classList.toggle("hidden", st.mode !== 3);
-
-      const connBtn = document.getElementById("btn-connect");
-      connBtn.textContent = st.connected ? "Desconectar" : "Conectar ECU";
-      connBtn.className = st.connected ? "danger" : "primary";
-
-      const vBtn = document.getElementById("btn-voice");
-      vBtn.textContent = `Voz Luciana: ${st.voice_enabled ? "ON" : "OFF"}`;
-      vBtn.classList.toggle("active", st.voice_enabled);
-
-      // Live Auto-Apply strip
-      const laBtn = document.getElementById("btn-live-auto");
-      laBtn.textContent = st.live_auto_apply ? "Auto-Apply RAM ao Vivo: ON (GRAVANDO RAM)" : "Auto-Apply RAM ao Vivo: OFF";
-      laBtn.className = st.live_auto_apply ? "live-on" : "";
-      laBtn.disabled = (st.mode !== 2);
-      const laTables = new Set(st.live_auto_tables || []);
-      const p15Writable = Boolean(st.multitable && st.multitable.page15_writable);
-      if (document.activeElement !== document.getElementById("auto-chk-ve")) document.getElementById("auto-chk-ve").checked = laTables.has("ve");
-      if (document.activeElement !== document.getElementById("auto-chk-ign")) document.getElementById("auto-chk-ign").checked = laTables.has("ign");
-      if (document.activeElement !== document.getElementById("auto-chk-vvt")) document.getElementById("auto-chk-vvt").checked = laTables.has("vvt");
-      const p15Chk = document.getElementById("auto-chk-p15");
-      p15Chk.disabled = (st.connected && !p15Writable);
-      if (document.activeElement !== p15Chk) p15Chk.checked = laTables.has("all_m52") && (!st.connected || p15Writable);
-
-      const sigBadge = document.getElementById("ecu-sig-badge");
-      sigBadge.textContent = st.connected ? `ECU: ${st.ecu_signature || "Conectada"}` : "ECU: Desconectada";
-      sigBadge.className = "badge " + (st.connected ? "ok" : "");
-
-      const mt = st.multitable;
-      const fwBanner = document.getElementById("fw-alert-banner");
-      if (mt) {
-        const p15Badge = document.getElementById("mt-p15-badge");
-        p15Badge.textContent = mt.page15_note || (mt.page15_writable ? "Page 15 M52 v3 ATIVA" : "Page 15 bloqueada");
-        p15Badge.className = "badge " + (mt.page15_writable ? "ok" : "warn");
-        document.getElementById("btn-mt-all").disabled = (st.mode !== 2 || (st.connected && !mt.page15_writable));
-        if (fwBanner) {
-          if (!st.connected) {
-            fwBanner.className = "fw-banner hidden";
-            fwBanner.textContent = "";
-          } else if (!mt.page15_writable) {
-            fwBanner.className = "fw-banner warn";
-            fwBanner.textContent = `⚠ ECU conectada em ${st.ecu_signature || "firmware legado"}: as 5 features M52 v3 da Page 15 NÃO estão ativas na placa (modo somente leitura). Grave dist/speeduino_m52_202501.7_pazi88.hex via SpeedyLoader para liberar tudo.`;
-          } else {
-            fwBanner.className = "fw-banner ok";
-            fwBanner.textContent = `✓ Firmware ${st.ecu_signature} M52 v3 VERIFICADO — Todas as 8 tabelas (VE, Ignição, VANOS + 5 curvas da Page 15) liberadas para ajuste em RAM.`;
-          }
-        }
-      }
-
-      const dirty = st.dirty_pages || [];
-      const dBadge = document.getElementById("mt-dirty-badge");
-      dBadge.textContent = dirty.length ? `RAM não gravada: Pages [${dirty.join(", ")}]` : "RAM limpa";
-      dBadge.className = "badge " + (dirty.length ? "warn" : "");
-
-      document.getElementById("ram-counters").textContent = `RAM Writes: ${st.ram_write_count || 0} | EEPROM Burns: ${st.burn_count || 0}`;
-      document.getElementById("snap-info").textContent = `Snapshots: ${st.snapshot_count || 0} | Pendentes: ${(st.pending_changes || []).length}`;
-
-      document.getElementById("btn-apply-ram").disabled = (st.mode !== 2);
-      document.getElementById("btn-burn").disabled = (st.mode !== 2 || !st.connected);
-      document.getElementById("btn-mt-burn").disabled = (st.mode !== 2 || !st.connected);
-
-      if (st.tcp_proxy) {
-        const pBadge = document.getElementById("proxy-stats");
-        pBadge.textContent = st.tcp_proxy.running
-          ? `ATIVO em ${st.tcp_proxy.host}:${st.tcp_proxy.port} | Clientes: ${st.tcp_proxy.active_clients} | Bytes: ${st.tcp_proxy.bytes_forwarded}`
-          : "Proxy parado";
-        pBadge.className = "badge " + (st.tcp_proxy.running ? "ok" : "");
-      }
-
-      const errBadge = document.getElementById("err-badge");
-      if (st.last_error) {
-        errBadge.textContent = `Serial: ${st.last_error}`;
-        errBadge.classList.remove("hidden");
-      } else {
-        errBadge.textContent = "";
-        errBadge.classList.add("hidden");
-      }
-
-      const al = st.alerts || {};
-      document.getElementById("cutoff-badge").classList.toggle("hidden", !al.cutoff_suppressed);
-      const ab = document.getElementById("alert-badges");
-      let bHtml = "";
-      if (al.overheat) bHtml += `<span class="badge crit">CLT > 100°C</span> `;
-      if (al.low_batt) bHtml += `<span class="badge warn">BAT < 12.2V</span> `;
-      if (al.low_ram) bHtml += `<span class="badge crit">LOW ECU RAM (&lt;250B)</span> `;
-      if (al.lean_danger) bHtml += `<span class="badge crit">MISTURA POBRE >65% LOAD</span> `;
-      if (al.hard_limit) bHtml += `<span class="badge crit">HARD FUEL CUT 6800</span> `;
-      else if (al.soft_limit) bHtml += `<span class="badge warn">SOFT LIMIT 6650</span> `;
-      ab.innerHTML = bHtml;
-
-      const s = st.latest;
-      const frBadge = document.getElementById("freeram-badge");
-      if (s && s.free_ram_bytes > 0) {
-        frBadge.textContent = `ECU freeRAM: ${s.free_ram_bytes} B`;
-        frBadge.className = "badge " + (s.free_ram_bytes < 250 ? "crit" : (s.free_ram_bytes < 400 ? "warn" : "ok"));
-      } else {
-        frBadge.textContent = "ECU freeRAM: -- B";
-        frBadge.className = "badge";
-      }
-
-      if (s) {
-        document.getElementById("g-rpm").textContent = Math.round(s.rpm);
-        const pct = Math.min(100, Math.max(0, (s.rpm / 7000) * 100));
-        const bar = document.getElementById("g-rpm-bar");
-        bar.style.width = `${pct}%`;
-        bar.style.background = s.rpm >= 6800 ? "var(--red)" : (s.rpm >= 6650 ? "var(--amber)" : "var(--blue)");
-
-        document.getElementById("g-afr").textContent = s.afr.toFixed(2);
-        document.getElementById("g-afr-tgt").textContent = `Alvo: ${s.afr_target.toFixed(2)} | EGO: ${s.ego_corr}%`;
-        document.getElementById("g-map").textContent = `${s.map_kpa} kPa`;
-        document.getElementById("g-baro").textContent = `Baro: ${s.baro_kpa} | TPS: ${s.tps}%`;
-        document.getElementById("g-clt").textContent = `${s.clt} °C`;
-        document.getElementById("g-ct").textContent = `Charge: ${s.m52_charge_temp} °C | IAT: ${s.iat} °C`;
-        document.getElementById("g-batt").textContent = `${s.battery_v.toFixed(2)} V`;
-        document.getElementById("g-pw").textContent = `PW1: ${s.pw_ms.toFixed(2)} ms | VVT: ${s.vvt_duty}%`;
-        document.getElementById("g-itb").textContent = `${s.m52_itb_load || s.load}%`;
-        document.getElementById("g-load").textContent = `FuelLoad: ${s.load}% | VE: ${s.ve_current}%`;
-        document.getElementById("g-adv").textContent = `${(s.advance_deg ?? 0).toFixed(1)}°`;
-        document.getElementById("g-knock").textContent = s.knock_active ? `KNOCK ATIVO (${s.knock_count})` : `Knock: ${s.knock_count || 0} eventos`;
-        document.getElementById("g-xtau").textContent = `${s.m52_xtau_corr_pct > 0 ? "+" : ""}${s.m52_xtau_corr_pct}%`;
-        const hex = "0x" + (s.m52_status_flags || 0).toString(16).padStart(2, "0").toUpperCase();
-        document.getElementById("g-flags-txt").textContent = `Flags: ${hex}`;
-        document.getElementById("active-coords-badge").textContent = `${Math.round(s.rpm)} RPM | ${s.load}% Load | TPS ${s.tps}%`;
-      }
-
-      document.getElementById("cov-badge").textContent = `${st.tuned_cells}/${st.total_cells} células`;
-      const tut = st.tutorial;
-      document.querySelectorAll("#phases-row .phase-pill").forEach((el, idx) => {
-        const p = idx + 1;
-        const val = tut && tut.validated_phases ? !!tut.validated_phases[String(p)] : (p < st.phase);
-        el.classList.toggle("done", val);
-        el.classList.toggle("current", p === st.phase);
-      });
-      if (tut) {
-        document.getElementById("tut-title").textContent = `Fase ${tut.phase}/${tut.total_phases}: ${tut.title}`;
-        const subEl = document.getElementById("tut-substep");
-        const subMap = { collect: ["1. COLETANDO", ""], apply_ram: ["2. APLICAR EM RAM", "warn"], validate: ["2. REVALIDANDO", "warn"], done: ["3. CONCLUÍDO", "ok"] };
-        const [sTxt, sCls] = subMap[tut.substep] || ["COLETANDO", ""];
-        subEl.textContent = sTxt;
-        subEl.className = "badge " + (sCls || (tut.converged ? "ok" : ""));
-        document.getElementById("tut-target").textContent = `Alvo: ${tut.target_window}`;
-        document.getElementById("tut-instruction").textContent =
-          tut.substep === "apply_ram"
-            ? `Dados coletados! Erro médio ±${tut.mean_afr_err.toFixed(2)} AFR / ΔVE restante ${tut.max_delta_pct.toFixed(1)}%. Clique em "Aplicar VE em RAM" (ou ligue Auto-Apply RAM) e segure a janela para validar.`
-            : tut.instruction;
-        document.getElementById("tut-bar").style.width = `${Math.min(100, Math.max(0, tut.progress_pct || 0))}%`;
-        document.getElementById("tut-metrics").textContent = `Tempo: ${tut.dwell_sec.toFixed(1)}/${tut.req_dwell_sec.toFixed(0)}s | Células: ${tut.filled_cells}/${tut.req_cells}`;
-        document.getElementById("tut-conv").textContent = `Erro AFR: ±${tut.mean_afr_err.toFixed(2)} | ΔVE máx: ${tut.max_delta_pct.toFixed(1)}%`;
-        const gateEl = document.getElementById("tut-gate");
-        gateEl.textContent = `Gate: ${tut.gate_reason}`;
-        gateEl.className = "badge " + (tut.gate_ok ? "ok" : "warn");
-      }
-
-      const sw = st.itb_switchpoints || {};
-      const swKeys = Object.keys(sw);
-      document.getElementById("itb-switch-box").textContent = swKeys.length
-        ? "ITB Switchpoints (~90% Baro): " + swKeys.map(k => `${k} RPM → ${sw[k]}% TPS`).join(" | ")
-        : "ITB Switchpoints: aguardando amostras ~90% Baro...";
-
-      const tr = st.transcript || [];
-      if (tr.length) {
-        document.getElementById("transcript-box").textContent = tr.map(x => `[${x.t_sec.toFixed(1)}s] [${x.tag}] ${x.text}`).join("\n");
-      }
-
-      renderChangeFeed(st);
-      renderVeGrid(st);
-      renderIgnGrid(st);
-      renderVvtGrid(st);
-      renderPage15Live(st);
-    }
-
-    async function uploadCsv() {
-      const inp = document.getElementById("csv-file");
-      if (!inp.files.length) { alert("Selecione um arquivo .csv primeiro."); return; }
-      const fd = new FormData();
-      fd.append("file", inp.files[0]);
-      const r = await fetch("/api/csv/upload", { method: "POST", body: fd });
-      const data = await r.json();
-      if (!r.ok) { alert("Erro CSV: " + (data.detail || r.status)); return; }
-      document.getElementById("csv-report").textContent =
-        `Arquivo: ${data.filename} (${data.rows_processed} linhas, ${data.tuned_cells}/256 células)\n\n${data.report}`;
-      await refreshStatus();
-    }
-
-    async function analyzeCsvColab() {
-      const box = document.getElementById("csv-report");
-      box.textContent = "Enviando amostra para GPU Worker no Colab (Zero Trust Tailscale)...";
-      try {
-        const res = await api("/api/csv/colab-analyze", "POST", {});
-        box.textContent = `[${res.model} | ${res.elapsed_sec}s | ${res.tokens_per_sec} tok/s]\n\n${res.analysis}`;
-      } catch (e) { box.textContent = "Colab offline/indisponível: " + e.message; }
-    }
-
-    async function refreshStatus() {
-      const st = await api("/api/status");
-      renderStatus(st);
-    }
-
-    function connectWs() {
-      const proto = location.protocol === "https:" ? "wss" : "ws";
-      ws = new WebSocket(`${proto}://${location.host}/ws/telemetry`);
-      const badge = document.getElementById("ws-badge");
-      ws.onopen = () => { badge.textContent = "WS: LIVE"; badge.className = "badge ok"; };
-      ws.onmessage = (ev) => { renderStatus(JSON.parse(ev.data)); };
-      ws.onclose = () => {
-        badge.textContent = "WS: RECONNECT";
-        badge.className = "badge warn";
-        setTimeout(connectWs, 1500);
-      };
-    }
-
-    loadPorts().then(refreshStatus).then(connectWs);
-  </script>
+  <script src="/static/telemetry_motion.js" defer></script>
+  <script src="/static/race_engineer_audio.js" defer></script>
+  <script src="/static/layout_manager.js" defer></script>
 </body>
 </html>
