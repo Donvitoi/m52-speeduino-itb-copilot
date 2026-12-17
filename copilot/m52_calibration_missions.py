@@ -111,6 +111,28 @@ SECTOR_SPECS: Dict[int, Dict[str, Any]] = {
 _CELL_TARGET_SECTORS = (2, 3, 4, 6)
 _WUE_BUCKETS = ("<40", "40-55", "55-70", "70-75")
 
+ALL_TUNING_TARGETS: Tuple[str, ...] = (
+    "ve",
+    "ign",
+    "vvt",
+    "itb_switch",
+    "nl_tps",
+    "charge_temp",
+    "xtau",
+    "ego_delay",
+)
+
+SECTOR_MAP_RELATIONS: Dict[int, Dict[str, Any]] = {
+    0: {"primary": "ve", "maps": ["ve", "itb_switch", "nl_tps"]},
+    1: {"primary": "ve", "maps": ["ve", "charge_temp"]},
+    2: {"primary": "ve", "maps": ["ve", "vvt"]},
+    3: {"primary": "ve", "maps": ["ve", "itb_switch", "nl_tps", "charge_temp"]},
+    4: {"primary": "ego_delay", "maps": ["ve", "ego_delay"]},
+    5: {"primary": "xtau", "maps": ["xtau", "ve"]},
+    6: {"primary": "ign", "maps": ["ign", "vvt", "ve"]},
+    7: {"primary": "ve", "maps": ["ve", "ign", "vvt"]},
+}
+
 
 def _axis_pts(val: float, target: float, lo: float, hi: float, max_pts: float) -> float:
     span = max(1e-6, hi - lo)
@@ -188,11 +210,54 @@ class CalibrationMissionManager:
     def __init__(self) -> None:
         self.ecu_signature: str = ""
         self.page15_writable: bool = False
+        self.active_targets: List[str] = list(ALL_TUNING_TARGETS)
+        self.custom_focus_cell: Optional[Dict[str, Any]] = None
         self.reset_all()
 
     def set_ecu_meta(self, ecu_signature: str, page15_writable: bool) -> None:
         self.ecu_signature = str(ecu_signature or "")
         self.page15_writable = bool(page15_writable)
+
+    def set_active_targets(self, targets: List[str]) -> List[str]:
+        valid_set = set(ALL_TUNING_TARGETS)
+        cleaned = [t for t in targets if t in valid_set]
+        self.active_targets = list(dict.fromkeys(cleaned))
+        return list(self.active_targets)
+
+    def set_focus_cell(self, table_id: str, li: int, ri: int, copilot: Any) -> Dict[str, Any]:
+        if table_id not in ("ve", "ign", "vvt"):
+            raise ValueError(f"Unsupported focus table_id: {table_id!r}")
+        if isinstance(li, bool) or isinstance(ri, bool) or not isinstance(li, int) or not isinstance(ri, int):
+            raise ValueError("li and ri must be integers")
+        mt = copilot.multitable
+        if table_id == "ve":
+            load_bins = copilot.cfg.load_bins
+            rpm_bins = copilot.cfg.rpm_bins
+        elif table_id == "ign":
+            load_bins = mt.ign_load_bins
+            rpm_bins = mt.ign_rpm_bins
+        else:
+            load_bins = mt.vvt_load_bins
+            rpm_bins = mt.vvt_rpm_bins
+        if not (0 <= li < len(load_bins) and 0 <= ri < len(rpm_bins)):
+            raise ValueError(f"Cell out of bounds for {table_id}: ({li}, {ri})")
+        load_bin = float(load_bins[li])
+        rpm_bin = float(rpm_bins[ri])
+        ve_li = min(range(len(copilot.cfg.load_bins)), key=lambda i: abs(copilot.cfg.load_bins[i] - load_bin))
+        ve_ri = min(range(len(copilot.cfg.rpm_bins)), key=lambda i: abs(copilot.cfg.rpm_bins[i] - rpm_bin))
+        self.custom_focus_cell = {
+            "table_id": table_id,
+            "load_idx": li,
+            "rpm_idx": ri,
+            "ve_load_idx": ve_li,
+            "ve_rpm_idx": ve_ri,
+            "load_bin": load_bin,
+            "rpm_bin": rpm_bin,
+        }
+        return dict(self.custom_focus_cell)
+
+    def clear_focus_cell(self) -> None:
+        self.custom_focus_cell = None
 
     def reset_all(self) -> None:
         self.current_sector: int = 0
@@ -245,12 +310,14 @@ class CalibrationMissionManager:
         self.recent_batt: Deque[float] = deque(maxlen=200)
         self.recent_adv: Deque[float] = deque(maxlen=200)
         self.debug_history: Deque[Dict[str, Any]] = deque(maxlen=200)
+        self.custom_focus_cell = None
 
     def select_sector(self, sector_id: int) -> None:
         if isinstance(sector_id, bool) or not isinstance(sector_id, int) or not (0 <= sector_id <= 6):
             raise ValueError(f"sector_id must be integer 0..6, got {sector_id!r}")
         self.current_sector = sector_id
         self.out_of_zone_sec = 0.0
+        self.custom_focus_cell = None
         if sector_id == 1:
             self._wue_started_warm = None
 
@@ -407,21 +474,191 @@ class CalibrationMissionManager:
         t_lo, t_hi = spec["tps_range"]
         l_lo, l_hi = spec["load_range"]
         req_hold = self._req_hold(sid, s)
+        cf = self.custom_focus_cell
+        eff_tcell = (
+            {
+                "load_idx": cf["ve_load_idx"],
+                "rpm_idx": cf["ve_rpm_idx"],
+                "load_bin": cf["load_bin"],
+                "rpm_bin": cf["rpm_bin"],
+                "table_id": cf["table_id"],
+                "custom": True,
+            }
+            if cf is not None
+            else tcell
+        )
         return {
-            "label": spec["title"],
-            "target_rpm": tcell["rpm_bin"] if tcell else 0.5 * (r_lo + r_hi),
+            "label": (
+                f"Célula Alvo ({cf['table_id'].upper()} {int(cf['load_bin'])}%@{int(cf['rpm_bin'])})"
+                if cf is not None
+                else spec["title"]
+            ),
+            "target_rpm": eff_tcell["rpm_bin"] if eff_tcell else 0.5 * (r_lo + r_hi),
             "rpm_min": r_lo,
             "rpm_max": r_hi,
             "target_tps": 0.5 * (t_lo + t_hi),
             "tps_min": t_lo,
             "tps_max": t_hi,
-            "target_load": tcell["load_bin"] if tcell else 0.5 * (l_lo + l_hi),
+            "target_load": eff_tcell["load_bin"] if eff_tcell else 0.5 * (l_lo + l_hi),
             "load_min": l_lo,
             "load_max": l_hi,
             "target_gear": spec["target_gear"],
             "hold_seconds": req_hold,
             "hold_progress_sec": round(self.hold_progress_sec[sid], 2),
-            "target_cell": tcell,
+            "target_cell": eff_tcell,
+            "custom_focus": cf is not None,
+        }
+
+    def _build_map_sync(self, sid: int, copilot: Optional[Any]) -> Dict[str, Any]:
+        spec = SECTOR_SPECS[sid]
+        rel = SECTOR_MAP_RELATIONS.get(sid, {"primary": "ve", "maps": ["ve"]})
+        highlighted = list(rel["maps"])
+        active_set = set(self.active_targets)
+        primary = rel["primary"]
+        if active_set:
+            if primary not in active_set:
+                in_sec = [m for m in highlighted if m in active_set]
+                primary = in_sec[0] if in_sec else self.active_targets[0]
+
+        l_lo, l_hi = spec["load_range"]
+        r_lo, r_hi = spec["rpm_range"]
+        roi: Dict[str, Any] = {
+            "load_min": l_lo,
+            "load_max": l_hi,
+            "rpm_min": r_lo,
+            "rpm_max": r_hi,
+            "total_cells": 0,
+            "converged_cells": 0,
+            "collecting_cells": 0,
+            "stuck_cells": 0,
+            "pending_cells": 0,
+            "progress_pct": 0.0,
+            "cell_states": {},
+        }
+        ign_roi: Dict[str, Any] = {
+            "load_min": l_lo,
+            "load_max": l_hi,
+            "rpm_min": r_lo,
+            "rpm_max": r_hi,
+            "total_cells": 0,
+            "converged_cells": 0,
+            "collecting_cells": 0,
+            "stuck_cells": 0,
+            "pending_cells": 0,
+            "progress_pct": 0.0,
+            "cell_states": {},
+        }
+        vvt_roi: Dict[str, Any] = {
+            "load_min": 40.0 if sid == 6 else l_lo,
+            "load_max": 100.0 if sid == 6 else l_hi,
+            "rpm_min": 1400.0 if sid == 6 else r_lo,
+            "rpm_max": 4900.0 if sid == 6 else r_hi,
+            "total_cells": 0,
+            "converged_cells": 0,
+            "stuck_cells": 0,
+            "cell_states": {},
+        }
+
+        if copilot is not None:
+            min_samp = int(copilot.cfg.min_samples_cell)
+            max_d = float(copilot.cfg.max_converged_ve_delta_pct)
+            if 1 <= sid <= 6:
+                for li, lv in enumerate(copilot.cfg.load_bins):
+                    if not (l_lo <= lv <= l_hi):
+                        continue
+                    for ri, rv in enumerate(copilot.cfg.rpm_bins):
+                        if not (r_lo <= rv <= r_hi):
+                            continue
+                        key = f"{li}:{ri}"
+                        roi["total_cells"] += 1
+                        if self.cell_stuck_sec[li][ri] >= 6.0:
+                            st_lbl = "stuck"
+                            roi["stuck_cells"] += 1
+                        elif sid == 4:
+                            ec = self.ego_cell_cnt[li][ri]
+                            if ec >= 20:
+                                st_lbl = "converged"
+                                roi["converged_cells"] += 1
+                            elif ec > 0:
+                                st_lbl = "collecting"
+                                roi["collecting_cells"] += 1
+                            else:
+                                st_lbl = "pending"
+                                roi["pending_cells"] += 1
+                        else:
+                            cnt = copilot.sample_cnt[li][ri]
+                            ws = copilot.weight_sum[li][ri]
+                            if cnt >= min_samp and ws > 0.0:
+                                mult = copilot.ratio_wsum[li][ri] / ws
+                                t_ve = float(copilot.base_ve_table[li][ri]) * mult
+                                c_ve = max(1.0, float(copilot.current_ve_table[li][ri]))
+                                if abs((t_ve - c_ve) / c_ve) * 100.0 <= max_d:
+                                    st_lbl = "converged"
+                                    roi["converged_cells"] += 1
+                                else:
+                                    st_lbl = "collecting"
+                                    roi["collecting_cells"] += 1
+                            elif cnt > 0:
+                                st_lbl = "collecting"
+                                roi["collecting_cells"] += 1
+                            else:
+                                st_lbl = "pending"
+                                roi["pending_cells"] += 1
+                        roi["cell_states"][key] = st_lbl
+                if roi["total_cells"] > 0:
+                    roi["progress_pct"] = round((roi["converged_cells"] / roi["total_cells"]) * 100.0, 1)
+
+            mt = copilot.multitable
+            if 1 <= sid <= 6:
+                for li, lv in enumerate(mt.ign_load_bins):
+                    if not (l_lo <= lv <= l_hi):
+                        continue
+                    for ri, rv in enumerate(mt.ign_rpm_bins):
+                        if not (r_lo <= rv <= r_hi):
+                            continue
+                        key = f"{li}:{ri}"
+                        ign_roi["total_cells"] += 1
+                        if mt.ign_knock_hits[li][ri] > 0 or (lv >= 85.0 and mt.ign_table[li][ri] > 28):
+                            st_lbl = "stuck"
+                            ign_roi["stuck_cells"] += 1
+                        elif mt.ign_visits[li][ri] >= 10:
+                            st_lbl = "converged"
+                            ign_roi["converged_cells"] += 1
+                        elif mt.ign_visits[li][ri] > 0:
+                            st_lbl = "collecting"
+                            ign_roi["collecting_cells"] += 1
+                        else:
+                            st_lbl = "pending"
+                            ign_roi["pending_cells"] += 1
+                        ign_roi["cell_states"][key] = st_lbl
+                if ign_roi["total_cells"] > 0:
+                    ign_roi["progress_pct"] = round((ign_roi["converged_cells"] / ign_roi["total_cells"]) * 100.0, 1)
+
+            for li, lv in enumerate(mt.vvt_load_bins):
+                for ri, rv in enumerate(mt.vvt_rpm_bins):
+                    bad_hits = mt.vvt_idle_on_hits[li][ri] + mt.vvt_hi_on_hits[li][ri]
+                    in_vvt_roi = (1400.0 <= rv <= 4900.0 and lv >= 40.0) if sid == 6 else (l_lo <= lv <= l_hi and r_lo <= rv <= r_hi)
+                    if bad_hits >= 5 and mt.vvt_table[li][ri] > 0.0:
+                        vvt_roi["cell_states"][f"{li}:{ri}"] = "stuck"
+                        vvt_roi["stuck_cells"] += 1
+                        vvt_roi["total_cells"] += 1
+                    elif in_vvt_roi and sid in (2, 3, 6):
+                        vvt_roi["total_cells"] += 1
+                        if (sid == 2 and mt.vvt_table[li][ri] == 0.0) or (sid == 6 and mt.vvt_table[li][ri] > 0.0):
+                            vvt_roi["cell_states"][f"{li}:{ri}"] = "converged"
+                            vvt_roi["converged_cells"] += 1
+                        else:
+                            vvt_roi["cell_states"][f"{li}:{ri}"] = "pending"
+
+        return {
+            "primary_map": primary,
+            "highlighted_maps": highlighted,
+            "active_targets": list(self.active_targets),
+            "sector_maps": {str(k): list(v["maps"]) for k, v in SECTOR_MAP_RELATIONS.items()},
+            "custom_focus_cell": dict(self.custom_focus_cell) if self.custom_focus_cell is not None else None,
+            "roi": roi,
+            "ign_roi": ign_roi,
+            "vvt_roi": vvt_roi,
         }
 
     def _evaluate_sector(self, sid: int, s: Optional[Any], copilot: Any, alerts_now: Dict[str, bool]) -> Tuple[bool, Dict[str, Any]]:
@@ -1117,6 +1354,7 @@ class CalibrationMissionManager:
             "root_causes": root_causes,
             "debug_history": list(self.debug_history)[-20:],
             "final_checklist": final_checklist,
+            "map_sync": self._build_map_sync(sid, copilot),
         }
 
 

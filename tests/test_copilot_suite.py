@@ -6016,6 +6016,266 @@ def test_c4_t6_koeo_checklist_doc_completeness() -> None:
     print("[PASS] C4-T6: docs/KOEO_ZERO_STIM_CHECKLIST.md completeness & negative check")
 
 
+def test_v61_guided_sim_autotuner_scope_and_roi() -> None:
+    import asyncio
+    import json
+    import shutil
+    import subprocess
+    import tempfile
+    import time
+    from fastapi.testclient import TestClient
+
+    from copilot.m52_copilot_engine import EngineConfig, M52TunerCoPilot, TelemetrySample
+    from copilot.speeduino_protocol import SimulatedSpeeduinoECU, SpeeduinoCRCClient
+    from copilot.web_app import app, controller
+
+    # 1) Guided simulator end-to-end progression across ALL 7 sectors (0 -> 7)
+    sim = SimulatedSpeeduinoECU(scenario="guided_autotune_fast")
+    cli = SpeeduinoCRCClient(port="sim://m52-guided-fast", sim_ecu=sim)
+    cli.open()
+    _, prod = cli.ping_signature()
+    ve, rpm_b, load_b = cli.read_ve_page()
+    ign, ign_r, ign_l = cli.read_ign_page()
+    vvt, vvt_r, vvt_l = cli.read_vvt_page()
+    p15 = cli.read_m52_page15()
+
+    cp = M52TunerCoPilot(cfg=EngineConfig(), voice_enabled=False)
+    cp.load_ve_table(ve, rpm_bins=rpm_b, load_bins=load_b)
+    cp.multitable.load_tables(
+        page15_cfg=p15,
+        page15_writable=True,
+        ign_table=ign,
+        ign_rpm_bins=[float(x) for x in ign_r],
+        ign_load_bins=ign_l,
+        vvt_table=vvt,
+        vvt_rpm_bins=[float(x) for x in vvt_r],
+        vvt_load_bins=vvt_l,
+    )
+    cp.set_ecu_meta(prod, True)
+
+    t = 0.0
+    last_apply_t = -10.0
+    ram_writes = 0
+    seen_sectors = set()
+    lean_danger_seen = False
+    for _ in range(2000):
+        t += 0.15
+        msnap = cp.missions.snapshot_state(cp)
+        seen_sectors.add(msnap["current_sector"])
+        if msnap["current_sector"] == 7:
+            break
+        sim.update_guided_state(msnap, sim_t=t)
+        s = cli.read_live_data(t)
+        cp.process_sample(s)
+        if cp._last_lean_danger:
+            lean_danger_seen = True
+        if t - last_apply_t >= 1.5:
+            target_ve, changes, _ = cp.compute_target_ve_table()
+            if changes:
+                cli.write_ve_table_ram(target_ve)
+                cp.apply_ve_to_local_state(target_ve, label="Auto-RAM VE", reset_validation=False)
+                ram_writes += 1
+            last_apply_t = t
+
+    final_snap = cp.missions.snapshot_state(cp)
+    assert final_snap["current_sector"] == 7, f"Expected Sector 7, got {final_snap['current_sector']}"
+    assert final_snap["final_checklist"]["all_sectors_complete"] is True
+    assert final_snap["final_checklist"]["auto_burn"] is False
+    assert seen_sectors == {0, 1, 2, 3, 4, 5, 6, 7}, f"Missing sectors: {seen_sectors}"
+    assert ram_writes >= 5, f"Expected real VE RAM updates in guided sim, got {ram_writes}"
+    assert sim.burn_count == 0, "Guided sim must NEVER auto-burn EEPROM"
+    assert lean_danger_seen is False, "Guided safe demo must not trigger lean_danger"
+    cli.close()
+
+    # 2) WebApp API: /api/ports profiles, Auto-Tuner OFF by default on classic connect,
+    #    ON on guided connect, granular tuning_targets enforcement, and interactive focus-cell ROI
+    with TestClient(app) as client:
+        r_ports = client.get("/api/ports")
+        assert r_ports.status_code == 200
+        devs = [p["device"] for p in r_ports.json()["ports"]]
+        assert "sim://m52-guided" in devs
+        assert "sim://m52-guided-fast" in devs
+        assert "sim://m52" in devs
+
+        # Classic sim://m52 connects in Monitoring Mode (Auto-Tuner OFF, Live Auto-Apply OFF)
+        r_conn = client.post("/api/connect", json={"port": "sim://m52"})
+        assert r_conn.status_code == 200
+        st = r_conn.json()["status"]
+        assert st["autotuner_enabled"] is False, "Connect on classic/real ECU must start with Auto-Tuner OFF"
+        assert st["live_auto_apply"] is False
+        assert st["auto_burn"] is False
+
+        # Invalid preset / target rejected (400)
+        assert client.post("/api/autotuner/config", json={"preset": "nope"}).status_code == 400
+        assert client.post("/api/autotuner/config", json={"targets": ["bad_map"]}).status_code == 400
+
+        # Granular target isolation: select ONLY xtau -> VE, Ign, VANOS, and ITB Switch must NOT be written
+        r_cfg = client.post(
+            "/api/autotuner/config",
+            json={"preset": "xtau_only", "enabled": True, "live_auto_apply": True},
+        )
+        assert r_cfg.status_code == 200
+        cfg_d = r_cfg.json()
+        assert cfg_d["autotuner_enabled"] is True
+        assert cfg_d["live_auto_apply"] is True
+        assert cfg_d["tuning_targets"] == ["xtau"]
+
+        with controller._state_lock:
+            sim_ecu = controller.client.sim_ecu
+            assert sim_ecu is not None
+            before_ve = bytes(sim_ecu.page2_ram)
+            before_ign = bytes(sim_ecu.page3_ram)
+            before_vvt = bytes(sim_ecu.page7_ram)
+            before_itb = list(controller.copilot.multitable.page15_cfg.itb_switch_tps_pct)
+            # Inject pending observations across VE, Ign, ITB Switch AND X-Tau simultaneously
+            controller.copilot.sample_cnt[4][4] = 25
+            controller.copilot.weight_sum[4][4] = 25.0
+            controller.copilot.ratio_wsum[4][4] = 25.0 * 1.06
+            controller.copilot.multitable.ign_knock_hits[8][8] = 3
+            for _ in range(12):
+                controller.copilot.multitable.itb_hits[2].append(28.0)
+                controller.copilot.multitable.xtau_clt_tipin[2].append(1.2)
+            controller.copilot.last_sample = TelemetrySample(
+                t_sec=10.0, rpm=3000.0, map_kpa=60.0, baro_kpa=92.0, tps=18.0,
+                afr=14.7, afr_target=14.7, clt=85.0, iat=33.0, load=50.0,
+                ve_current=60.0, pw_ms=4.0, free_ram_bytes=700, has_sync=True,
+            )
+            controller._last_sample_mono = time.monotonic()
+
+        writes = asyncio.run(controller._run_live_auto_apply_tick(force=True))
+        assert writes == 1, f"Expected exactly 1 RAM write (Page 15 xtau only), got {writes}"
+        with controller._state_lock:
+            assert bytes(sim_ecu.page2_ram) == before_ve, "VE Page 2 must NOT be touched when only xtau is selected"
+            assert bytes(sim_ecu.page3_ram) == before_ign, "Ign Page 3 must NOT be touched when only xtau is selected"
+            assert bytes(sim_ecu.page7_ram) == before_vvt, "VVT Page 7 must NOT be touched when only xtau is selected"
+            assert list(controller.copilot.multitable.page15_cfg.itb_switch_tps_pct) == before_itb, (
+                "ITB Switchpoint must NOT be modified when only xtau is selected"
+            )
+            assert 15 in controller.dirty_pages and 2 not in controller.dirty_pages and 3 not in controller.dirty_pages
+
+        # Turning Auto-Tuner OFF immediately disables live_auto_apply too
+        r_off = client.post("/api/autotuner/config", json={"enabled": False})
+        assert r_off.status_code == 200
+        assert r_off.json()["autotuner_enabled"] is False
+        assert r_off.json()["live_auto_apply"] is False
+
+        # Preset monitor_only clears targets and forces OFF
+        r_mon = client.post("/api/autotuner/config", json={"preset": "monitor_only"})
+        assert r_mon.status_code == 200
+        assert r_mon.json()["tuning_targets"] == []
+        assert r_mon.json()["autotuner_enabled"] is False
+
+        # Interactive ROI & Click-to-Guide (focus-cell) + guided sim steering
+        r_g = client.post("/api/connect", json={"port": "sim://m52-guided-fast"})
+        assert r_g.status_code == 200
+        st_g = r_g.json()["status"]
+        assert st_g["autotuner_enabled"] is True
+        assert st_g["live_auto_apply"] is True
+        assert st_g["sim_profile"] == "guided_autotune_fast"
+        assert "map_sync" in st_g["missions"]
+
+        # Select Sector 3 and verify non-empty VE ROI cell_states
+        r_s3 = client.post("/api/missions/select-sector", json={"sector_id": 3})
+        assert r_s3.status_code == 200
+        ms3 = r_s3.json()["missions"]["map_sync"]
+        assert ms3["primary_map"] == "ve"
+        assert ms3["roi"]["total_cells"] >= 6
+        assert len(ms3["roi"]["cell_states"]) == ms3["roi"]["total_cells"]
+
+        # Pin custom focus cell [8, 7] (Load 56%, RPM 3000) and verify target_zone + guided sim steering
+        r_fc = client.post("/api/missions/focus-cell", json={"table_id": "ve", "li": 8, "ri": 7, "clear": False})
+        assert r_fc.status_code == 200
+        m_fc = r_fc.json()["missions"]
+        assert m_fc["map_sync"]["custom_focus_cell"]["load_idx"] == 8
+        assert m_fc["map_sync"]["custom_focus_cell"]["rpm_idx"] == 7
+        assert m_fc["target_zone"]["custom_focus"] is True
+        assert abs(m_fc["target_zone"]["target_rpm"] - 3000.0) < 1.0
+        assert abs(m_fc["target_zone"]["target_load"] - 56.0) < 1.0
+
+        # Out-of-bounds focus cell rejected (400)
+        assert client.post("/api/missions/focus-cell", json={"table_id": "ve", "li": 99, "ri": 0}).status_code == 400
+
+        # Clear custom focus cell
+        r_clr = client.post("/api/missions/focus-cell", json={"table_id": "ve", "clear": True})
+        assert r_clr.status_code == 200
+        assert r_clr.json()["missions"]["map_sync"]["custom_focus_cell"] is None
+
+        client.post("/api/disconnect")
+
+    # 3) SpiderMonkey (gjs) runtime check: Auto-Tuner OFF suppresses coaching speech while P0 safety still fires
+    gjs = shutil.which("gjs")
+    if gjs:
+        audio_js = str((ROOT_DIR / "copilot" / "static" / "race_engineer_audio.js").resolve())
+        script = f"""
+const GLib = imports.gi.GLib;
+function read(p){{ return new TextDecoder().decode(GLib.file_get_contents(p)[1]); }}
+const winL = new Map();
+const spoken = [];
+let nowVal = 10000;
+globalThis.performance = {{ now: () => nowVal }};
+globalThis.setTimeout = (fn) => {{ fn(); return 1; }};
+globalThis.clearTimeout = () => {{}};
+globalThis.CustomEvent = function(t, o){{ this.type = t; this.detail = o && o.detail; }};
+globalThis.SpeechSynthesisUtterance = function(txt){{ this.text = txt; }};
+globalThis.speechSynthesis = {{
+  getVoices: () => [{{ lang: 'pt-BR', localService: true }}],
+  speak: u => {{ spoken.push(u.text); if (u.onend) u.onend(); }},
+  cancel(){{}}, addEventListener(){{}}, removeEventListener(){{}},
+}};
+globalThis.localStorage = {{ getItem: () => null, setItem: () => {{}} }};
+globalThis.document = {{
+  readyState: 'complete', hidden: false,
+  getElementById: () => null,
+  querySelectorAll: () => [],
+  addEventListener(){{}}, removeEventListener(){{}},
+}};
+globalThis.window = globalThis;
+globalThis.window.addEventListener = (e, fn) => {{ if (!winL.has(e)) winL.set(e, []); winL.get(e).push(fn); }};
+globalThis.window.removeEventListener = () => {{}};
+globalThis.window.dispatchEvent = ev => (winL.get(ev.type)||[]).slice().forEach(fn => fn(ev));
+new Function(read({json.dumps(audio_js)}))();
+
+// Seed baseline in Monitoring Mode (autotuner_enabled: false)
+const base = {{
+  connected: true, autotuner_enabled: false, ram_write_count: 0, burn_count: 0,
+  alerts: {{}}, latest: {{ clt: 85, free_ram_bytes: 700, battery_v: 13.8 }},
+  missions: {{ current_sector: 2, completed_sectors: [0,1], streak_sec: 0, sync_score: 50,
+    active_cell: {{ in_target_zone: false }}, persistence: {{ status: 'tracking' }},
+    target_zone: {{ target_rpm: 850, target_gear: 'N', hold_seconds: 15 }} }}
+}};
+window.dispatchEvent(new CustomEvent('cockpit:telemetry', {{ detail: {{ state: base, prevConnected: true }} }}));
+spoken.length = 0;
+
+// Sector change while Auto-Tuner OFF -> MUST NOT speak coaching!
+nowVal += 15000;
+const s3 = JSON.parse(JSON.stringify(base));
+s3.missions.current_sector = 3;
+s3.missions.target_zone.target_rpm = 3000;
+s3.missions.active_cell.in_target_zone = true;
+window.dispatchEvent(new CustomEvent('cockpit:telemetry', {{ detail: {{ state: s3, prevConnected: true }} }}));
+if (spoken.length !== 0) throw new Error('Coaching spoken while autotuner_enabled=false: ' + JSON.stringify(spoken));
+
+// Critical P0 overheat while Auto-Tuner OFF -> MUST STILL SPEAK safety alert!
+nowVal += 15000;
+const crit = JSON.parse(JSON.stringify(s3));
+crit.alerts.overheat_critical = true;
+crit.latest.clt = 105;
+window.dispatchEvent(new CustomEvent('cockpit:telemetry', {{ detail: {{ state: crit, prevConnected: true }} }}));
+if (!spoken.some(x => x.includes('105'))) throw new Error('Critical overheat silenced in Monitor Mode: ' + JSON.stringify(spoken));
+print('GJS_V61_OK');
+"""
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as tf:
+            tf.write(script)
+            tf_path = tf.name
+        try:
+            res = subprocess.run([gjs, tf_path], capture_output=True, text=True, timeout=15)
+            assert res.returncode == 0 and "GJS_V61_OK" in res.stdout, f"gjs v6.1 check failed: {res.stdout}\n{res.stderr}"
+        finally:
+            Path(tf_path).unlink(missing_ok=True)
+
+    print("[PASS] V6.1: guided sim (0->7), Auto-Tuner OFF default, granular map scope, ROI focus-cell & Monitor safety audio")
+
+
 if __name__ == "__main__":
     test_safety_alerts_and_cutoff_suppression()
     test_crc32_ram_clamp_snapshot_undo_and_manual_burn()
@@ -6065,4 +6325,5 @@ if __name__ == "__main__":
     test_c4_t4_preflight_fail_closed_negatives()
     test_c4_t5_zero_trust_allowlist_and_secret_blocking()
     test_c4_t6_koeo_checklist_doc_completeness()
+    test_v61_guided_sim_autotuner_scope_and_roi()
     print("\nALL PHASE 2+ MULTI-TABLE CO-PILOT SUITE TESTS PASSED!")

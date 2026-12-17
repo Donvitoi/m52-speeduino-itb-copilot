@@ -95,6 +95,29 @@
     reset_prevent_ok: "ResetPrevent",
   };
 
+  const SCOPE_TARGET_META = [
+    { target: "ve", chkId: "scope-chk-ve", badgeId: "scope-badge-ve", panelId: "ve" },
+    { target: "ign", chkId: "scope-chk-ign", badgeId: "scope-badge-ign", panelId: "ign" },
+    { target: "vvt", chkId: "scope-chk-vvt", badgeId: "scope-badge-vvt", panelId: "vvt" },
+    { target: "itb_switch", chkId: "scope-chk-itb", badgeId: "scope-badge-itb", panelId: "itb_switch" },
+    { target: "nl_tps", chkId: "scope-chk-nltps", badgeId: "scope-badge-nltps", panelId: "nl_tps" },
+    { target: "charge_temp", chkId: "scope-chk-ct", badgeId: "scope-badge-ct", panelId: "charge_temp" },
+    { target: "xtau", chkId: "scope-chk-xtau", badgeId: "scope-badge-xtau", panelId: "xtau" },
+    { target: "ego_delay", chkId: "scope-chk-ego", badgeId: "scope-badge-ego", panelId: "ego_delay" },
+  ];
+
+  const TARGET_PRESET_MAP = {
+    all: ["ve", "ign", "vvt", "itb_switch", "nl_tps", "charge_temp", "xtau", "ego_delay"],
+    ve_only: ["ve"],
+    ign_only: ["ign"],
+    vanos_only: ["vvt"],
+    itb_ct: ["itb_switch", "nl_tps", "charge_temp"],
+    xtau_only: ["xtau"],
+    ego_only: ["ego_delay"],
+    page15_only: ["itb_switch", "nl_tps", "charge_temp", "xtau", "ego_delay"],
+    monitor_only: [],
+  };
+
   window.M52Cockpit = window.M52Cockpit || {};
 
   let currentTheme = "gt";
@@ -784,15 +807,47 @@
     if (tableId === "vvt") {
       const tBtn = byId("vvt-btn-toggle");
       const sBtn = byId("vvt-btn-set");
+      const gBtn = byId("vvt-btn-guide");
       if (tBtn) tBtn.disabled = locked;
       if (sBtn) sBtn.disabled = locked;
+      if (gBtn) gBtn.disabled = false;
     } else {
       const mBtn = byId(tableId + "-btn-minus");
       const pBtn = byId(tableId + "-btn-plus");
       const sBtn = byId(tableId + "-btn-set");
+      const gBtn = byId(tableId + "-btn-guide");
       if (mBtn) mBtn.disabled = locked;
       if (pBtn) pBtn.disabled = locked;
       if (sBtn) sBtn.disabled = locked;
+      if (gBtn) gBtn.disabled = false;
+    }
+  }
+
+  function scrollToMapPanel(panelId) {
+    if (!panelId) return;
+    const panel = document.querySelector('#maps-workspace .map-panel[data-panel-id="' + panelId + '"]');
+    if (!panel) return;
+    if (typeof panel.scrollIntoView === "function") {
+      panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+    panel.classList.remove("panel-focus-pulse");
+    void panel.offsetWidth;
+    panel.classList.add("panel-focus-pulse");
+  }
+
+  async function guideToSelectedCell(tableId) {
+    const sel = selectedCell[tableId];
+    if (!sel) return;
+    try {
+      await api("/api/missions/focus-cell", "POST", {
+        table_id: tableId,
+        li: sel.li,
+        ri: sel.ri,
+        clear: false,
+      });
+      await refreshStatus();
+    } catch (err) {
+      showGlobalError("Alvo: " + err.message);
     }
   }
 
@@ -902,6 +957,26 @@
     const tcell = tzone.target_cell || null;
     const pers = missions.persistence || {};
     const stuck = (pers.status === "insisting" || pers.status === "debug_active") ? pers.stuck_cell : null;
+    const mapSync = missions.map_sync || {};
+    const roi = mapSync.roi || {};
+    const cellStates = roi.cell_states || {};
+    const customFocus = mapSync.custom_focus_cell || null;
+    const autoOn = st.autotuner_enabled !== false;
+
+    rpmBins.forEach((r, ri) => {
+      const th = byId("ve-th-r-" + ri);
+      if (!th) return;
+      const inR = autoOn && Number.isFinite(roi.rpm_min) && Number(r) >= roi.rpm_min && Number(r) <= roi.rpm_max && (roi.total_cells || 0) > 0;
+      th.classList.toggle("axis-live", act[1] === ri);
+      th.classList.toggle("axis-roi", inR);
+    });
+    loadBins.forEach((l, li) => {
+      const th = byId("ve-th-l-" + li);
+      if (!th) return;
+      const inL = autoOn && Number.isFinite(roi.load_min) && Number(l) >= roi.load_min && Number(l) <= roi.load_max && (roi.total_cells || 0) > 0;
+      th.classList.toggle("axis-live", act[0] === li);
+      th.classList.toggle("axis-roi", inL);
+    });
 
     for (let li = 0; li < loadBins.length; li++) {
       const loadVal = Number(loadBins[li]);
@@ -914,15 +989,29 @@
         const v = (cur[li] && cur[li][ri]) ?? 0;
         const p = (prop[li] && prop[li][ri]) ?? v;
         const c = (cnt[li] && cnt[li][ri]) ?? 0;
+        const rState = autoOn ? (cellStates[li + ":" + ri] || "") : "";
+        const isCustom = Boolean(customFocus && customFocus.ve_load_idx === li && customFocus.ve_rpm_idx === ri);
 
         flashIfChanged(td, "ve:" + li + ":" + ri, v);
         td.classList.toggle("active-cell", act[0] === li && act[1] === ri);
         td.classList.toggle("selected-cell", Boolean(sel && sel.li === li && sel.ri === ri));
-        td.classList.toggle("target-cell", Boolean(tcell && tcell.load_idx === li && tcell.rpm_idx === ri));
+        td.classList.toggle("target-cell", autoOn && Boolean(tcell && tcell.load_idx === li && tcell.rpm_idx === ri));
         const isStuck = Boolean(stuck && stuck.load_idx === li && stuck.rpm_idx === ri);
         td.classList.toggle("stuck-cell", isStuck);
-        td.classList.toggle("sector-region-cell", inLoadReg && inRpmReg);
-        td.title = isStuck ? "Célula não convergindo — clique para abrir Debug/AI Tuner" : "";
+        td.classList.toggle("sector-region-cell", autoOn && inLoadReg && inRpmReg);
+        td.classList.toggle("roi-pending", rState === "pending");
+        td.classList.toggle("roi-collecting", rState === "collecting");
+        td.classList.toggle("roi-converged", rState === "converged");
+        td.classList.toggle("custom-focus-cell", isCustom);
+        if (isStuck) {
+          td.title = "Célula não convergindo — clique para abrir Debug/AI Tuner";
+        } else if (isCustom) {
+          td.title = "Célula Alvo Fixada (" + Math.round(loadVal) + "% @ " + Math.round(rpmVal) + " RPM)";
+        } else if (rState) {
+          td.title = "ROI Setor " + (missions.current_sector ?? 0) + " • " + rState.toUpperCase() + " (" + c + " amostras) — clique p/ editar ou Guiar até Célula";
+        } else {
+          td.title = "VE [" + Math.round(loadVal) + "% @ " + Math.round(rpmVal) + " RPM] • " + c + " amostras";
+        }
 
         if (activeInlineEdit && activeInlineEdit.tableId === "ve" && activeInlineEdit.li === li && activeInlineEdit.ri === ri) {
           continue;
@@ -972,6 +1061,28 @@
     const knocks = ign.knock_hits || [];
     const act = ign.active_cell || [-1, -1];
     const sel = selectedCell.ign;
+    const missions = st.missions || {};
+    const mapSync = missions.map_sync || {};
+    const ignRoi = mapSync.ign_roi || {};
+    const ignStates = ignRoi.cell_states || {};
+    const customFocus = mapSync.custom_focus_cell || null;
+    const autoOn = st.autotuner_enabled !== false;
+
+    rpmBins.forEach((r, ri) => {
+      const th = byId("ign-th-r-" + ri);
+      if (!th) return;
+      const inR = autoOn && Number.isFinite(ignRoi.rpm_min) && Number(r) >= ignRoi.rpm_min && Number(r) <= ignRoi.rpm_max && (ignRoi.total_cells || 0) > 0;
+      th.classList.toggle("axis-live", act[1] === ri);
+      th.classList.toggle("axis-roi", inR);
+    });
+    loadBins.forEach((l, li) => {
+      const th = byId("ign-th-l-" + li);
+      if (!th) return;
+      const inL = autoOn && Number.isFinite(ignRoi.load_min) && Number(l) >= ignRoi.load_min && Number(l) <= ignRoi.load_max && (ignRoi.total_cells || 0) > 0;
+      th.classList.toggle("axis-live", act[0] === li);
+      th.classList.toggle("axis-roi", inL);
+    });
+
     for (let li = 0; li < loadBins.length; li++) {
       for (let ri = 0; ri < rpmBins.length; ri++) {
         const td = byId("ign-c-" + li + "-" + ri);
@@ -979,11 +1090,18 @@
         const v = (cur[li] && cur[li][ri]) ?? 0;
         const p = (prop[li] && prop[li][ri]) ?? v;
         const kh = (knocks[li] && knocks[li][ri]) ?? 0;
+        const rState = autoOn ? (ignStates[li + ":" + ri] || "") : "";
+        const isCustom = Boolean(customFocus && customFocus.table_id === "ign" && customFocus.load_idx === li && customFocus.rpm_idx === ri);
 
         flashIfChanged(td, "ign:" + li + ":" + ri, v);
         td.classList.toggle("active-cell", act[0] === li && act[1] === ri);
         td.classList.toggle("selected-cell", Boolean(sel && sel.li === li && sel.ri === ri));
         td.classList.toggle("wot-cap", loadBins[li] >= 85);
+        td.classList.toggle("roi-pending", rState === "pending");
+        td.classList.toggle("roi-collecting", rState === "collecting");
+        td.classList.toggle("roi-converged", rState === "converged");
+        td.classList.toggle("stuck-cell", rState === "stuck" || kh > 0);
+        td.classList.toggle("custom-focus-cell", isCustom);
 
         if (activeInlineEdit && activeInlineEdit.tableId === "ign" && activeInlineEdit.li === li && activeInlineEdit.ri === ri) {
           continue;
@@ -1033,15 +1151,37 @@
     const prop = vvt.proposed || [];
     const act = vvt.active_cell || [-1, -1];
     const sel = selectedCell.vvt;
+    const missions = st.missions || {};
+    const mapSync = missions.map_sync || {};
+    const vvtRoi = mapSync.vvt_roi || {};
+    const vvtStates = vvtRoi.cell_states || {};
+    const customFocus = mapSync.custom_focus_cell || null;
+    const autoOn = st.autotuner_enabled !== false;
+
+    rpmBins.forEach((r, ri) => {
+      const th = byId("vvt-th-r-" + ri);
+      if (th) th.classList.toggle("axis-live", act[1] === ri);
+    });
+    loadBins.forEach((l, li) => {
+      const th = byId("vvt-th-l-" + li);
+      if (th) th.classList.toggle("axis-live", act[0] === li);
+    });
+
     for (let li = 0; li < loadBins.length; li++) {
       for (let ri = 0; ri < rpmBins.length; ri++) {
         const td = byId("vvt-c-" + li + "-" + ri);
         if (!td) continue;
         const v = (cur[li] && cur[li][ri]) ?? 0;
         const p = (prop[li] && prop[li][ri]) ?? v;
+        const rState = autoOn ? (vvtStates[li + ":" + ri] || "") : "";
+        const isCustom = Boolean(customFocus && customFocus.table_id === "vvt" && customFocus.load_idx === li && customFocus.rpm_idx === ri);
         flashIfChanged(td, "vvt:" + li + ":" + ri, v);
         td.classList.toggle("active-cell", act[0] === li && act[1] === ri);
         td.classList.toggle("selected-cell", Boolean(sel && sel.li === li && sel.ri === ri));
+        td.classList.toggle("roi-pending", rState === "pending");
+        td.classList.toggle("roi-converged", rState === "converged");
+        td.classList.toggle("stuck-cell", rState === "stuck");
+        td.classList.toggle("custom-focus-cell", isCustom);
 
         if (Math.abs(p - v) >= 0.5) {
           td.style.background = "#3B1C0E";
@@ -1334,8 +1474,10 @@
         if (sec.id <= 6) {
           btn.addEventListener("click", async () => {
             try {
-              await api("/api/missions/select-sector", "POST", { sector_id: sec.id });
+              const res = await api("/api/missions/select-sector", "POST", { sector_id: sec.id });
               await refreshStatus();
+              const pm = res && res.missions && res.missions.map_sync && res.missions.map_sync.primary_map;
+              if (pm) scrollToMapPanel(pm);
             } catch (err) {
               showGlobalError("Setor: " + err.message);
             }
@@ -1612,40 +1754,133 @@
       dispatch("cockpit:mission-event", { kind: "ecu_disconnect", sectorId: curSec, payload: { error: st.last_error || "" } });
     }
     const compList = Array.isArray(m.completed_sectors) ? m.completed_sectors : [];
-    const newCompleted = compList.filter((id) => !prevCompletedSet.has(id));
-    if (prevSector !== null && newCompleted.length > 0) {
-      dispatch("cockpit:mission-event", {
-        kind: "sector_complete",
-        sectorId: newCompleted[0],
-        payload: { completed: newCompleted, nextSector: curSec, target_zone: m.target_zone || null },
-      });
-    } else if (prevSector !== null && curSec !== prevSector) {
-      dispatch("cockpit:mission-event", {
-        kind: "sector_change",
-        sectorId: curSec,
-        payload: { from: prevSector, to: curSec, target_zone: m.target_zone || null },
-      });
-    }
     const inZone = Boolean(m.active_cell && m.active_cell.in_target_zone);
-    if (inZone !== prevInZone) {
-      dispatch("cockpit:mission-event", {
-        kind: inZone ? "zone_enter" : "zone_exit",
-        sectorId: curSec,
-        payload: { target_zone: m.target_zone || null },
-      });
-    }
     const pStatus = (m.persistence && m.persistence.status) || "tracking";
-    if (pStatus !== prevPersistenceStatus) {
-      dispatch("cockpit:mission-event", {
-        kind: "persistence_change",
-        sectorId: curSec,
-        payload: { from: prevPersistenceStatus, to: pStatus, status: pStatus, root_causes: m.root_causes || [] },
-      });
+    const autoOn = st.autotuner_enabled !== false;
+
+    if (autoOn) {
+      const newCompleted = compList.filter((id) => !prevCompletedSet.has(id));
+      if (prevSector !== null && newCompleted.length > 0) {
+        dispatch("cockpit:mission-event", {
+          kind: "sector_complete",
+          sectorId: newCompleted[0],
+          payload: { completed: newCompleted, nextSector: curSec, target_zone: m.target_zone || null },
+        });
+      } else if (prevSector !== null && curSec !== prevSector) {
+        dispatch("cockpit:mission-event", {
+          kind: "sector_change",
+          sectorId: curSec,
+          payload: { from: prevSector, to: curSec, target_zone: m.target_zone || null },
+        });
+      }
+      if (inZone !== prevInZone) {
+        dispatch("cockpit:mission-event", {
+          kind: inZone ? "zone_enter" : "zone_exit",
+          sectorId: curSec,
+          payload: { target_zone: m.target_zone || null },
+        });
+      }
+      if (pStatus !== prevPersistenceStatus) {
+        dispatch("cockpit:mission-event", {
+          kind: "persistence_change",
+          sectorId: curSec,
+          payload: { from: prevPersistenceStatus, to: pStatus, status: pStatus, root_causes: m.root_causes || [] },
+        });
+      }
     }
     prevSector = curSec;
     prevCompletedSet = new Set(compList);
     prevInZone = inZone;
     prevPersistenceStatus = pStatus;
+  }
+
+  function inferScopePreset(targets, autoOn) {
+    if (!autoOn && (!targets || targets.length === 0)) return "monitor_only";
+    const cur = (targets || []).slice().sort().join(",");
+    const keys = Object.keys(TARGET_PRESET_MAP);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (TARGET_PRESET_MAP[k].slice().sort().join(",") === cur) return k;
+    }
+    return "custom";
+  }
+
+  function renderAutoTunerScope(st) {
+    const autoOn = st.autotuner_enabled !== false;
+    const targets = Array.isArray(st.tuning_targets) ? st.tuning_targets : TARGET_PRESET_MAP.all;
+    const tSet = new Set(targets);
+    const mt = st.multitable || {};
+    const p15Writable = Boolean(mt && mt.page15_writable);
+    const missions = st.missions || {};
+    const mapSync = missions.map_sync || {};
+    const highlighted = new Set(Array.isArray(mapSync.highlighted_maps) ? mapSync.highlighted_maps : []);
+    const roi = mapSync.roi || {};
+    const ignRoi = mapSync.ign_roi || {};
+    const vvtRoi = mapSync.vvt_roi || {};
+    const customFocus = mapSync.custom_focus_cell || null;
+
+    const atBtn = byId("btn-autotuner-toggle");
+    if (atBtn) {
+      atBtn.textContent = autoOn ? "Auto-Tuner: ON (Calibração Ativa)" : "Auto-Tuner: OFF (Modo Monitor)";
+      atBtn.className = autoOn ? "autotuner-on" : "autotuner-off";
+    }
+    const modeBadge = byId("autotuner-mode-badge");
+    if (modeBadge) {
+      modeBadge.textContent = autoOn
+        ? ("AUTO-TUNER ATIVO (" + targets.length + "/8 mapas)")
+        : "MODO MONITOR (Auto-Tuner OFF)";
+      modeBadge.className = "badge " + (autoOn ? "ok" : "");
+    }
+    const missionHud = byId("mission-hud");
+    if (missionHud) missionHud.classList.toggle("autotuner-standby", !autoOn);
+    const roiLeg = byId("ve-roi-legend");
+    if (roiLeg) roiLeg.classList.toggle("hidden", !autoOn);
+
+    const clearFocusBtn = byId("btn-clear-focus-cell");
+    if (clearFocusBtn) {
+      clearFocusBtn.classList.toggle("hidden", !customFocus);
+      if (customFocus) {
+        clearFocusBtn.textContent = "Limpar Alvo (" + String(customFocus.table_id || "ve").toUpperCase() + " " + Math.round(customFocus.load_bin || 0) + "%@" + Math.round(customFocus.rpm_bin || 0) + ")";
+      }
+    }
+
+    const presetSel = byId("tuning-preset-select");
+    if (presetSel && document.activeElement !== presetSel) {
+      presetSel.value = inferScopePreset(targets, autoOn);
+    }
+
+    SCOPE_TARGET_META.forEach((item) => {
+      const chk = byId(item.chkId);
+      const isP15 = item.target !== "ve" && item.target !== "ign" && item.target !== "vvt";
+      const hwLock = (item.target === "ign" && st.connected && !mt.ign_loaded)
+        || (item.target === "vvt" && st.connected && !mt.vvt_loaded)
+        || (isP15 && st.connected && !p15Writable);
+      if (chk) {
+        chk.disabled = hwLock;
+        if (document.activeElement !== chk) chk.checked = tSet.has(item.target) && !hwLock;
+      }
+
+      const activeForTuning = autoOn && tSet.has(item.target) && !hwLock;
+      const inSector = autoOn && highlighted.has(item.target);
+      const panel = document.querySelector('#maps-workspace .map-panel[data-panel-id="' + item.panelId + '"]');
+      if (panel) {
+        panel.classList.toggle("panel-sector-active", inSector);
+        panel.classList.toggle("panel-monitor-only", !activeForTuning);
+      }
+      const badge = byId(item.badgeId);
+      if (badge) {
+        let extra = "";
+        if (item.target === "ve" && autoOn && (roi.total_cells || 0) > 0) {
+          extra = " · ROI " + (roi.converged_cells || 0) + "/" + roi.total_cells;
+        } else if (item.target === "ign" && autoOn && (ignRoi.total_cells || 0) > 0) {
+          extra = " · ROI " + (ignRoi.converged_cells || 0) + "/" + ignRoi.total_cells;
+        } else if (item.target === "vvt" && autoOn && (vvtRoi.total_cells || 0) > 0) {
+          extra = " · ROI " + (vvtRoi.converged_cells || 0) + "/" + vvtRoi.total_cells;
+        }
+        badge.textContent = (activeForTuning ? (inSector ? "SETOR ATIVO" : "AUTO ON") : "MONITOR") + extra;
+        badge.className = "badge tabular-num " + (inSector ? "cyan" : (activeForTuning ? "ok" : ""));
+      }
+    });
   }
 
   function renderStatus(st) {
@@ -1816,6 +2051,7 @@
       if (cfgBadge) cfgBadge.textContent = cfg.provider + (cfg.api_key_configured ? " (key RAM)" : "");
     }
 
+    renderAutoTunerScope(st);
     renderMissionsHud(st);
     renderChangeFeed(st);
     renderVeGrid(st);
@@ -1844,6 +2080,15 @@
     if (byId("auto-chk-ign")?.checked) out.push("ign");
     if (byId("auto-chk-vvt")?.checked) out.push("vvt");
     if (byId("auto-chk-p15")?.checked) out.push("all_m52");
+    return out;
+  }
+
+  function selectedScopeTargets() {
+    const out = [];
+    SCOPE_TARGET_META.forEach((item) => {
+      const chk = byId(item.chkId);
+      if (chk && chk.checked) out.push(item.target);
+    });
     return out;
   }
 
@@ -1939,6 +2184,54 @@
       await refreshStatus().catch(() => {});
     });
 
+    on("btn-autotuner-toggle", "click", async () => {
+      const next = !(lastState && lastState.autotuner_enabled);
+      try {
+        await api("/api/autotuner/config", "POST", { enabled: next });
+        await refreshStatus();
+      } catch (err) {
+        showGlobalError("Auto-Tuner: " + err.message);
+      }
+    });
+
+    on("tuning-preset-select", "change", async () => {
+      const sel = byId("tuning-preset-select");
+      const preset = sel ? sel.value : "all";
+      try {
+        const payload = { preset: preset };
+        if (preset !== "monitor_only") payload.enabled = true;
+        await api("/api/autotuner/config", "POST", payload);
+        await refreshStatus();
+      } catch (err) {
+        showGlobalError("Escopo: " + err.message);
+      }
+    });
+
+    SCOPE_TARGET_META.forEach((item) => {
+      on(item.chkId, "change", async () => {
+        try {
+          await api("/api/autotuner/config", "POST", { targets: selectedScopeTargets() });
+          await refreshStatus();
+        } catch (err) {
+          showGlobalError("Escopo: " + err.message);
+        }
+      });
+    });
+
+    on("btn-focus-active-map", "click", () => {
+      const pm = lastState && lastState.missions && lastState.missions.map_sync && lastState.missions.map_sync.primary_map;
+      scrollToMapPanel(pm || "ve");
+    });
+
+    on("btn-clear-focus-cell", "click", async () => {
+      try {
+        await api("/api/missions/focus-cell", "POST", { table_id: "ve", clear: true });
+        await refreshStatus();
+      } catch (err) {
+        showGlobalError("Alvo: " + err.message);
+      }
+    });
+
     on("btn-live-auto", "click", async () => {
       const next = !(lastState && lastState.live_auto_apply);
       try {
@@ -2023,10 +2316,12 @@
       on(tid + "-btn-minus", "click", () => nudgeQuickCell(tid, -1));
       on(tid + "-btn-plus", "click", () => nudgeQuickCell(tid, 1));
       on(tid + "-btn-set", "click", () => commitQuickCell(tid));
+      on(tid + "-btn-guide", "click", () => guideToSelectedCell(tid));
     });
     on("vvt-sel-val", "keydown", (ev) => { if (ev.key === "Enter") commitQuickCell("vvt"); });
     on("vvt-btn-toggle", "click", toggleQuickVvt);
     on("vvt-btn-set", "click", () => commitQuickCell("vvt"));
+    on("vvt-btn-guide", "click", () => guideToSelectedCell("vvt"));
 
     // Explicit Manual Burn Modal triggers
     on("btn-burn", "click", () => openBurnModal("ve"));

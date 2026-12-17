@@ -1124,7 +1124,11 @@
       var prevConnected = Boolean(ev.detail.prevConnected);
       var now = nowMs();
 
+      // Safety alerts ALWAYS evaluate regardless of Auto-Tuner ON/OFF state
       evaluateCriticalAlerts(st, prevConnected, now);
+
+      var autotunerOn = typeof st.autotuner_enabled === "boolean" ? st.autotuner_enabled : true;
+      state.autotunerEnabled = autotunerOn;
 
       var missions = st.missions && typeof st.missions === "object" ? st.missions : null;
       var tzone = missions && missions.target_zone && typeof missions.target_zone === "object" ? missions.target_zone : null;
@@ -1166,6 +1170,31 @@
             knownCompletedSectors.add(bId);
           }
         }
+        return;
+      }
+
+      // When Auto-Tuner is OFF (Monitoring Mode), keep baseline synced silently and suppress coaching speech/sonar,
+      // while still confirming explicit manual RAM writes & manual EEPROM burns.
+      if (!autotunerOn) {
+        inZoneFlag = inZone;
+        lastSectorId = curSector;
+        lastPersistenceStatus = persStatus;
+        lastStreakSec = streakRaw;
+        knownCompletedSectors.clear();
+        for (var mc = 0; mc < completedArr.length; mc++) {
+          var mcid = Number(completedArr[mc]);
+          if (Number.isFinite(mcid)) {
+            knownCompletedSectors.add(mcid);
+          }
+        }
+        if (ramWrites !== null && lastRamWriteCount !== null && ramWrites > lastRamWriteCount) {
+          handleRamApplied();
+        }
+        lastRamWriteCount = ramWrites;
+        if (burns !== null && lastBurnCount !== null && burns > lastBurnCount) {
+          handleBurnDone();
+        }
+        lastBurnCount = burns;
         return;
       }
 
@@ -1256,17 +1285,18 @@
       var sectorId = ev.detail.sectorId;
       var payload = (ev.detail.payload && typeof ev.detail.payload === "object") ? ev.detail.payload : {};
       var now = nowMs();
+      var coachAllowed = state.autotunerEnabled !== false;
 
       if (kind === "zone_enter") {
-        handleZoneEnter(now);
+        if (coachAllowed) handleZoneEnter(now);
       } else if (kind === "zone_exit") {
-        handleZoneExit(now);
+        if (coachAllowed) handleZoneExit(now);
       } else if (kind === "sector_complete") {
-        handleSectorComplete(sectorId);
+        if (coachAllowed) handleSectorComplete(sectorId);
       } else if (kind === "sector_change") {
-        handleSectorChange(sectorId, payload.target_zone || payload);
+        if (coachAllowed) handleSectorChange(sectorId, payload.target_zone || payload);
       } else if (kind === "persistence_change") {
-        handlePersistenceChange(payload.status || payload.persistence_status, payload.root_causes);
+        if (coachAllowed) handlePersistenceChange(payload.status || payload.persistence_status, payload.root_causes);
       } else if (kind === "ram_applied") {
         handleRamApplied();
       } else if (kind === "burn_done") {
