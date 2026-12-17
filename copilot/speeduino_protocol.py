@@ -236,11 +236,11 @@ def list_serial_ports() -> List[dict]:
     ports = [
         {
             "device": "sim://m52-guided",
-            "description": "Simulador Piloto Guiado 1× (Segue a Fala — Setores 0→7)",
+            "description": "Simulador Estudo Guiado (Varre 100% ROI + Pausa p/ Revisão & Confirmação)",
         },
         {
             "device": "sim://m52-guided-fast",
-            "description": "Simulador Piloto Guiado Rápido ~3× (Demo Completa 0→7)",
+            "description": "Simulador Demo Contínua ~3× (Auto-Avança Setores 0→7)",
         },
         {
             "device": "sim://m52",
@@ -406,6 +406,7 @@ class SimulatedSpeeduinoECU:
         crit = msnap.get("criteria") or {}
         msync = msnap.get("map_sync") or {}
         custom_focus = msync.get("custom_focus_cell") if isinstance(msync, dict) else None
+        ready_for_advance = bool(msnap.get("ready_for_advance", False))
 
         rpm = float(gs["rpm"])
         tps = float(gs["tps"])
@@ -441,6 +442,16 @@ class SimulatedSpeeduinoECU:
             pw_uS = int(2000 + load * 68)
             vvt_duty = 100.0 if (1500.0 <= rpm <= 4800.0 and load >= 45.0) else 0.0
             advance_deg = 22 if load < 80.0 else 24
+        elif ready_for_advance and sid > 0:
+            # Stage complete & waiting for tuner coherence review + explicit confirmation:
+            # Ease gently down to calm warm idle so user can inspect the map in peace!
+            rpm = self._approach(rpm, 850.0, 900.0 * dt)
+            tps = self._approach(tps, 0.4, 25.0 * dt)
+            map_kpa = self._approach(map_kpa, 34.0, 35.0 * dt)
+            load = self._approach(load, 28.0, 35.0 * dt)
+            clt = max(84.0, min(88.0, clt))
+            afr_target, afr, pw_uS = 14.7, 14.7, 2350
+            vvt_duty, advance_deg = 0.0, 16
         elif sid == 0:
             # Sector 0: KOEO (Key-On Engine-Off, MAP == Baro = 92 kPa, TPS = 0%)
             rpm, tps, map_kpa, load = 0.0, 0.0, 92.0, 92.0
@@ -489,8 +500,8 @@ class SimulatedSpeeduinoECU:
                 tcell = tzone.get("target_cell") or {}
                 tr = float(tcell.get("rpm_bin", 2600.0))
                 tl = float(tcell.get("load_bin", 46.0))
-                tr = max(1800.0, min(4800.0, tr))
-                tl = max(28.0, min(72.0, tl))
+                tr = max(1820.0, min(4780.0, tr))
+                tl = max(26.0, min(74.0, tl))
                 tt = max(6.0, min(40.0, (tl - 18.0) * 0.65))
                 tm = max(44.0, min(80.0, 28.0 + tl * 0.72))
             rpm = self._approach(rpm if rpm >= 1500.0 else tr, tr, 1400.0 * dt)
@@ -508,8 +519,8 @@ class SimulatedSpeeduinoECU:
             tcell = tzone.get("target_cell") or {}
             tr = float(tcell.get("rpm_bin", 2600.0))
             tl = float(tcell.get("load_bin", 46.0))
-            tr = max(1600.0, min(4400.0, tr))
-            tl = max(30.0, min(64.0, tl))
+            tr = max(1520.0, min(4480.0, tr))
+            tl = max(29.0, min(67.0, tl))
             tt = max(8.0, min(32.0, (tl - 18.0) * 0.58))
             tm = max(44.0, min(74.0, 26.0 + tl * 0.70))
             rpm = self._approach(rpm if rpm >= 1400.0 else tr, tr, 1400.0 * dt)

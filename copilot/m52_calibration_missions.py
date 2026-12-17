@@ -20,91 +20,123 @@ SECTOR_SPECS: Dict[int, Dict[str, Any]] = {
     0: {
         "id": 0,
         "key": "koeo_sensors",
-        "title": "KOEO & Diagnóstico de Sensores",
+        "title": "KOEO & Integridade de Sensores",
         "target_gear": "N (KOEO)",
         "rpm_range": (0.0, 1200.0),
         "tps_range": (0.0, 2.0),
         "load_range": (0.0, 105.0),
         "hold_s": 5.0,
-        "instruction": "Chave ligada (KOEO) ou lenta inicial: confirme Baro, MAP==Baro (RPM=0), TPS ADC, CLT/IAT, bateria >= 11.8 V e freeRAM >= 250 B por 5 s.",
+        "min_roi_coverage_pct": 0.0,
+        "rationale": "Base obrigatória (HPA Step 1): nunca calibre combustível sobre sensores errados. Valide Baro, MAP==Baro, curso TPS BMW invertido, CLT/IAT, tensão e freeRAM com motor desligado.",
+        "prerequisites": ["Chave ligada (KOEO) · Motor desligado", "EGO / Malha Fechada: OFF", "freeRAM >= 250 B · Bateria >= 11.8 V"],
+        "check_guidance": "Confirme todos os sensores verdes (MAP≈Baro ±3 kPa, TPS 0% sem falha ADC, CLT/IAT coerentes com o ambiente) antes de dar partida.",
+        "instruction": "Chave ligada (KOEO): confirme Baro, MAP==Baro, TPS ADC, CLT/IAT, bateria >= 11.8 V e freeRAM >= 250 B por 5 s.",
     },
     1: {
         "id": 1,
         "key": "wue_warmup",
-        "title": "WUE & Aquecimento Controlado",
+        "title": "Partida Fria, WUE & Aquecimento (Malha Aberta)",
         "target_gear": "N",
         "rpm_range": (650.0, 1300.0),
         "tps_range": (0.0, 2.0),
         "load_range": (15.0, 50.0),
         "hold_s": 8.0,
         "warm_hold_s": 5.0,
-        "instruction": "Aqueça o motor em neutro até 75 °C <= CLT < 100 °C com sync ativo e bateria >= 12.2 V. O Co-Piloto audita o erro AFR por faixa de WUE.",
+        "min_roi_coverage_pct": 0.0,
+        "rationale": "ITBs condensam combustível nos coletores frios (HPA Step 2). Audite o WUE por faixa de CLT em malha aberta até atingir temperatura operacional estável (78–92 °C).",
+        "prerequisites": ["EGO / Malha Fechada: OFF", "VANOS: OFF (0%)", "dfcoMinCLT >= 55 °C"],
+        "check_guidance": "Verifique se não houve excesso (AFR < 12.5) nem falta (AFR > 15.5) durante o aquecimento e se CLT estabilizou entre 75 °C e 98 °C.",
+        "instruction": "Aqueça em neutro até 75 °C <= CLT < 100 °C com sync ativo e bateria >= 12.2 V enquanto o Co-Piloto audita o WUE.",
     },
     2: {
         "id": 2,
         "key": "idle_stability",
-        "title": "Marcha Lenta & Debug de Oscilação",
+        "title": "Marcha Lenta Base em Malha Aberta",
         "target_gear": "N",
         "rpm_range": (650.0, 1050.0),
         "tps_range": (0.0, 1.5),
         "load_range": (15.0, 50.0),
         "hold_s": 15.0,
-        "instruction": "Não toque no acelerador. Mantenha marcha lenta por 15 s até estabilizar std(RPM) <= 45, |AFR-alvo| <= 0.35, ΔVE <= 2.5% e VANOS desligado.",
+        "min_roi_coverage_pct": 100.0,
+        "rationale": "HPA Step 3: com EGO e VANOS desligados, acerte 100% da região de lenta para que o motor segure rotação e AFR sem depender de correção de sonda nem causar hunting.",
+        "prerequisites": ["EGO / Malha Fechada: OFF", "VANOS: OFF (0% abaixo de 1400 RPM)", "Motor aquecido (CLT >= 75 °C)"],
+        "check_guidance": "Analise se todas as células da lenta estão suaves (diferença <= 6 pts entre vizinhas) e sem oscilação de RPM (std <= 45).",
+        "instruction": "Sem tocar no acelerador, estabilize toda a região de lenta (std RPM <= 45, |AFR-alvo| <= 0.35, ΔVE <= 2.5%, VANOS 0%).",
     },
     3: {
         "id": 3,
         "key": "open_loop_ve_itb",
-        "title": "Malha Aberta VE + ITB Switchpoint + ChargeTemp",
+        "title": "Mapa VE Completo (Malha Aberta) + ITB Switchpoint",
         "target_gear": "3ª / N",
         "rpm_range": (1800.0, 4800.0),
         "tps_range": (3.0, 45.0),
         "load_range": (25.0, 75.0),
         "hold_s": 30.0,
-        "instruction": "Mantenha pedal firme na célula alvo (1800–4800 RPM) para acumular 30 s, >= 6 células convergidas e >= 2 faixas de switchpoint ITB (~90% Baro).",
+        "min_roi_coverage_pct": 80.0,
+        "rationale": "HPA Step 4: mantenha EGO OFF para não mascarar erros de VE! Mapeie >= 80% da região de cruzeiro/carga parcial, descubra o switchpoint ITB (~90% Baro) e valide ChargeTemp.",
+        "prerequisites": ["EGO / Malha Fechada: OFF (ou autoridade mínima)", "Piso térmico estável (78–95 °C)", "Aceleração suave sem acionar AE"],
+        "check_guidance": "Antes de avançar, revise a superfície 2D do VE: ela deve subir progressivamente com a carga e não ter degraus > 11 pts entre células vizinhas.",
+        "instruction": "Varra toda a região de cruzeiro (1800–4800 RPM, carga 25–75%) até convergir >= 80% da ROI e mapear >= 2 faixas de switchpoint ITB.",
     },
     4: {
         "id": 4,
         "key": "ego_pid_closed_loop",
-        "title": "PID Wideband / EGO Delay & Malha Fechada (egoCorrection)",
+        "title": "Malha Fechada Wideband (PID EGO & Transport Delay)",
         "target_gear": "3ª / 4ª",
         "rpm_range": (1500.0, 4500.0),
         "tps_range": (4.0, 35.0),
         "load_range": (28.0, 68.0),
         "hold_s": 25.0,
-        "instruction": "Cruzeiro suave em malha fechada por 25 s (>= 4 células com >= 20 amostras EGO): valide |média(egoCorr-100)| <= 2.5%, |AFR-alvo| <= 0.30 e sem hunting.",
+        "min_roi_coverage_pct": 75.0,
+        "rationale": "Com o VE base coerente, ative o EGO Closed-Loop apenas como ajuste fino: valide o EGO Transport Delay por RPM e garanta |egoCorr - 100| <= 2.5% sem hunting.",
+        "prerequisites": ["Tabela VE malha aberta já coerente", "Wideband aquecida e calibrada", "EGO Authority <= ±10%"],
+        "check_guidance": "Confirme que a sonda trabalha quase neutra (97.5–102.5%) e sem oscilação periódica antes de ir para transientes.",
+        "instruction": "Cruzeiro suave em malha fechada cobrindo a região de cruzeiro: valide |egoCorr-100| <= 2.5%, |AFR-alvo| <= 0.30 e zero hunting.",
     },
     5: {
         "id": 5,
         "key": "xtau_dfco",
-        "title": "Transientes X-Tau (Tip-In/Out) & DFCO",
+        "title": "Transientes X-Tau (Wall-Wetting) & DFCO",
         "target_gear": "2ª / 3ª",
         "rpm_range": (1800.0, 5000.0),
         "tps_range": (5.0, 65.0),
         "load_range": (25.0, 85.0),
         "hold_s": 12.0,
-        "instruction": "Execute >= 3 pisadas rápidas (tip-in), >= 3 alívios (tip-out) e >= 1 desaceleração em DFCO com supressão limpa (zero lean_danger falso).",
+        "min_roi_coverage_pct": 0.0,
+        "rationale": "HPA Step 7 (crítico para ITBs): abertura rápida das 6 borboletas exige compensação precisa do filme na parede (X-Tau) e corte DFCO limpo em desaceleração para proteger o catalisador.",
+        "prerequisites": ["VE permanente e EGO estáveis", "CLT >= 65 °C", "DFCO habilitado acima de 1800 RPM"],
+        "check_guidance": "Verifique ausência de poço pobre no tip-in, excesso rico no tip-out e corte DFCO limpo (zero falso alerta de mistura pobre).",
+        "instruction": "Execute >= 3 tip-ins rápidos, >= 3 tip-outs limpos (fora de DFCO) e >= 1 desaceleração em DFCO verificado.",
     },
     6: {
         "id": 6,
         "key": "ign_vanos_wot",
-        "title": "Ignição / VANOS / WOT Seguro (Catalisador)",
+        "title": "VANOS, Ponto de Ignição (MBT/Knock) & Alta Carga / WOT",
         "target_gear": "3ª",
         "rpm_range": (2800.0, 6400.0),
         "tps_range": (55.0, 100.0),
         "load_range": (68.0, 100.0),
         "hold_s": 20.0,
-        "instruction": "Puxadas progressivas em 3ª marcha (2800–6400 RPM) até validar 20 s, >= 4 células alta carga, zero knock, ignição <= 28° @ >= 85% e VANOS limpo.",
+        "min_roi_coverage_pct": 75.0,
+        "rationale": "HPA Steps 5–6 com trava de catalisador: valide janela VANOS (1500–4800 RPM), cubra alta carga/WOT com AFR rico seguro (~12.6), zero detonação e teto <= 28° em carga >= 85%.",
+        "prerequisites": ["Combustível de qualidade · CLT < 95 °C", "Trava WOT <= 28° @ >= 85% ativa", "Catalisador: Fuel Only 6650/6800 RPM"],
+        "check_guidance": "Inspecione todo o mapa de Ignição (sem degraus > 4° e zero célula > 28° em WOT) e a janela limpa do VANOS antes de fechar o mapa final.",
+        "instruction": "Puxadas progressivas em 3ª (2800–6400 RPM) cobrindo alta carga/WOT com zero knock, <= 28° @ >= 85% e VANOS limpo.",
     },
     7: {
         "id": 7,
         "key": "final_map_ready",
-        "title": "Mapa Final — Pronto para Revisão & Burn Manual",
+        "title": "Auditoria Global & Burn Manual na EEPROM",
         "target_gear": "N (Revisão)",
         "rpm_range": (650.0, 1100.0),
         "tps_range": (0.0, 2.0),
         "load_range": (15.0, 50.0),
         "hold_s": 0.0,
-        "instruction": "Todos os 7 setores concluídos! Revise dirty_pages, confirme freeRAM >= 250 B e CLT < 100 °C e execute o Burn EEPROM estritamente manual.",
+        "min_roi_coverage_pct": 0.0,
+        "rationale": "Todas as 7 etapas validadas e confirmadas! Faça a revisão final de coerência das 8 tabelas em RAM e execute o Burn EEPROM estritamente manual.",
+        "prerequisites": ["freeRAM >= 250 B", "CLT < 100 °C", "Motor em lenta estável ou KOEO para Burn"],
+        "check_guidance": "Revise dirty_pages, confira o score de coerência global e clique em BURN Manual apenas quando estiver 100% satisfeito.",
+        "instruction": "Todas as etapas concluídas! Revise a coerência global, confirme freeRAM >= 250 B e CLT < 100 °C e execute o Burn Manual.",
     },
 }
 
@@ -207,12 +239,20 @@ def _hunting_metrics(pts: Deque[Tuple[float, float, float]]) -> Tuple[float, flo
 class CalibrationMissionManager:
     """Tracks sequential 7-sector calibration progress, precision gamification, and root-cause debug."""
 
-    def __init__(self) -> None:
+    def __init__(self, stage_gate_mode: str = "auto_advance") -> None:
         self.ecu_signature: str = ""
         self.page15_writable: bool = False
         self.active_targets: List[str] = list(ALL_TUNING_TARGETS)
         self.custom_focus_cell: Optional[Dict[str, Any]] = None
+        self.stage_gate_mode: str = stage_gate_mode if stage_gate_mode in ("manual_confirm", "auto_advance") else "auto_advance"
+        self.ready_for_advance: bool = False
         self.reset_all()
+
+    def set_stage_gate_mode(self, mode: str) -> str:
+        if mode not in ("manual_confirm", "auto_advance"):
+            raise ValueError(f"stage_gate_mode must be 'manual_confirm' or 'auto_advance', got {mode!r}")
+        self.stage_gate_mode = mode
+        return self.stage_gate_mode
 
     def set_ecu_meta(self, ecu_signature: str, page15_writable: bool) -> None:
         self.ecu_signature = str(ecu_signature or "")
@@ -311,6 +351,7 @@ class CalibrationMissionManager:
         self.recent_adv: Deque[float] = deque(maxlen=200)
         self.debug_history: Deque[Dict[str, Any]] = deque(maxlen=200)
         self.custom_focus_cell = None
+        self.ready_for_advance = False
 
     def select_sector(self, sector_id: int) -> None:
         if isinstance(sector_id, bool) or not isinstance(sector_id, int) or not (0 <= sector_id <= 6):
@@ -318,8 +359,59 @@ class CalibrationMissionManager:
         self.current_sector = sector_id
         self.out_of_zone_sec = 0.0
         self.custom_focus_cell = None
+        self.ready_for_advance = False
         if sector_id == 1:
             self._wue_started_warm = None
+
+    def confirm_advance(self, copilot: Any, force_override: bool = False) -> Tuple[bool, str, Dict[str, Any]]:
+        sid = self.current_sector
+        if sid >= 7:
+            return True, "Todas as etapas já foram concluídas e revisadas.", {"current_sector": 7}
+        critical = bool(
+            self._last_alerts.get("overheat_critical", False)
+            or self._last_alerts.get("low_ram", False)
+            or self._last_alerts.get("lean_danger", False)
+        )
+        if critical:
+            return False, "Bloqueado por alerta crítico ativo (CLT/RAM/Mistura Pobre). Resolva antes de avançar.", {"blocked": True}
+        coh = self.analyze_map_coherence(sid, copilot)
+        done, crit = self._evaluate_sector(sid, self._last_sample, copilot, self._last_alerts)
+        if not force_override and not (done or self.ready_for_advance):
+            req_cov = float(SECTOR_SPECS[sid].get("min_roi_coverage_pct", 0.0))
+            got_cov = float(coh.get("roi_coverage_pct", 0.0))
+            if req_cov > 0.0 and got_cov < req_cov:
+                return (
+                    False,
+                    f"Região ainda incompleta: {coh['roi_converged']}/{coh['roi_total']} células convergidas ({got_cov:.0f}% < {req_cov:.0f}%). Complete o mapa ou use override consciente.",
+                    {"coherence": coh, "criteria": crit},
+                )
+            return (
+                False,
+                f"Critérios da Etapa {sid} ainda não concluídos. Revise a coerência ou use override consciente.",
+                {"coherence": coh, "criteria": crit},
+            )
+        if not force_override and coh.get("blocking_issues", 0) > 0:
+            return (
+                False,
+                f"Auditoria encontrou {coh['blocking_issues']} anomalia(s) bloqueante(s) no mapa: {'; '.join(coh.get('anomalies', [])[:2])}",
+                {"coherence": coh, "criteria": crit},
+            )
+        self.completed_sectors.add(sid)
+        self.current_sector = sid + 1
+        self.ready_for_advance = False
+        self.custom_focus_cell = None
+        self.persistence_status = "tracking"
+        self.stuck_cell = None
+        if sid + 1 == 7:
+            self.completed_sectors.add(7)
+        elif sid + 1 == 1:
+            self._wue_started_warm = None
+        nxt_title = SECTOR_SPECS[self.current_sector]["title"]
+        return True, f"Etapa {sid} confirmada — avançando para Etapa {self.current_sector}: {nxt_title}.", {
+            "previous_sector": sid,
+            "current_sector": self.current_sector,
+            "coherence": coh,
+        }
 
     def reset_sector(self, sector_id: Optional[int] = None) -> int:
         sid = self.current_sector if sector_id is None else sector_id
@@ -336,6 +428,7 @@ class CalibrationMissionManager:
         self.streak_sec = 0.0
         self.out_of_zone_sec = 0.0
         self.combo_multiplier = 1.0
+        self.ready_for_advance = False
         if sid == 0:
             self.koeo_acked = False
         elif sid == 1:
@@ -659,6 +752,185 @@ class CalibrationMissionManager:
             "roi": roi,
             "ign_roi": ign_roi,
             "vvt_roi": vvt_roi,
+        }
+
+    def analyze_map_coherence(self, sid: int, copilot: Optional[Any]) -> Dict[str, Any]:
+        """Audit full-region coverage, 2D VE smoothness/monotonicity, ignition safety, VANOS & Page 15 coherence."""
+        spec = SECTOR_SPECS[sid]
+        req_cov = float(spec.get("min_roi_coverage_pct", 0.0)) if self.stage_gate_mode == "manual_confirm" else 0.0
+        checks: List[Dict[str, Any]] = []
+        anomalies: List[str] = []
+        blocking = 0
+        score = 100
+
+        if copilot is None:
+            return {
+                "score": 0,
+                "verdict": "REVISAR",
+                "roi_coverage_pct": 0.0,
+                "roi_converged": 0,
+                "roi_total": 0,
+                "req_coverage_pct": req_cov,
+                "blocking_issues": 0,
+                "checks": [],
+                "anomalies": ["Aguardando conexão da ECU para auditar o mapa."],
+                "ready_message": "Conecte a ECU para iniciar a auditoria de coerência.",
+            }
+
+        msync = self._build_map_sync(sid, copilot)
+        roi = msync["roi"]
+        roi_total = int(roi["total_cells"])
+        roi_conv = int(roi["converged_cells"])
+        roi_cov = float(roi["progress_pct"]) if roi_total > 0 else 100.0
+
+        # 1) Full-Region Coverage check (for 2D map stages)
+        if sid in (2, 3, 4, 6) and roi_total > 0:
+            cov_ok = roi_cov >= (req_cov if req_cov > 0.0 else 1.0)
+            if not cov_ok and req_cov > 0.0:
+                score -= min(35, int((req_cov - roi_cov) * 0.6))
+            checks.append({
+                "id": "roi_coverage",
+                "label": "Cobertura Total da Região",
+                "status": "ok" if cov_ok else "warn",
+                "detail": f"{roi_conv}/{roi_total} células convergidas ({roi_cov:.0f}%)" + (f" · meta >= {req_cov:.0f}%" if req_cov > 0 else ""),
+            })
+            if not cov_ok and req_cov > 0.0:
+                anomalies.append(f"Região parcial: {roi_conv}/{roi_total} células ({roi_cov:.0f}%). Cubra >= {req_cov:.0f}% da ROI antes de avançar.")
+
+        # 2) VE 2D Smoothness & Load Monotonicity inside active ROI (or entire map on Sector 7)
+        ve = copilot.current_ve_table
+        lb = copilot.cfg.load_bins
+        rb = copilot.cfg.rpm_bins
+        l_lo, l_hi = (0.0, 120.0) if sid == 7 else spec["load_range"]
+        r_lo, r_hi = (0.0, 9000.0) if sid == 7 else spec["rpm_range"]
+        grad_limit = 7 if sid == 2 else (11 if sid in (3, 4) else 14)
+        max_ve_step = 0
+        worst_pair = ""
+        mono_drops: List[str] = []
+
+        roi_lis = [i for i, lv in enumerate(lb) if l_lo <= lv <= l_hi]
+        roi_ris = [j for j, rv in enumerate(rb) if r_lo <= rv <= r_hi]
+        for li in roi_lis:
+            for ri in roi_ris:
+                v = int(ve[li][ri])
+                if li + 1 in roi_lis:
+                    d = abs(int(ve[li + 1][ri]) - v)
+                    if d > max_ve_step:
+                        max_ve_step = d
+                        worst_pair = f"{int(lb[li])}->{int(lb[li+1])}%@{int(rb[ri])}"
+                    # Check unexpected sharp VE drop as load increases
+                    if int(ve[li + 1][ri]) < v - 6:
+                        mono_drops.append(f"{int(lb[li+1])}%@{int(rb[ri])} ({int(ve[li+1][ri]) - v:+d})")
+                if ri + 1 in roi_ris:
+                    d = abs(int(ve[li][ri + 1]) - v)
+                    if d > max_ve_step:
+                        max_ve_step = d
+                        worst_pair = f"{int(lb[li])}%@{int(rb[ri])}->{int(rb[ri+1])}"
+
+        if sid in (2, 3, 4, 6, 7):
+            ve_smooth_ok = max_ve_step <= grad_limit
+            if not ve_smooth_ok:
+                score -= 15
+                anomalies.append(f"Degrau VE de {max_ve_step} pts em {worst_pair} (ideal <= {grad_limit} pts) — suavize vizinhos.")
+            checks.append({
+                "id": "ve_smoothness",
+                "label": "Suavidade 2D do Mapa VE",
+                "status": "ok" if ve_smooth_ok else "warn",
+                "detail": f"Degrau máx {max_ve_step} pts (teto {grad_limit})" + (f" em {worst_pair}" if worst_pair and not ve_smooth_ok else ""),
+            })
+            mono_ok = len(mono_drops) == 0
+            if not mono_ok:
+                score -= 10
+                anomalies.append(f"Queda abrupta de VE ao subir carga em: {', '.join(mono_drops[:3])}.")
+            checks.append({
+                "id": "ve_monotonicity",
+                "label": "Progressão VE vs Carga",
+                "status": "ok" if mono_ok else "warn",
+                "detail": "Superfície coerente com aumento de carga" if mono_ok else f"{len(mono_drops)} inversão(ões): {', '.join(mono_drops[:2])}",
+            })
+
+        # 3) Ignition WOT cap (<= 28 deg @ >= 85% load) & step smoothness (<= 4 deg) + Knock
+        mt = copilot.multitable
+        if sid in (6, 7):
+            wot_viol = sum(
+                1 for li in range(16) if mt.ign_load_bins[li] >= 85.0
+                for ri in range(16) if mt.ign_table[li][ri] > 28
+            )
+            knock_tot = sum(sum(r) for r in mt.ign_knock_hits)
+            max_ign_step = 0
+            for li in range(16):
+                for ri in range(16):
+                    iv = int(mt.ign_table[li][ri])
+                    if li + 1 < 16:
+                        max_ign_step = max(max_ign_step, abs(int(mt.ign_table[li + 1][ri]) - iv))
+                    if ri + 1 < 16:
+                        max_ign_step = max(max_ign_step, abs(int(mt.ign_table[li][ri + 1]) - iv))
+            if wot_viol > 0 or knock_tot > 0:
+                blocking += 1
+                score -= 35
+                anomalies.append(f"Ignição insegura: {wot_viol} célula(s) > 28° em WOT e {knock_tot} evento(s) knock.")
+            checks.append({
+                "id": "ign_safety",
+                "label": "Ignição WOT ≤ 28° & Zero Knock",
+                "status": "fail" if (wot_viol > 0 or knock_tot > 0) else ("ok" if max_ign_step <= 5 else "warn"),
+                "detail": f"WOT violações: {wot_viol} · Knock: {knock_tot} · Degrau máx: {max_ign_step}°",
+            })
+
+        # 4) VANOS window audit (Idle <1400 & High >=4900 must be OFF — both static table & runtime hits)
+        if sid in (2, 6, 7):
+            vvt_bad = sum(
+                1 for li in range(8) for ri in range(8)
+                if mt.vvt_table[li][ri] > 0.0 and (
+                    (mt.vvt_rpm_bins[ri] < 1400.0 and mt.vvt_load_bins[li] <= 30.0)
+                    or mt.vvt_rpm_bins[ri] >= 4900.0
+                    or (mt.vvt_idle_on_hits[li][ri] + mt.vvt_hi_on_hits[li][ri]) >= 5
+                )
+            )
+            if vvt_bad > 0:
+                blocking += 1
+                score -= 20
+                anomalies.append(f"VANOS acionado indevidamente em {vvt_bad} célula(s) de lenta/alta RPM.")
+            checks.append({
+                "id": "vanos_window",
+                "label": "Janela VANOS (1500–4800 RPM)",
+                "status": "fail" if vvt_bad > 0 else "ok",
+                "detail": "Janela limpa (OFF em lenta e >= 4900 RPM)" if vvt_bad == 0 else f"{vvt_bad} célula(s) fora da janela",
+            })
+
+        # 5) Page 15 ITB Switchpoint / NL-TPS monotonicity check
+        if sid in (3, 5, 7) and mt.page15_cfg is not None and not mt.page15_cfg.is_erased_or_uninitialized():
+            p15 = mt.page15_cfg
+            nl_ok = all(p15.nl_tps_out_vals_pct[i] <= p15.nl_tps_out_vals_pct[i + 1] for i in range(len(p15.nl_tps_out_vals_pct) - 1))
+            if not nl_ok:
+                score -= 10
+                anomalies.append("Curva Non-Linear TPS não monotônica na Page 15.")
+            checks.append({
+                "id": "p15_curves",
+                "label": "Curvas M52 Page 15 (ITB / NL-TPS)",
+                "status": "ok" if nl_ok else "warn",
+                "detail": "Curvas monotônicas e dentro das travas" if nl_ok else "Revise monotonicidade da curva NL-TPS",
+            })
+
+        score = max(0, min(100, score))
+        verdict = "BLOQUEADO" if blocking > 0 else ("COERENTE" if score >= 85 and not anomalies else "REVISAR")
+        if blocking > 0:
+            ready_msg = "Resolva as anomalias bloqueantes listadas acima antes de avançar."
+        elif self.ready_for_advance:
+            ready_msg = f"Etapa {sid} validada ({score}/100 · {verdict}). Revise o mapa e clique em Confirmar e Avançar quando estiver pronto."
+        else:
+            ready_msg = f"Continue estabilizando as células pendentes da região ({roi_conv}/{roi_total} convergidas)." if roi_total > 0 else "Complete os critérios técnicos da etapa."
+
+        return {
+            "score": score,
+            "verdict": verdict,
+            "roi_coverage_pct": round(roi_cov, 1),
+            "roi_converged": roi_conv,
+            "roi_total": roi_total,
+            "req_coverage_pct": req_cov,
+            "blocking_issues": blocking,
+            "checks": checks,
+            "anomalies": anomalies[:6],
+            "ready_message": ready_msg,
         }
 
     def _evaluate_sector(self, sid: int, s: Optional[Any], copilot: Any, alerts_now: Dict[str, bool]) -> Tuple[bool, Dict[str, Any]]:
@@ -1205,17 +1477,32 @@ class CalibrationMissionManager:
 
             if (self._sample_ticks % 5 == 0) or crossed_hold or crossed_stuck or crossed_debug or sid == 5:
                 done, crit = self._evaluate_sector(sid, s, copilot, alerts_now)
+                if done and self.stage_gate_mode == "manual_confirm":
+                    req_cov = float(SECTOR_SPECS[sid].get("min_roi_coverage_pct", 0.0))
+                    coh = self.analyze_map_coherence(sid, copilot)
+                    cov_ok = (req_cov <= 0.0) or (float(coh.get("roi_coverage_pct", 0.0)) >= req_cov)
+                    done = bool(cov_ok and coh.get("blocking_issues", 0) == 0)
+                    crit["roi_coverage_pct"] = coh.get("roi_coverage_pct", 0.0)
+                    crit["req_coverage_pct"] = req_cov
                 self._last_criteria = crit
                 if done:
-                    self.completed_sectors.add(sid)
-                    self.current_sector = sid + 1
-                    self.persistence_status = "tracking"
-                    self.stuck_cell = None
-                    if sid + 1 == 7:
-                        self.completed_sectors.add(7)
-                    elif sid + 1 == 1:
-                        self._wue_started_warm = None
+                    if self.stage_gate_mode == "manual_confirm":
+                        # Do NOT rush/auto-jump: enter calm review state and wait for explicit tuner confirmation!
+                        self.ready_for_advance = True
+                        self.persistence_status = "tracking"
+                        self.stuck_cell = None
+                    else:
+                        self.completed_sectors.add(sid)
+                        self.current_sector = sid + 1
+                        self.ready_for_advance = False
+                        self.persistence_status = "tracking"
+                        self.stuck_cell = None
+                        if sid + 1 == 7:
+                            self.completed_sectors.add(7)
+                        elif sid + 1 == 1:
+                            self._wue_started_warm = None
                 else:
+                    self.ready_for_advance = False
                     over_hold = req_hold > 0.0 and (hold_now + 1e-9) >= req_hold
                     if (stuck_val + 1e-9) >= 10.0 or (self.apply_cycles[sid] >= 2 and ((stuck_val + 1e-9) >= 1.0 or over_hold)):
                         self.persistence_status = "debug_active"
@@ -1309,11 +1596,18 @@ class CalibrationMissionManager:
             "precision_points": int(self.precision_points),
         }
 
+        coherence = self.analyze_map_coherence(sid, copilot)
         return {
             "current_sector": sid,
             "sector_key": spec["key"],
             "sector_title": spec["title"],
             "instruction": spec["instruction"],
+            "rationale": spec.get("rationale", ""),
+            "prerequisites": list(spec.get("prerequisites", [])),
+            "check_guidance": spec.get("check_guidance", ""),
+            "stage_gate_mode": self.stage_gate_mode,
+            "ready_for_advance": bool(self.ready_for_advance and sid < 7),
+            "coherence": coherence,
             "progress_pct": progress_pct,
             "completed_sectors": sorted(self.completed_sectors),
             "sectors": sectors_list,

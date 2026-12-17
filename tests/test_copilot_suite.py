@@ -5222,7 +5222,9 @@ GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
       idMap.get('ign-btn-set').dispatchEvent({ type: 'click' });
       assert(fetchCalls.filter(c => c.url === '/api/tables/edit-cell').length === editsBefore, 'WOT >28 must block POST');
 
-      // R2-2: sector_change to sector 3 carries target_zone -> tailored RPM coaching spoken
+      // R2-2: default audio mode is calm 'beeps'; opt-in 'radio' speaks tailored RPM coaching, never speaks on ram_applied
+      assert(window.M52Cockpit.audio.getState().mode === 'beeps', 'default audio mode must be calm beeps');
+      window.M52Cockpit.audio.setMode('radio');
       spoken.length = 0;
       nowVal += 30000;
       curStatus.missions.current_sector = 3;
@@ -5231,6 +5233,11 @@ GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
       curStatus.missions.target_zone.hold_seconds = 10;
       lastWs.onmessage({ data: JSON.stringify(curStatus) });
       assert(spoken.some(s => s.includes('3200 RPM') && s.includes('10 segundos')), 'R2-2 missing RPM coaching: ' + JSON.stringify(spoken));
+
+      // Verify ram_applied does NOT spam TTS even in 'radio' mode
+      spoken.length = 0;
+      window.dispatchEvent(new CustomEvent('cockpit:mission-event', { detail: { kind: 'ram_applied', sectorId: 3, payload: { table_id: 've' } } }));
+      assert(spoken.length === 0, 'ram_applied must NOT trigger noisy TTS: ' + JSON.stringify(spoken));
 
       // R2-3: persistence_change carries status alongside to (standalone event works)
       let lastPersEvt = null;
@@ -6235,6 +6242,10 @@ globalThis.window.removeEventListener = () => {{}};
 globalThis.window.dispatchEvent = ev => (winL.get(ev.type)||[]).slice().forEach(fn => fn(ev));
 new Function(read({json.dumps(audio_js)}))();
 
+// Default mode must start as calm 'beeps'
+if (window.M52Cockpit.audio.getState().mode !== 'beeps') throw new Error('Expected default calm beeps mode');
+// Switch to radio mode to verify Monitoring Mode suppresses coaching speech while P0 safety still fires
+window.M52Cockpit.audio.setMode('radio');
 // Seed baseline in Monitoring Mode (autotuner_enabled: false)
 const base = {{
   connected: true, autotuner_enabled: false, ram_write_count: 0, burn_count: 0,
@@ -6274,6 +6285,172 @@ print('GJS_V61_OK');
             Path(tf_path).unlink(missing_ok=True)
 
     print("[PASS] V6.1: guided sim (0->7), Auto-Tuner OFF default, granular map scope, ROI focus-cell & Monitor safety audio")
+
+
+def test_v62_methodology_coherence_manual_gate_and_ws_antifreeze() -> None:
+    import asyncio
+    import time
+    from fastapi.testclient import TestClient
+
+    from copilot.m52_calibration_missions import SECTOR_SPECS
+    from copilot.m52_copilot_engine import EngineConfig, M52TunerCoPilot, TelemetrySample
+    from copilot.speeduino_protocol import SimulatedSpeeduinoECU, SpeeduinoCRCClient
+    from copilot.web_app import CopilotController, app, controller
+
+    # 1) Methodology specs carry rationale, prerequisites, check_guidance, and full-region ROI thresholds
+    for sid, spec in SECTOR_SPECS.items():
+        assert spec["rationale"] and len(spec["rationale"]) >= 20, f"Sector {sid} missing professional rationale"
+        assert spec["check_guidance"] and len(spec["check_guidance"]) >= 15, f"Sector {sid} missing check_guidance"
+        if sid in (2, 3, 4, 6):
+            assert spec["min_roi_coverage_pct"] >= 75.0, f"Sector {sid} must enforce >=75% ROI coverage"
+
+    # 2) Full-region ROI coverage & Map Coherence Auditor (manual_confirm mode)
+    sim = SimulatedSpeeduinoECU(scenario="guided_autotune")
+    cli = SpeeduinoCRCClient(port="sim://m52-guided", sim_ecu=sim)
+    cli.open()
+    _, prod = cli.ping_signature()
+    ve, rpm_b, load_b = cli.read_ve_page()
+    ign, ign_r, ign_l = cli.read_ign_page()
+    vvt, vvt_r, vvt_l = cli.read_vvt_page()
+    p15 = cli.read_m52_page15()
+
+    cp = M52TunerCoPilot(cfg=EngineConfig(), voice_enabled=False)
+    cp.load_ve_table(ve, rpm_bins=rpm_b, load_bins=load_b)
+    cp.multitable.load_tables(
+        page15_cfg=p15,
+        page15_writable=True,
+        ign_table=ign,
+        ign_rpm_bins=[float(x) for x in ign_r],
+        ign_load_bins=ign_l,
+        vvt_table=vvt,
+        vvt_rpm_bins=[float(x) for x in vvt_r],
+        vvt_load_bins=vvt_l,
+    )
+    cp.set_ecu_meta(prod, True)
+    cp.missions.set_stage_gate_mode("manual_confirm")
+    cp.missions.select_sector(3)
+
+    # Only 6 converged cells in Sector 3 ROI (~30 cells total) must NOT mark ready_for_advance
+    roi_before = cp.missions.snapshot_state(cp)["map_sync"]["roi"]
+    assert roi_before["total_cells"] >= 15, f"Expected broad Sector 3 ROI, got {roi_before['total_cells']}"
+    coords = list(roi_before["cell_states"].keys())
+    min_s = int(cp.cfg.min_samples_cell)
+    for k in coords[:6]:
+        li_s, ri_s = k.split(":")
+        li, ri = int(li_s), int(ri_s)
+        cp.sample_cnt[li][ri] = min_s
+        cp.weight_sum[li][ri] = float(min_s)
+        cp.ratio_wsum[li][ri] = float(min_s) * 1.005
+    s_cruise = TelemetrySample(
+        t_sec=20.0, rpm=2800.0, map_kpa=58.0, baro_kpa=92.0, tps=18.0,
+        afr=14.65, afr_target=14.7, clt=86.0, iat=33.0, load=50.0,
+        ve_current=60.0, pw_ms=4.0, free_ram_bytes=700, has_sync=True,
+    )
+    cp.process_sample(s_cruise)
+    snap_partial = cp.missions.snapshot_state(cp)
+    assert snap_partial["current_sector"] == 3, "manual_confirm must NOT auto-jump sector"
+    assert snap_partial["ready_for_advance"] is False, "6 cells out of full ROI must NOT unlock advance"
+    assert snap_partial["coherence"]["verdict"] in ("REVISAR", "BLOQUEADO")
+    ok_blk, msg_blk, _ = cp.missions.confirm_advance(cp, force_override=False)
+    assert ok_blk is False and "incompleta" in msg_blk.lower(), f"Unexpected block msg: {msg_blk}"
+
+    # Inject a sharp VE spike (+45 VE jump) and verify Coherence Auditor flags it
+    orig_ve_5_5 = cp.current_ve_table[5][5]
+    cp.current_ve_table[5][5] = min(240, cp.current_ve_table[5][4] + 45)
+    coh_spike = cp.missions.analyze_map_coherence(3, cp)
+    assert coh_spike["anomalies"], "Coherence auditor must detect sharp VE discontinuity"
+    assert any("Degrau VE" in a for a in coh_spike["anomalies"]), f"Expected VE step anomaly: {coh_spike['anomalies']}"
+    assert coh_spike["score"] < 90
+
+    # Inject WOT Ignition > 28 deg and VANOS idle violation in Sector 6 -> must report blocking_issues
+    cp.multitable.ign_table[14][10] = 32  # load >= 85% > 28 deg
+    cp.multitable.vvt_table[0][0] = 100.0  # idle VANOS ON
+    coh_s6 = cp.missions.analyze_map_coherence(6, cp)
+    assert coh_s6["blocking_issues"] >= 2, f"Sector 6 must block WOT > 28° and idle VANOS: {coh_s6}"
+    assert coh_s6["verdict"] == "BLOQUEADO"
+    assert any("VANOS" in a for a in coh_s6["anomalies"])
+
+    # Clean VE spike, cover 100% of Sector 3 ROI + hold + 2 ITB buckets -> ready_for_advance becomes True and waits for user confirm!
+    cp.current_ve_table[5][5] = orig_ve_5_5
+    cp.missions.hold_progress_sec[3] = 35.0
+    for b_idx in (1, 2):
+        for _ in range(10):
+            cp.multitable.itb_hits[b_idx].append(18.0)
+    for k in coords:
+        li_s, ri_s = k.split(":")
+        li, ri = int(li_s), int(ri_s)
+        cp.sample_cnt[li][ri] = min_s
+        cp.weight_sum[li][ri] = float(min_s)
+        cp.ratio_wsum[li][ri] = float(min_s) * 1.005
+    for i in range(8):
+        cp.process_sample(TelemetrySample(
+            t_sec=22.0 + i * 0.15, rpm=2800.0, map_kpa=58.0, baro_kpa=92.0, tps=18.0,
+            afr=14.68, afr_target=14.7, clt=86.0, iat=33.0, load=50.0,
+            ve_current=60.0, pw_ms=4.0, free_ram_bytes=700, has_sync=True,
+        ))
+    snap_ready = cp.missions.snapshot_state(cp)
+    assert snap_ready["current_sector"] == 3, "Must wait calmly on Sector 3 until user clicks Confirm"
+    assert snap_ready["ready_for_advance"] is True
+    assert snap_ready["coherence"]["verdict"] in ("COERENTE", "REVISAR")
+    ok_adv, msg_adv, det_adv = cp.missions.confirm_advance(cp, force_override=False)
+    assert ok_adv is True and det_adv["current_sector"] == 4, f"Confirm failed: {msg_adv}"
+    assert cp.missions.current_sector == 4
+    assert cp.missions.ready_for_advance is False
+    cli.close()
+
+    # 3) FastAPI endpoints: sim://m52-guided defaults to manual_confirm, confirm-advance 409/200, gate-mode 400/200
+    with TestClient(app) as client:
+        r_g = client.post("/api/connect", json={"port": "sim://m52-guided"})
+        assert r_g.status_code == 200
+        st_g = r_g.json()["status"]
+        assert st_g["missions"]["stage_gate_mode"] == "manual_confirm"
+        assert "coherence" in st_g["missions"]
+        assert "rationale" in st_g["missions"]
+
+        # Select Sector 3 before coverage -> confirm-advance(force=False) returns 409
+        client.post("/api/missions/select-sector", json={"sector_id": 3})
+        r_409 = client.post("/api/missions/confirm-advance", json={"force": False})
+        assert r_409.status_code == 409
+
+        # Conscious force=True override advances 3 -> 4
+        r_force = client.post("/api/missions/confirm-advance", json={"force": True})
+        assert r_force.status_code == 200
+        assert r_force.json()["current_sector"] == 4
+
+        # Gate mode switch + invalid rejection
+        assert client.post("/api/missions/gate-mode", json={"mode": "bogus"}).status_code == 400
+        r_gm = client.post("/api/missions/gate-mode", json={"mode": "auto_advance"})
+        assert r_gm.status_code == 200 and r_gm.json()["stage_gate_mode"] == "auto_advance"
+        r_gm2 = client.post("/api/missions/gate-mode", json={"mode": "manual_confirm"})
+        assert r_gm2.status_code == 200 and r_gm2.json()["stage_gate_mode"] == "manual_confirm"
+        client.post("/api/disconnect")
+
+    # 4) Anti-freeze WebSocket broadcast: stalled client evicted within <1s without blocking healthy client
+    class _StalledWS:
+        async def send_text(self, _txt: str) -> None:
+            await asyncio.sleep(5.0)
+
+    class _HealthyWS:
+        def __init__(self) -> None:
+            self.msgs: list[str] = []
+
+        async def send_text(self, txt: str) -> None:
+            self.msgs.append(txt)
+
+    async def _run_ws_timeout_test() -> None:
+        ctrl = CopilotController()
+        stalled = _StalledWS()
+        healthy = _HealthyWS()
+        ctrl._ws_clients = {stalled, healthy}  # type: ignore[assignment]
+        t0 = time.monotonic()
+        await ctrl.broadcast()
+        dt = time.monotonic() - t0
+        assert dt < 1.2, f"Stalled WS blocked broadcast for {dt:.2f}s"
+        assert stalled not in ctrl._ws_clients, "Stalled WS must be evicted on timeout"
+        assert healthy in ctrl._ws_clients and len(healthy.msgs) == 1
+
+    asyncio.run(_run_ws_timeout_test())
+    print("[PASS] V6.2: HP Academy methodology, full-ROI coverage, Map Coherence Auditor, manual Confirm gate & WS anti-freeze")
 
 
 if __name__ == "__main__":
@@ -6326,4 +6503,5 @@ if __name__ == "__main__":
     test_c4_t5_zero_trust_allowlist_and_secret_blocking()
     test_c4_t6_koeo_checklist_doc_completeness()
     test_v61_guided_sim_autotuner_scope_and_roi()
+    test_v62_methodology_coherence_manual_gate_and_ws_antifreeze()
     print("\nALL PHASE 2+ MULTI-TABLE CO-PILOT SUITE TESTS PASSED!")
