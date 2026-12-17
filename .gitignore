@@ -3,6 +3,7 @@
 .env
 .env.*
 !.env.colab.example
+.github_token
 *.pem
 *.key
 *.p12
@@ -19,9 +20,12 @@ __pycache__/
 *$py.class
 *.egg-info/
 
-# Build & temporary files
-speeduino-m52-adv/
+# Build & temporary files (keep speeduino-m52-adv/ source code tracked!)
+speeduino-m52-adv/.pio/
+speeduino-m52-adv/.git/
 .pio/
 *.orig
+*.bak
+*.bkup
 *.log
 .DS_Store

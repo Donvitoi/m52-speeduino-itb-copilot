@@ -1,0 +1,93 @@
+INFO:     Started server process [7391]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8080 (Press CTRL+C to quit)
+INFO:     127.0.0.1:49913 - "GET /api/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:49914 - "GET / HTTP/1.1" 200 OK
+INFO:     127.0.0.1:49919 - "GET / HTTP/1.1" 200 OK
+INFO:     127.0.0.1:49919 - "GET /api/ports HTTP/1.1" 200 OK
+INFO:     127.0.0.1:49919 - "GET /api/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:49920 - "WebSocket /ws/telemetry" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:49919 - "GET /favicon.ico HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:49923 - "POST /api/connect HTTP/1.1" 200 OK
+[   2.6s] [ALERTA] Atencao! Temperatura da agua em 101 graus. Reduza carga.
+INFO:     127.0.0.1:49923 - "GET /api/status HTTP/1.1" 200 OK
+[   9.9s] [CO-PILOTO] Motor aquecido! Fase 2: deixe em marcha lenta sem tocar no acelerador por 15 segundos para validar a lenta.
+[  17.6s] [ALERTA] Atencao! Temperatura da agua em 102 graus. Reduza carga.
+[  32.7s] [ALERTA] Atencao! Temperatura da agua em 102 graus. Reduza carga.
+[  47.7s] [ALERTA] Atencao! Temperatura da agua em 102 graus. Reduza carga.
+[  62.8s] [ALERTA] Atencao! Temperatura da agua em 102 graus. Reduza carga.
+[  72.4s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.65 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+INFO:     127.0.0.1:49925 - "POST /api/live-auto-apply HTTP/1.1" 200 OK
+INFO:     127.0.0.1:49925 - "GET /api/status HTTP/1.1" 200 OK
+[  92.4s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.51 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[  99.9s] [ALERTA] Mistura pobre sob carga! 2693 RPM, AFR 13.9 contra alvo 12.5. Alivie o pe.
+[ 112.5s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.51 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 132.6s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.51 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 152.8s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.49 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 172.8s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.32 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 192.9s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.35 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 213.0s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.35 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 233.0s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.35 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 253.1s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.35 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 261.3s] [ALERTA] Atencao! Temperatura da agua em 101 graus. Reduza carga.
+[ 273.2s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.38 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 276.4s] [ALERTA] Atencao! Temperatura da agua em 101 graus. Reduza carga.
+[ 291.5s] [ALERTA] Atencao! Temperatura da agua em 102 graus. Reduza carga.
+[ 293.2s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.46 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 306.6s] [ALERTA] Atencao! Temperatura da agua em 103 graus. Reduza carga.
+[ 313.3s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.49 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 321.6s] [ALERTA] Atencao! Temperatura da agua em 102 graus. Reduza carga.
+[ 333.4s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.49 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 353.4s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.49 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 358.4s] [ALERTA] Mistura pobre sob carga! 1632 RPM, AFR 14.2 contra alvo 12.5. Alivie o pe.
+[ 372.9s] [ALERTA] Mistura pobre sob carga! 2007 RPM, AFR 13.7 contra alvo 12.5. Alivie o pe.
+[ 373.5s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.49 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 387.6s] [ALERTA] Mistura pobre sob carga! 1663 RPM, AFR 13.6 contra alvo 12.5. Alivie o pe.
+[ 393.5s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.49 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 405.3s] [ALERTA] Mistura pobre sob carga! 4068 RPM, AFR 13.6 contra alvo 12.5. Alivie o pe.
+[ 413.6s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.49 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 422.4s] [ALERTA] Mistura pobre sob carga! 3308 RPM, AFR 14.1 contra alvo 12.5. Alivie o pe.
+[ 433.7s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.49 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 453.7s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.49 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 454.7s] [ALERTA] Mistura pobre sob carga! 3262 RPM, AFR 14.0 contra alvo 12.5. Alivie o pe.
+[ 469.6s] [ALERTA] Mistura pobre sob carga! 2512 RPM, AFR 13.7 contra alvo 12.5. Alivie o pe.
+[ 473.7s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.49 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 493.7s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.49 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 513.8s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.49 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 533.9s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.49 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 553.9s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.49 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 570.0s] [ALERTA] Mistura pobre sob carga! 3194 RPM, AFR 17.4 contra alvo 12.8. Alivie o pe.
+[ 574.0s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.49 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 594.1s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.49 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 614.2s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.49 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 634.2s] [ALERTA] Mistura pobre sob carga! 4170 RPM, AFR 15.2 contra alvo 12.5. Alivie o pe.
+[ 634.3s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.41 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 654.4s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.41 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 674.5s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.41 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 694.5s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.43 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 711.1s] [ALERTA] Atencao! Temperatura da agua em 101 graus. Reduza carga.
+[ 714.6s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.42 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 726.1s] [ALERTA] Atencao! Temperatura da agua em 102 graus. Reduza carga.
+[ 734.7s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.44 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 741.3s] [ALERTA] Atencao! Temperatura da agua em 104 graus. Reduza carga.
+[ 754.8s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.39 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 756.4s] [ALERTA] Atencao! Temperatura da agua em 104 graus. Reduza carga.
+[ 771.4s] [ALERTA] Atencao! Temperatura da agua em 104 graus. Reduza carga.
+[ 774.9s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.37 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 786.4s] [ALERTA] Atencao! Temperatura da agua em 104 graus. Reduza carga.
+[ 794.9s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.31 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 801.6s] [ALERTA] Atencao! Temperatura da agua em 105 graus. Reduza carga.
+[ 815.0s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.26 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+[ 816.7s] [ALERTA] Atencao! Temperatura da agua em 106 graus. Reduza carga.
+[ 831.8s] [ALERTA] Atencao! Temperatura da agua em 106 graus. Reduza carga.
+[ 835.2s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.26 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+INFO:     127.0.0.1:49967 - "POST /api/tables/burn HTTP/1.1" 200 OK
+[ 846.9s] [ALERTA] Atencao! Temperatura da agua em 108 graus. Reduza carga.
+INFO:     127.0.0.1:49967 - "GET /api/status HTTP/1.1" 200 OK
+[ 855.2s] [CO-PILOTO] Fase 2 coletada com erro medio de 0.27 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos.
+INFO:     127.0.0.1:49968 - "POST /api/disconnect HTTP/1.1" 200 OK
+INFO:     127.0.0.1:49968 - "GET /api/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50119 - "GET /api/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50125 - "GET /api/status HTTP/1.1" 200 OK
