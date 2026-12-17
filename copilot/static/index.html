@@ -3,185 +3,215 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="M52B28 ITB Virtual Tuner Co-Pilot v6 — Cockpit Automotivo Digital 60fps, 7 Setores Gamificados, AI Master Tuner e Calibração em RAM." />
-  <title>M52B28 ITB Co-Pilot v6 — Cockpit Digital Automotivo</title>
+  <meta name="description" content="M52B28 ITB Virtual Tuner Co-Pilot — Estação Automotiva Digital 60fps, Calibração Sequencial com Auditoria de Coerência e Escrita Segura em RAM." />
+  <title>M52B28 // ITB Telemetry &amp; Calibration Suite</title>
   <link rel="stylesheet" href="/static/cockpit.css" />
 </head>
-<body>
+<body data-view="all">
   <div class="m-stripe" aria-hidden="true"></div>
 
+  <!-- UNIFIED MACHINED INSTRUMENT RAIL (SINGLE CLEAN TOP BAR) -->
   <header class="cockpit-header">
     <div class="brand-wrap">
-      <h1>
-        <span>M52B28 ITB CO-PILOT</span>
-        <span class="brand-tag">v6 • 2025.01.7 M52</span>
-      </h1>
-      <small>BMW E36 328i • Pazi88 6+3 • 8 Mapas em RAM ao Vivo • Catalisador Seguro • Burn Estritamente Manual</small>
+      <div class="brand-mark" aria-hidden="true">
+        <span class="bm-bar bm-1"></span>
+        <span class="bm-bar bm-2"></span>
+        <span class="bm-bar bm-3"></span>
+      </div>
+      <div>
+        <h1>
+          <span>M52B28</span>
+          <span class="brand-slash">//</span>
+          <span class="brand-sub-title">ITB CALIBRATION</span>
+          <span class="brand-tag">MS41 · 2025.01.7</span>
+        </h1>
+        <small>BMW E36 328i · Pazi88 6+3 · Catalisador Protegido · Burn Estritamente Manual</small>
+      </div>
     </div>
 
+    <nav class="view-switcher" aria-label="Modo de visualização do cockpit">
+      <button id="btn-view-all" type="button" class="view-btn active" data-view-choice="all">Estação Completa</button>
+      <button id="btn-view-cockpit" type="button" class="view-btn" data-view-choice="cockpit">Cockpit &amp; Roteiro</button>
+      <button id="btn-view-maps" type="button" class="view-btn" data-view-choice="maps">Mapas 2D</button>
+      <button id="btn-view-logs" type="button" class="view-btn" data-view-choice="logs">Logs &amp; Avançado</button>
+    </nav>
+
     <div class="header-controls">
-      <div id="theme-switcher" class="theme-switcher" role="radiogroup" aria-label="Tema do Cockpit">
-        <button id="btn-theme-gt" type="button" class="theme-btn active" role="radio" aria-checked="true" data-theme-choice="gt">Gran Turismo</button>
-        <button id="btn-theme-forza" type="button" class="theme-btn" role="radio" aria-checked="false" data-theme-choice="forza">Forza</button>
-        <button id="btn-theme-f1" type="button" class="theme-btn" role="radio" aria-checked="false" data-theme-choice="f1">F1 Pit Wall</button>
-        <button id="btn-theme-nfs" type="button" class="theme-btn" role="radio" aria-checked="false" data-theme-choice="nfs">Need For Speed</button>
+      <div class="ecu-capsule">
+        <select id="port-select" aria-label="Porta serial ou simulador"></select>
+        <button id="btn-connect" type="button" class="primary">Conectar ECU</button>
       </div>
 
-      <button id="btn-mode-2" type="button" class="active">Modo 2: AutoTune RAM</button>
-      <button id="btn-mode-1" type="button">Modo 1: Proxy :2000</button>
-      <button id="btn-mode-3" type="button">Modo 3: CSV Offline</button>
-      <select id="port-select" aria-label="Porta serial ou simulador"></select>
-      <button id="btn-connect" type="button" class="primary">Conectar ECU</button>
-      <button id="btn-voice" type="button" class="btn-sm">Voz Backend: OFF</button>
-      <span id="ws-badge" class="badge tabular-num">WS: --</span>
+      <button id="btn-autotuner-toggle" type="button" class="autotuner-off">Auto-Tuner: OFF</button>
+      <button id="btn-controls-drawer" type="button" class="ghost-btn" aria-expanded="false">Controles &amp; Mapas ▾</button>
+
+      <div id="theme-switcher" class="theme-switcher" role="radiogroup" aria-label="Tema do Cockpit">
+        <button id="btn-theme-gt" type="button" class="theme-btn active" role="radio" aria-checked="true" data-theme-choice="gt">GT7</button>
+        <button id="btn-theme-forza" type="button" class="theme-btn" role="radio" aria-checked="false" data-theme-choice="forza">Forza</button>
+        <button id="btn-theme-f1" type="button" class="theme-btn" role="radio" aria-checked="false" data-theme-choice="f1">F1 Wall</button>
+        <button id="btn-theme-nfs" type="button" class="theme-btn" role="radio" aria-checked="false" data-theme-choice="nfs">Touge</button>
+      </div>
+
+      <button id="btn-ai-drawer-toggle" type="button" class="ghost-btn accent-btn">Engenheiro AI</button>
+      <button id="btn-mt-burn" type="button" class="danger">BURN Manual</button>
     </div>
   </header>
 
+  <!-- HAIRLINE HARDWARE SAFETY & STATUS MICRO-STRIP -->
   <div class="safety-bar" role="status">
     <div class="strip-group">
+      <span id="ws-badge" class="badge tabular-num">WS: --</span>
       <span id="ecu-sig-badge" class="badge">ECU: Desconectada</span>
-      <span id="freeram-badge" class="badge tabular-num">ECU freeRAM: -- B</span>
-      <span>Catalisador: <strong>Fuel Only</strong> Soft <strong>6650</strong> / Hard <strong>6800 RPM</strong> (Hyst 120)</span>
-      <span>WOT ≥85%: <strong>Máx 28°</strong></span>
-      <span>Burn: <strong>MANUAL ESTRITO</strong></span>
+      <span id="freeram-badge" class="badge tabular-num">freeRAM: -- B</span>
+      <span id="autotuner-mode-badge" class="badge">MODO MONITOR</span>
+      <span id="mt-p15-badge" class="badge">Page 15: --</span>
+      <span id="mt-dirty-badge" class="badge">RAM limpa</span>
+      <span id="ram-counters" class="micro-counter tabular-num">RAM: 0 · Burn: 0</span>
     </div>
     <div class="strip-group">
+      <span class="micro-spec">FUEL-ONLY <strong>6650/6800</strong> · WOT ≤ <strong>28°</strong></span>
       <span id="err-badge" class="badge warn hidden"></span>
-      <span id="cutoff-badge" class="badge cyan hidden">CUTOFF/DFCO SUPRIMIDO</span>
+      <span id="cutoff-badge" class="badge cyan hidden">DFCO SUPRIMIDO</span>
       <span id="alert-badges"></span>
-    </div>
-  </div>
-
-  <div id="audio-control-bar" class="audio-bar">
-    <div class="strip-group">
-      <div id="audio-mode-group" class="audio-mode-group" role="radiogroup" aria-label="Modo de Áudio do Engenheiro de Pista">
-        <button id="btn-audio-mute" type="button" role="radio" aria-checked="false" data-audio-mode="mute">Mudo</button>
-        <button id="btn-audio-beeps" type="button" role="radio" aria-checked="false" data-audio-mode="beeps">Só Bips</button>
-        <button id="btn-audio-radio" type="button" class="active" role="radio" aria-checked="true" data-audio-mode="radio">Rádio + Bips</button>
-      </div>
-      <label class="audio-vol-wrap" for="audio-volume-slider">
-        <span>Vol</span>
-        <input id="audio-volume-slider" type="range" min="0" max="100" step="5" value="75" aria-label="Volume do áudio" />
-        <span id="audio-volume-val" class="tabular-num">75%</span>
-      </label>
-      <button id="btn-audio-test" type="button" class="btn-sm">Testar Som</button>
-      <span id="audio-status-badge" class="badge">Áudio: Toque p/ ativar</span>
       <button id="audio-safety-override-badge" type="button" class="badge crit hidden" title="Clique para reativar alertas sonoros de segurança">ÁUDIO MUDO — ALERTA CRÍTICO</button>
     </div>
-    <div id="audio-radio-caption" class="audio-caption" aria-live="polite">Rádio Pista: pronto para telemetria.</div>
   </div>
 
   <div id="fw-alert-banner" class="fw-banner hidden" role="alert"></div>
 
-  <div class="live-strip">
-    <div class="strip-group">
-      <button id="btn-autotuner-toggle" type="button" class="autotuner-off">Auto-Tuner: OFF (Modo Monitor)</button>
-      <button id="btn-live-auto" type="button">Auto-Apply RAM ao Vivo: OFF</button>
-      <label class="chk-pill"><input id="auto-chk-ve" type="checkbox" checked /> VE (P2)</label>
-      <label class="chk-pill"><input id="auto-chk-ign" type="checkbox" checked /> Ignição (P3)</label>
-      <label class="chk-pill"><input id="auto-chk-vvt" type="checkbox" checked /> VANOS (P7)</label>
-      <label class="chk-pill"><input id="auto-chk-p15" type="checkbox" /> Page 15 M52 v3</label>
-      <span id="ram-counters" class="tabular-num">RAM Writes: 0 | EEPROM Burns: 0</span>
-    </div>
-    <div class="strip-group">
-      <span id="mt-p15-badge" class="badge">Page 15: Aguardando ECU</span>
-      <span id="mt-dirty-badge" class="badge">RAM limpa</span>
-      <button id="btn-snapshot" type="button">Snapshot Manual</button>
-      <button id="btn-undo-all" type="button" class="warn">Undo Tudo (RAM)</button>
-      <button id="btn-mt-burn" type="button" class="danger">BURN Manual (Páginas)</button>
-      <button id="btn-ai-drawer-toggle" type="button" class="primary">AI Tuner &amp; Debug</button>
-    </div>
-  </div>
+  <!-- COLLAPSIBLE PRECISION CONTROL TRAY (AUDIO, ECU MODE, MAP SCOPE & RAM CONTROLS) -->
+  <section id="precision-controls-tray" class="control-tray hidden" aria-label="Controles Avançados de Mapas, Áudio e ECU">
+    <div class="tray-grid">
+      <div class="tray-block">
+        <div class="tray-title">Modo de Operação &amp; RAM</div>
+        <div class="live-strip">
+          <div class="strip-group">
+            <button id="btn-mode-2" type="button" class="btn-sm active">Modo 2: AutoTune RAM</button>
+            <button id="btn-mode-1" type="button" class="btn-sm">Modo 1: Proxy :2000</button>
+            <button id="btn-mode-3" type="button" class="btn-sm">Modo 3: CSV Offline</button>
+            <button id="btn-live-auto" type="button" class="btn-sm">Auto-Apply RAM ao Vivo: OFF</button>
+            <button id="btn-snapshot" type="button" class="btn-sm">Snapshot</button>
+            <button id="btn-undo-all" type="button" class="btn-sm warn">Undo Tudo</button>
+            <button id="btn-voice" type="button" class="btn-sm">Voz Backend: OFF</button>
+          </div>
+          <div class="strip-group legacy-auto-chks">
+            <label class="chk-pill"><input id="auto-chk-ve" type="checkbox" checked /> VE (P2)</label>
+            <label class="chk-pill"><input id="auto-chk-ign" type="checkbox" checked /> Ignição (P3)</label>
+            <label class="chk-pill"><input id="auto-chk-vvt" type="checkbox" checked /> VANOS (P7)</label>
+            <label class="chk-pill"><input id="auto-chk-p15" type="checkbox" /> Page 15</label>
+          </div>
+        </div>
+      </div>
 
-  <div id="tuning-scope-bar" class="scope-bar" role="region" aria-label="Seleção de Mapas do Auto-Tuner">
-    <div class="strip-group">
-      <span class="scope-label">Mapas no Auto-Tuner:</span>
-      <select id="tuning-preset-select" aria-label="Preset de mapas para calibração">
-        <option value="all">Todos os 8 Mapas</option>
-        <option value="ve_only">Só VE (Page 2)</option>
-        <option value="ign_only">Só Ignição (Page 3)</option>
-        <option value="vanos_only">Só VANOS (Page 7)</option>
-        <option value="itb_ct">ITB + NL-TPS + ChargeTemp</option>
-        <option value="xtau_only">Só X-Tau Transientes</option>
-        <option value="ego_only">Só EGO Delay / PID</option>
-        <option value="page15_only">Só Page 15 (5 curvas)</option>
-        <option value="monitor_only">Somente Monitor (OFF)</option>
-        <option value="custom" disabled>Personalizado (Seleção Manual)</option>
-      </select>
-      <label class="chk-pill scope-pill"><input id="scope-chk-ve" type="checkbox" checked /> VE</label>
-      <label class="chk-pill scope-pill"><input id="scope-chk-ign" type="checkbox" checked /> Ignição</label>
-      <label class="chk-pill scope-pill"><input id="scope-chk-vvt" type="checkbox" checked /> VANOS</label>
-      <label class="chk-pill scope-pill"><input id="scope-chk-itb" type="checkbox" checked /> ITB Switch</label>
-      <label class="chk-pill scope-pill"><input id="scope-chk-nltps" type="checkbox" checked /> NL-TPS</label>
-      <label class="chk-pill scope-pill"><input id="scope-chk-ct" type="checkbox" checked /> ChargeTemp</label>
-      <label class="chk-pill scope-pill"><input id="scope-chk-xtau" type="checkbox" checked /> X-Tau</label>
-      <label class="chk-pill scope-pill"><input id="scope-chk-ego" type="checkbox" checked /> EGO Delay</label>
+      <div id="audio-control-bar" class="tray-block audio-bar">
+        <div class="tray-title">Acústica &amp; Rádio de Box (Padrão: Tons Suaves, sem voz invasiva)</div>
+        <div class="strip-group">
+          <div id="audio-mode-group" class="audio-mode-group" role="radiogroup" aria-label="Modo de Áudio do Engenheiro de Pista">
+            <button id="btn-audio-mute" type="button" role="radio" aria-checked="false" data-audio-mode="mute">Mudo</button>
+            <button id="btn-audio-beeps" type="button" class="active" role="radio" aria-checked="true" data-audio-mode="beeps">Tons Suaves</button>
+            <button id="btn-audio-radio" type="button" role="radio" aria-checked="false" data-audio-mode="radio">Rádio + Tons</button>
+          </div>
+          <label class="audio-vol-wrap" for="audio-volume-slider">
+            <span>Vol</span>
+            <input id="audio-volume-slider" type="range" min="0" max="100" step="5" value="45" aria-label="Volume do áudio" />
+            <span id="audio-volume-val" class="tabular-num">45%</span>
+          </label>
+          <button id="btn-audio-test" type="button" class="btn-sm">Testar Som</button>
+          <span id="audio-status-badge" class="badge">Áudio: Pronto</span>
+        </div>
+        <div id="audio-radio-caption" class="audio-caption" aria-live="polite">Acústica pronta: tons suaves ativos (Rádio desligado por padrão).</div>
+      </div>
+
+      <div id="tuning-scope-bar" class="tray-block scope-bar" role="region" aria-label="Seleção de Mapas do Auto-Tuner">
+        <div class="tray-title">Escopo Seletivo de Mapas (Ative apenas o que deseja calibrar)</div>
+        <div class="strip-group">
+          <select id="tuning-preset-select" aria-label="Preset de mapas para calibração">
+            <option value="all">Todos os 8 Mapas</option>
+            <option value="ve_only">Só VE (Page 2)</option>
+            <option value="ign_only">Só Ignição (Page 3)</option>
+            <option value="vanos_only">Só VANOS (Page 7)</option>
+            <option value="itb_ct">ITB + NL-TPS + ChargeTemp</option>
+            <option value="xtau_only">Só X-Tau Transientes</option>
+            <option value="ego_only">Só EGO Delay / PID</option>
+            <option value="page15_only">Só Page 15 (5 curvas)</option>
+            <option value="monitor_only">Somente Monitor (OFF)</option>
+            <option value="custom" disabled>Personalizado</option>
+          </select>
+          <label class="chk-pill scope-pill"><input id="scope-chk-ve" type="checkbox" checked /> VE</label>
+          <label class="chk-pill scope-pill"><input id="scope-chk-ign" type="checkbox" checked /> Ignição</label>
+          <label class="chk-pill scope-pill"><input id="scope-chk-vvt" type="checkbox" checked /> VANOS</label>
+          <label class="chk-pill scope-pill"><input id="scope-chk-itb" type="checkbox" checked /> ITB Switch</label>
+          <label class="chk-pill scope-pill"><input id="scope-chk-nltps" type="checkbox" checked /> NL-TPS</label>
+          <label class="chk-pill scope-pill"><input id="scope-chk-ct" type="checkbox" checked /> ChargeTemp</label>
+          <label class="chk-pill scope-pill"><input id="scope-chk-xtau" type="checkbox" checked /> X-Tau</label>
+          <label class="chk-pill scope-pill"><input id="scope-chk-ego" type="checkbox" checked /> EGO Delay</label>
+          <button id="btn-focus-active-map" type="button" class="btn-sm">Ir p/ Mapa do Setor</button>
+          <button id="btn-clear-focus-cell" type="button" class="btn-sm warn hidden">Limpar Célula Alvo</button>
+        </div>
+      </div>
     </div>
-    <div class="strip-group">
-      <span id="autotuner-mode-badge" class="badge">MODO MONITOR (Auto-Tuner OFF)</span>
-      <button id="btn-focus-active-map" type="button" class="btn-sm">Ir p/ Mapa do Setor</button>
-      <button id="btn-clear-focus-cell" type="button" class="btn-sm warn hidden">Limpar Célula Alvo</button>
-    </div>
-  </div>
+  </section>
 
   <main class="cockpit-main">
-    <!-- HERO ROW: 60FPS INSTRUMENT CLUSTER + 7-SECTOR MISSION HUD -->
-    <section class="cockpit-hero" aria-label="Cluster de Telemetria e Missões">
-      <div class="card">
+    <!-- HERO ROW: BESPOKE 60FPS INSTRUMENT BINNACLE + MASTER TUNER CALIBRATION DECK -->
+    <section id="section-cockpit-hero" class="cockpit-hero" aria-label="Cluster de Telemetria e Roteiro Técnico">
+      <!-- LEFT: INSTRUMENT BINNACLE -->
+      <div class="card instrument-binnacle">
         <div class="card-hdr">
-          <span>Cluster Digital 60fps &amp; Telemetria Live</span>
-          <span id="active-coords-badge" class="badge cyan tabular-num">Cursor: aguardando RPM/Carga</span>
+          <span class="hdr-title">Instrumentação Live · 60fps</span>
+          <span id="active-coords-badge" class="badge tabular-num">Aguardando ECU</span>
         </div>
 
         <div class="motion-cluster-top">
-          <div id="motion-tach-wrap" class="motion-wrap">
+          <div id="motion-tach-wrap" class="motion-wrap dial-well">
             <canvas id="motion-tach-canvas" class="motion-canvas" width="460" height="280" aria-label="Tacômetro circular 60fps com shift-lights 6650 e 6800 RPM"></canvas>
           </div>
-          <div id="motion-target-wrap" class="motion-wrap">
-            <canvas id="motion-progress-ring-canvas" class="motion-canvas" width="164" height="164" aria-label="Anel de progresso circular pulsante de calibração"></canvas>
-            <canvas id="motion-target-bar-canvas" class="motion-canvas" width="540" height="96" aria-label="Barra de zona alvo RPM, TPS e Carga"></canvas>
+          <div id="motion-target-wrap" class="motion-wrap dial-well">
+            <canvas id="motion-progress-ring-canvas" class="motion-canvas" width="164" height="164" aria-label="Anel de progresso circular de calibração"></canvas>
+            <canvas id="motion-target-bar-canvas" class="motion-canvas" width="540" height="96" aria-label="Barra de alinhamento RPM, TPS e Carga"></canvas>
           </div>
         </div>
 
-        <div id="motion-gauges-wrap" class="motion-wrap">
-          <canvas id="motion-gauges-canvas" class="motion-canvas" width="540" height="156" aria-label="Gauges 60fps de AFR, MAP ITB e TPS"></canvas>
+        <div id="motion-gauges-wrap" class="motion-wrap dial-well">
+          <canvas id="motion-gauges-canvas" class="motion-canvas" width="540" height="156" aria-label="Sub-mostradores 60fps de AFR, MAP ITB e TPS"></canvas>
         </div>
 
+        <!-- DIETER RAMS / MOTEC HAIRLINE TELEMETRY MATRIX (NO NESTED BOX CLUTTER) -->
         <div class="telemetry-grid">
           <div class="telemetry-tile">
             <div class="lbl">RPM</div>
             <div id="g-rpm" class="telemetry-val tabular-num">0</div>
-            <div class="telemetry-sub tabular-num">Soft 6650 • Hard 6800</div>
+            <div class="telemetry-sub tabular-num">6650 Soft · 6800 Hard</div>
           </div>
           <div class="telemetry-tile">
             <div class="lbl">AFR / Alvo</div>
             <div id="g-afr" class="telemetry-val tabular-num">--</div>
-            <div id="g-afr-tgt" class="telemetry-sub tabular-num">Alvo: -- | EGO: --%</div>
+            <div id="g-afr-tgt" class="telemetry-sub tabular-num">Alvo: -- · EGO: --%</div>
           </div>
           <div class="telemetry-tile">
             <div class="lbl">MAP / Baro / TPS</div>
             <div id="g-map" class="telemetry-val tabular-num">-- kPa</div>
-            <div id="g-baro" class="telemetry-sub tabular-num">Baro: -- | TPS: --%</div>
+            <div id="g-baro" class="telemetry-sub tabular-num">Baro: -- · TPS: --%</div>
           </div>
           <div class="telemetry-tile">
             <div class="lbl">CLT / Charge Temp</div>
             <div id="g-clt" class="telemetry-val tabular-num">-- °C</div>
-            <div id="g-ct" class="telemetry-sub tabular-num">Charge: -- °C | IAT: -- °C</div>
+            <div id="g-ct" class="telemetry-sub tabular-num">Charge: -- °C · IAT: -- °C</div>
           </div>
           <div class="telemetry-tile">
             <div class="lbl">Bateria / PW1 / VVT</div>
             <div id="g-batt" class="telemetry-val tabular-num">-- V</div>
-            <div id="g-pw" class="telemetry-sub tabular-num">PW1: -- ms | VVT: --%</div>
+            <div id="g-pw" class="telemetry-sub tabular-num">PW1: -- ms · VVT: --%</div>
           </div>
           <div class="telemetry-tile">
             <div class="lbl">ITB Load / VE</div>
             <div id="g-itb" class="telemetry-val tabular-num">--%</div>
-            <div id="g-load" class="telemetry-sub tabular-num">FuelLoad: --% | VE: --%</div>
+            <div id="g-load" class="telemetry-sub tabular-num">Load: --% · VE: --%</div>
           </div>
           <div class="telemetry-tile">
             <div class="lbl">Avanço &amp; Knock</div>
             <div id="g-adv" class="telemetry-val tabular-num">--°</div>
-            <div id="g-knock" class="telemetry-sub tabular-num">Knock: 0 eventos</div>
+            <div id="g-knock" class="telemetry-sub tabular-num">Knock: 0</div>
           </div>
           <div class="telemetry-tile">
             <div class="lbl">X-Tau / Flags</div>
@@ -191,47 +221,71 @@
         </div>
       </div>
 
+      <!-- RIGHT: MASTER TUNER CALIBRATION DECK -->
       <div class="hero-right-col">
-        <div id="proxy-card" class="card hidden">
-          <div class="card-hdr"><span>Modo 1: Proxy Serial-TCP Transparente</span></div>
-          <p>TunerStudio MS via TCP/IP em <code class="tabular-num">127.0.0.1:2000</code>.</p>
-          <span id="proxy-stats" class="badge tabular-num">Proxy parado</span>
-        </div>
-
-        <div id="csv-card" class="card hidden">
-          <div class="card-hdr"><span>Modo 3: Análise Offline CSV</span></div>
-          <div class="csv-drop">
-            <input type="file" id="csv-file" accept=".csv,.msl,.tsv,.txt" />
-            <button id="btn-csv-upload" type="button" class="primary">Analisar CSV</button>
-            <button id="btn-colab-csv" type="button">Colab GPU</button>
-          </div>
-          <div id="csv-report" class="log-box">Envie um .csv do MegaLogViewer.</div>
-        </div>
-
-        <!-- 7-SECTOR GAMIFIED MISSION HUD -->
-        <div id="mission-hud" class="card">
+        <div id="mission-hud" class="card calibration-deck">
           <div class="card-hdr">
-            <span>Calibração Gamificada — 7 Setores</span>
+            <span class="hdr-title">Roteiro Técnico de Acerto · M52 ITB</span>
             <div class="strip-group">
+              <button id="btn-gate-mode" type="button" class="btn-sm" title="Alterna entre aguardar confirmação manual com auditoria do mapa ou avanço automático">Revisão Manual: ON</button>
               <span id="mission-persistence-badge" class="badge">TRACKING</span>
-              <span id="cov-badge" class="badge tabular-num">0/256 células</span>
+              <span id="cov-badge" class="badge tabular-num">0/256</span>
             </div>
           </div>
 
-          <div id="mission-sectors-bar" class="sectors-bar" aria-label="Setores de Calibração 0 a 7"></div>
+          <div id="mission-sectors-bar" class="sectors-bar" aria-label="Etapas de Calibração 0 a 7"></div>
 
           <div class="mission-header-row">
-            <span id="mission-sector-title" class="mission-title">Setor 0: KOEO &amp; Diagnóstico de Sensores</span>
-            <span id="mission-sector-gear" class="badge cyan tabular-num">Marcha: N (KOEO)</span>
+            <span id="mission-sector-title" class="mission-title">Etapa 0: KOEO &amp; Integridade de Sensores</span>
+            <span id="mission-sector-gear" class="badge tabular-num">N (KOEO)</span>
           </div>
 
+          <div id="mission-rationale" class="mission-rationale">
+            Base obrigatória: valide sensores em KOEO antes de iniciar o acerto de combustível.
+          </div>
+          <div id="mission-prereqs" class="prereqs-row"></div>
+
           <div id="mission-instruction" class="mission-instruction">
-            Conecte a ECU e confirme os sensores em KOEO para iniciar o roteiro sequencial.
+            Conecte a ECU para iniciar em Modo Monitor ou ligue o Auto-Tuner para calibração assistida.
+          </div>
+
+          <!-- FULL-REGION COVERAGE BAR -->
+          <div class="roi-progress-wrap">
+            <div class="roi-progress-hdr">
+              <span class="lbl">Cobertura Completa da Região (ROI)</span>
+              <span id="mission-roi-progress-label" class="tabular-num">0/0 células (0%)</span>
+            </div>
+            <div class="roi-progress-track">
+              <div id="mission-roi-bar-fill" class="roi-progress-fill" style="width:0%"></div>
+            </div>
+          </div>
+
+          <!-- STAGE COHERENCE AUDIT & MANUAL CONFIRMATION GATE -->
+          <div id="stage-coherence-box" class="coherence-card">
+            <div class="coherence-hdr">
+              <span class="lbl">Auditoria de Coerência do Mapa</span>
+              <div class="strip-group">
+                <span id="coherence-score-badge" class="badge tabular-num">Score: --/100</span>
+                <span id="coherence-verdict-badge" class="badge">AGUARDANDO</span>
+              </div>
+            </div>
+            <div id="coherence-checks-list" class="coherence-checks"></div>
+            <div id="coherence-anomalies-list" class="coherence-anomalies"></div>
+            <div id="coherence-guidance-txt" class="coherence-guidance">Revise os indicadores acima antes de avançar para a próxima etapa.</div>
+            <div class="coherence-actions">
+              <button id="btn-confirm-advance" type="button" class="primary" disabled>Confirmar Coerência &amp; Próxima Etapa →</button>
+              <button id="btn-force-advance" type="button" class="btn-sm ghost-btn" title="Avançar conscientemente mesmo sem 100% da região">Avançar sem completar</button>
+            </div>
+          </div>
+
+          <div id="mission-koeo-bar" class="koeo-bar hidden">
+            <div id="mission-koeo-checks" class="koeo-checks"></div>
+            <button id="btn-koeo-ack" type="button" class="primary btn-sm">Confirmar Sensores KOEO</button>
           </div>
 
           <div class="mission-metrics-row">
             <div class="mission-metric">
-              <div class="lbl">Sync Score</div>
+              <div class="lbl">Sync</div>
               <div id="mission-sync-score" class="mission-metric-val tabular-num">0%</div>
             </div>
             <div class="mission-metric">
@@ -248,35 +302,18 @@
             </div>
           </div>
 
-          <div id="mission-koeo-bar" class="koeo-bar hidden">
-            <div id="mission-koeo-checks" class="koeo-checks"></div>
-            <button id="btn-koeo-ack" type="button" class="primary btn-sm">Confirmar Sensores KOEO</button>
-          </div>
-
           <div id="mission-criteria-grid" class="criteria-grid"></div>
 
-          <div class="controls-row">
-            <button id="btn-mission-reset-sector" type="button" class="btn-sm">Resetar Setor</button>
-            <button id="btn-mission-reset-all" type="button" class="btn-sm warn">Reiniciar Campanha</button>
-            <span id="itb-switch-box" class="telemetry-sub tabular-num">ITB Switchpoints: aguardando ~90% Baro...</span>
-          </div>
-
           <div id="active-cell-spotlight" class="spotlight-bar">
-            <span id="spotlight-text" class="tabular-num">Spotlight: aguardando telemetria da célula ativa...</span>
-            <button id="btn-spotlight-debug" type="button" class="btn-sm warn">Debug / AI Tuner</button>
+            <span id="spotlight-text" class="tabular-num">Célula ativa: aguardando telemetria...</span>
+            <button id="btn-spotlight-debug" type="button" class="btn-sm">Debug AI</button>
           </div>
-        </div>
 
-        <div class="card">
-          <div class="card-hdr">
-            <span>Feed de Alterações em RAM</span>
-            <span id="feed-count-badge" class="badge tabular-num">0 modificações</span>
+          <div class="controls-row deck-footer-row">
+            <button id="btn-mission-reset-sector" type="button" class="btn-sm ghost-btn">Resetar Etapa</button>
+            <button id="btn-mission-reset-all" type="button" class="btn-sm ghost-btn">Reiniciar Campanha</button>
+            <span id="itb-switch-box" class="telemetry-sub tabular-num">ITB Switchpoints: aguardando ~90% Baro</span>
           </div>
-          <div id="live-changes-box" class="change-feed">Aguardando modificações manuais ou Auto-Apply RAM...</div>
-          <div class="card-hdr" style="margin-top:9px; margin-bottom:6px;">
-            <span>Transcrição &amp; Alertas do Co-Piloto</span>
-          </div>
-          <div id="transcript-box" class="log-box">Aguardando telemetria...</div>
         </div>
       </div>
     </section>
@@ -284,23 +321,23 @@
     <!-- LAYOUT TOOLBAR FOR DRAGGABLE / RESIZABLE MAPS -->
     <div id="layout-toolbar" class="workspace-toolbar">
       <div class="strip-group">
-        <span class="workspace-toolbar-title">Mapas Reorganizáveis &amp; Redimensionáveis (Arraste pelo título ou escolha S / M / L / Full)</span>
+        <span class="workspace-toolbar-title">Matrizes de Calibração · Arraste pelo cabeçalho ou ajuste largura S / M / L / Full</span>
       </div>
       <div class="strip-group">
-        <button id="btn-mt-all" type="button" class="primary btn-sm">Aplicar Todas M52 (Page 15) em RAM</button>
-        <button id="btn-layout-compact" type="button" class="btn-sm">Modo Tablet Compacto</button>
-        <button id="btn-layout-reset" type="button" class="btn-sm">Resetar Layout</button>
+        <button id="btn-mt-all" type="button" class="primary btn-sm">Aplicar Todas Page 15 em RAM</button>
+        <button id="btn-layout-compact" type="button" class="btn-sm ghost-btn">Modo Tablet</button>
+        <button id="btn-layout-reset" type="button" class="btn-sm ghost-btn">Resetar Layout</button>
       </div>
     </div>
 
     <!-- DRAGGABLE & RESIZABLE MAPS WORKSPACE -->
     <section id="maps-workspace" class="maps-workspace" aria-label="Workspace de Mapas de Calibração">
       <!-- 1. VE 16x16 -->
-      <article id="panel-map-ve" class="card map-panel" data-panel-id="ve" data-size="md">
+      <article id="panel-map-ve" class="card map-panel" data-panel-id="ve" data-size="lg">
         <div class="panel-hdr">
           <div class="panel-drag-handle" draggable="true" title="Arraste para reordenar">
             <span class="drag-dots" aria-hidden="true">⋮⋮</span>
-            <span>1. Mapa VE 16×16 (Page 2)</span>
+            <span>01 · Mapa VE 16×16 (Page 2)</span>
           </div>
           <div class="panel-tools">
             <span id="scope-badge-ve" class="badge tabular-num">MONITOR</span>
@@ -310,22 +347,22 @@
             <button type="button" class="panel-move-btn" data-move="down" title="Mover depois" aria-label="Mover VE depois">↓</button>
             <div class="panel-size-controls" aria-label="Tamanho do mapa VE">
               <button type="button" class="panel-resize-btn" data-resize="sm">S</button>
-              <button type="button" class="panel-resize-btn active" data-resize="md">M</button>
-              <button type="button" class="panel-resize-btn" data-resize="lg">L</button>
+              <button type="button" class="panel-resize-btn" data-resize="md">M</button>
+              <button type="button" class="panel-resize-btn active" data-resize="lg">L</button>
               <button type="button" class="panel-resize-btn" data-resize="full">Full</button>
             </div>
           </div>
         </div>
         <div id="ve-roi-legend" class="roi-legend">
-          <span class="roi-leg-item"><i class="roi-dot dot-pending"></i>ROI Pendente</span>
+          <span class="roi-leg-item"><i class="roi-dot dot-pending"></i>Pendente na ROI</span>
           <span class="roi-leg-item"><i class="roi-dot dot-collecting"></i>Coletando</span>
           <span class="roi-leg-item"><i class="roi-dot dot-converged"></i>Convergida</span>
           <span class="roi-leg-item"><i class="roi-dot dot-target"></i>Próximo Alvo</span>
-          <span class="roi-leg-item"><i class="roi-dot dot-stuck"></i>Travada / Debug</span>
+          <span class="roi-leg-item"><i class="roi-dot dot-stuck"></i>Anomalia / Debug</span>
         </div>
         <div class="heatmap-wrap"><table id="ve-table" class="ve-grid"></table></div>
         <div id="ve-edit-bar" class="quick-edit-bar">
-          <span id="ve-sel-lbl">Clique numa célula VE para editar (duplo clique edita inline)</span>
+          <span id="ve-sel-lbl">Clique numa célula VE para inspecionar ou duplo clique para editar</span>
           <input id="ve-sel-val" type="number" min="1" max="255" step="1" disabled aria-label="Valor da célula VE" />
           <button id="ve-btn-minus" type="button" class="btn-sm" disabled>-1</button>
           <button id="ve-btn-plus" type="button" class="btn-sm" disabled>+1</button>
@@ -337,7 +374,7 @@
           <button id="btn-apply-ram" type="button" class="primary">Aplicar VE em RAM (±8%)</button>
           <button id="btn-undo" type="button" class="warn">Undo VE</button>
           <button id="btn-burn" type="button" class="danger">BURN VE</button>
-          <span id="snap-info" class="telemetry-sub tabular-num">Snapshots: 0 | Pendentes: 0</span>
+          <span id="snap-info" class="telemetry-sub tabular-num">Snapshots: 0 · Pendentes: 0</span>
         </div>
         <div class="panel-resize-grip" title="Arraste horizontalmente para redimensionar" aria-hidden="true"></div>
       </article>
@@ -347,7 +384,7 @@
         <div class="panel-hdr">
           <div class="panel-drag-handle" draggable="true" title="Arraste para reordenar">
             <span class="drag-dots" aria-hidden="true">⋮⋮</span>
-            <span>2. Ignição 16×16 (Page 3 • ° BTDC)</span>
+            <span>02 · Ignição 16×16 (Page 3 · ° BTDC)</span>
           </div>
           <div class="panel-tools">
             <span id="scope-badge-ign" class="badge tabular-num">MONITOR</span>
@@ -373,7 +410,7 @@
         </div>
         <div id="ign-edit-err" class="inline-err" role="alert"></div>
         <div class="controls-row">
-          <button id="btn-apply-ign" type="button" class="primary">Aplicar Ignição em RAM (Page 3)</button>
+          <button id="btn-apply-ign" type="button" class="primary">Aplicar Ignição (Page 3)</button>
           <span id="ign-summary" class="curve-summary">Aguardando telemetria...</span>
         </div>
         <div class="panel-resize-grip" aria-hidden="true"></div>
@@ -384,7 +421,7 @@
         <div class="panel-hdr">
           <div class="panel-drag-handle" draggable="true" title="Arraste para reordenar">
             <span class="drag-dots" aria-hidden="true">⋮⋮</span>
-            <span>3. VANOS / VVT 8×8 (Page 7)</span>
+            <span>03 · VANOS / VVT 8×8 (Page 7)</span>
           </div>
           <div class="panel-tools">
             <span id="scope-badge-vvt" class="badge tabular-num">MONITOR</span>
@@ -409,7 +446,7 @@
         </div>
         <div id="vvt-edit-err" class="inline-err" role="alert"></div>
         <div class="controls-row">
-          <button id="btn-apply-vvt" type="button" class="primary">Aplicar VANOS em RAM (Page 7)</button>
+          <button id="btn-apply-vvt" type="button" class="primary">Aplicar VANOS (Page 7)</button>
           <span id="vvt-summary" class="curve-summary">Janela VANOS limpa</span>
         </div>
         <div class="panel-resize-grip" aria-hidden="true"></div>
@@ -420,7 +457,7 @@
         <div class="panel-hdr">
           <div class="panel-drag-handle" draggable="true" title="Arraste para reordenar">
             <span class="drag-dots" aria-hidden="true">⋮⋮</span>
-            <span>4. ITB Switchpoint (TPS vs RPM — P15)</span>
+            <span>04 · ITB Switchpoint (TPS × RPM · P15)</span>
           </div>
           <div class="panel-tools">
             <span id="scope-badge-itb" class="badge tabular-num">MONITOR</span>
@@ -446,7 +483,7 @@
         <div class="panel-hdr">
           <div class="panel-drag-handle" draggable="true" title="Arraste para reordenar">
             <span class="drag-dots" aria-hidden="true">⋮⋮</span>
-            <span>5. Non-Linear TPS (8 pts — P15)</span>
+            <span>05 · Non-Linear TPS (8 pts · P15)</span>
           </div>
           <div class="panel-tools">
             <span id="scope-badge-nltps" class="badge tabular-num">MONITOR</span>
@@ -472,7 +509,7 @@
         <div class="panel-hdr">
           <div class="panel-drag-handle" draggable="true" title="Arraste para reordenar">
             <span class="drag-dots" aria-hidden="true">⋮⋮</span>
-            <span>6. Charge Temp Blending (P15)</span>
+            <span>06 · Charge Temp Blending (P15)</span>
           </div>
           <div class="panel-tools">
             <span id="scope-badge-ct" class="badge tabular-num">MONITOR</span>
@@ -498,7 +535,7 @@
         <div class="panel-hdr">
           <div class="panel-drag-handle" draggable="true" title="Arraste para reordenar">
             <span class="drag-dots" aria-hidden="true">⋮⋮</span>
-            <span>7. Wall-Wetting X-Tau (P15)</span>
+            <span>07 · Wall-Wetting X-Tau (P15)</span>
           </div>
           <div class="panel-tools">
             <span id="scope-badge-xtau" class="badge tabular-num">MONITOR</span>
@@ -524,7 +561,7 @@
         <div class="panel-hdr">
           <div class="panel-drag-handle" draggable="true" title="Arraste para reordenar">
             <span class="drag-dots" aria-hidden="true">⋮⋮</span>
-            <span>8. EGO Transport Delay (P15)</span>
+            <span>08 · EGO Transport Delay (P15)</span>
           </div>
           <div class="panel-tools">
             <span id="scope-badge-ego" class="badge tabular-num">MONITOR</span>
@@ -550,7 +587,7 @@
         <div class="panel-hdr">
           <div class="panel-drag-handle" draggable="true" title="Arraste para reordenar">
             <span class="drag-dots" aria-hidden="true">⋮⋮</span>
-            <span>Flags M52 v3 &amp; Failsafe / Rev Scalars (Page 15)</span>
+            <span>09 · Flags M52 v3 &amp; Failsafe / Rev Scalars (Page 15)</span>
           </div>
           <div class="panel-tools">
             <span id="p15-flags-hex" class="badge tabular-num">Flags: 0x00</span>
@@ -570,12 +607,46 @@
         <div class="panel-resize-grip" aria-hidden="true"></div>
       </article>
     </section>
+
+    <!-- TELEMETRY STREAM, PROXY & CSV LOGS SECTION -->
+    <section id="section-logs-aux" class="logs-aux-grid" aria-label="Feed de Alterações, Transcrição, Proxy e CSV">
+      <div class="card">
+        <div class="card-hdr">
+          <span class="hdr-title">Feed de Alterações em RAM</span>
+          <span id="feed-count-badge" class="badge tabular-num">0 modificações</span>
+        </div>
+        <div id="live-changes-box" class="change-feed">Aguardando modificações manuais ou Auto-Apply RAM...</div>
+      </div>
+
+      <div class="card">
+        <div class="card-hdr">
+          <span class="hdr-title">Transcrição &amp; Alertas Técnicos</span>
+        </div>
+        <div id="transcript-box" class="log-box">Aguardando telemetria...</div>
+
+        <div id="proxy-card" class="aux-subcard hidden">
+          <div class="card-hdr"><span class="hdr-title">Modo 1 · Proxy Serial-TCP Transparente</span></div>
+          <p>TunerStudio MS via TCP/IP em <code class="tabular-num">127.0.0.1:2000</code>.</p>
+          <span id="proxy-stats" class="badge tabular-num">Proxy parado</span>
+        </div>
+
+        <div id="csv-card" class="aux-subcard hidden">
+          <div class="card-hdr"><span class="hdr-title">Modo 3 · Análise Offline CSV</span></div>
+          <div class="csv-drop">
+            <input type="file" id="csv-file" accept=".csv,.msl,.tsv,.txt" />
+            <button id="btn-csv-upload" type="button" class="primary btn-sm">Analisar CSV</button>
+            <button id="btn-colab-csv" type="button" class="btn-sm">Colab GPU</button>
+          </div>
+          <div id="csv-report" class="log-box">Envie um .csv do MegaLogViewer.</div>
+        </div>
+      </div>
+    </section>
   </main>
 
   <!-- INLINE DEBUG & AI MASTER TUNER DRAWER -->
   <aside id="ai-debug-drawer" class="ai-drawer hidden" aria-label="Painel de Debug de Causa Raiz e AI Master Tuner" aria-hidden="true">
     <div class="ai-drawer-hdr">
-      <h2>Debug Ativo &amp; AI Master Tuner</h2>
+      <h2>Engenheiro AI &amp; Diagnóstico</h2>
       <div class="strip-group">
         <span id="ai-drawer-status-badge" class="badge ok">SAFE</span>
         <button id="btn-ai-drawer-close" type="button" class="btn-sm" aria-label="Fechar painel AI Tuner">Fechar ✕</button>
@@ -584,9 +655,7 @@
 
     <div class="ai-drawer-body">
       <div class="ai-section">
-        <h3>
-          <span>Célula em Investigação &amp; Causas Raiz</span>
-        </h3>
+        <h3><span>Célula em Investigação &amp; Causas Raiz</span></h3>
         <div id="ai-stuck-summary" class="telemetry-sub tabular-num">Nenhuma célula travada no momento.</div>
         <div id="ai-root-causes-list" style="margin-top:8px;"></div>
       </div>
@@ -597,7 +666,7 @@
           <span id="ai-cfg-badge" class="badge cyan">offline</span>
         </h3>
         <div class="controls-row" style="margin-top:0; margin-bottom:8px;">
-          <input id="ai-question-input" type="text" placeholder="Ex: Por que a lenta está oscilando ou EGO saturando?" style="flex:1;" />
+          <input id="ai-question-input" type="text" placeholder="Ex: Por que a lenta oscila ou qual a coerência do mapa VE?" style="flex:1;" />
           <button id="btn-ai-advise" type="button" class="primary btn-sm">Diagnosticar</button>
         </div>
         <div id="ai-advisory-err" class="inline-err" role="alert"></div>

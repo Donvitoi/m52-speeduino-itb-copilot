@@ -17,14 +17,14 @@
   var PRIO_DEBUG = 2;
   var PRIO_COACH = 3;
 
-  // Anti-spam cooldowns & bounds
-  var KLAXON_COOLDOWN_MS = 4000;
-  var LOCKIN_HYSTERESIS_MS = 1200;
-  var SONAR_INTERVAL_MS = 1500;
-  var SONAR_POST_LOCKIN_GUARD_MS = 900;
-  var EXIT_MIN_DWELL_MS = 800;
-  var SPEECH_COOLDOWN_BY_PRIO = [8000, 12000, 15000, 18000];
-  var COACH_GLOBAL_MIN_INTERVAL_MS = 4000;
+  // Anti-spam cooldowns & bounds (calm, non-intrusive motorsport acoustics)
+  var KLAXON_COOLDOWN_MS = 4500;
+  var LOCKIN_HYSTERESIS_MS = 4000;
+  var SONAR_INTERVAL_MS = 12000;
+  var SONAR_POST_LOCKIN_GUARD_MS = 5000;
+  var EXIT_MIN_DWELL_MS = 1800;
+  var SPEECH_COOLDOWN_BY_PRIO = [8000, 15000, 20000, 24000];
+  var COACH_GLOBAL_MIN_INTERVAL_MS = 16000;
   var MAX_COOLDOWN_ENTRIES = 64;
   var MAX_QUEUE_LEN = 4;
   var MAX_P3_QUEUE_LEN = 3;
@@ -41,14 +41,14 @@
   ];
 
   var SECTOR_COACH_PHRASES = {
-    0: "Setor zero, sensores em KOEO. Confirme barômetro, TPS, temperatura e bateria.",
-    1: "Setor um, aquecimento WUE. Aqueça o motor em neutro até setenta e cinco graus.",
-    2: "Setor dois, marcha lenta. Não toque no acelerador por quinze segundos.",
-    3: "Setor três, malha aberta VE e ITB. Engate terceira marcha e mantenha na zona verde.",
-    4: "Setor quatro, malha fechada EGO. Cruzeiro suave em terceira ou quarta marcha.",
-    5: "Setor cinco, transientes X-Tau e DFCO. Faça pisadas rápidas, alívios e desaceleração.",
-    6: "Setor seis, carga alta segura. Puxada progressiva em terceira marcha, olho no alvo.",
-    7: "Setor final concluído. Revise as páginas alteradas para Burn manual."
+    0: "Etapa zero, KOEO. Valide os sensores com o motor desligado.",
+    1: "Etapa um, aquecimento WUE em malha aberta. Aguarde setenta e cinco graus.",
+    2: "Etapa dois, lenta em malha aberta. Sem acelerador até estabilizar toda a região.",
+    3: "Etapa três, mapa VE em malha aberta. Varra a região de cruzeiro com pedal firme.",
+    4: "Etapa quatro, malha fechada EGO. Cruzeiro suave para validar o PID da sonda.",
+    5: "Etapa cinco, transientes X-Tau e DFCO. Faça pisadas rápidas, alívios e desaceleração.",
+    6: "Etapa seis, ignição, VANOS e alta carga. Puxadas progressivas monitorando o ponto.",
+    7: "Etapa final. Revise a coerência global das tabelas antes do Burn manual."
   };
 
   function clamp(val, lo, hi) {
@@ -116,8 +116,8 @@
 
   function createEngine() {
     var state = {
-      mode: "radio",
-      volume: 0.75,
+      mode: "beeps",
+      volume: 0.45,
       unlocked: false,
       audioSupported: Boolean(
         typeof window !== "undefined" &&
@@ -162,6 +162,7 @@
     var lastStreakSec = 0;
     var lastRamWriteCount = null;
     var lastBurnCount = null;
+    var lastReadyForAdvance = false;
     var disconnectAlertUntilMs = 0;
     var knownCompletedSectors = new Set();
 
@@ -554,48 +555,47 @@
       }
     }
 
-    // --- 5 Synthesized Motorsport Telemetry Audio Patterns ---
+    // --- 5 Synthesized Motorsport Telemetry Audio Patterns (Warm, Non-Fatiguing) ---
 
-    // 1. Lock-In Chime: harmonic rise 587 Hz -> 880 Hz (180 ms)
+    // 1. Lock-In Chime: warm low-gain automotive double harmonic 392 Hz -> 523 Hz
     function playLockInChime() {
-      scheduleTone({ type: "triangle", freqStart: 587, duration: 0.09, delay: 0.0, gain: 0.34, attack: 0.008, release: 0.025 });
-      scheduleTone({ type: "sine", freqStart: 880, duration: 0.105, delay: 0.075, gain: 0.38, attack: 0.008, release: 0.035 });
+      scheduleTone({ type: "sine", freqStart: 392, duration: 0.085, delay: 0.0, gain: 0.14, attack: 0.014, release: 0.035 });
+      scheduleTone({ type: "sine", freqStart: 523, duration: 0.11, delay: 0.075, gain: 0.16, attack: 0.014, release: 0.045 });
     }
 
-    // 2. Green Zone Sonar: subtle short ping, pitch 660..988 Hz proportional to ring progress
+    // 2. Subtle milestone tick (unused for continuous spam; reserved for explicit test/milestone)
     function playSonarPing(progressFrac) {
       var p = clamp(progressFrac, 0, 1);
-      var freq = 660 + p * (988 - 660);
-      scheduleTone({ type: "sine", freqStart: freq, duration: 0.085, delay: 0.0, gain: 0.22, attack: 0.008, release: 0.04 });
+      var freq = 440 + p * 140;
+      scheduleTone({ type: "sine", freqStart: freq, duration: 0.06, delay: 0.0, gain: 0.08, attack: 0.012, release: 0.035 });
     }
 
-    // 3. Zone Exit Blip: discreet downward 440 Hz -> 310 Hz (140 ms)
+    // 3. Zone Exit Blip: soft subdued descent 330 Hz -> 262 Hz
     function playZoneExitBlip() {
-      scheduleTone({ type: "triangle", freqStart: 440, freqEnd: 310, duration: 0.14, delay: 0.0, gain: 0.30, attack: 0.008, release: 0.04 });
+      scheduleTone({ type: "sine", freqStart: 330, freqEnd: 262, duration: 0.11, delay: 0.0, gain: 0.10, attack: 0.012, release: 0.045 });
     }
 
-    // 4. Sector Complete Chord: major arpeggio 523 / 659 / 784 / 1047 Hz (460 ms)
+    // 4. Sector Complete / Ready-for-Review Chord: warm triad 392 / 494 / 587 Hz
     function playSectorCompleteChord() {
-      var notes = [523, 659, 784, 1047];
+      var notes = [392, 494, 587];
       for (var i = 0; i < notes.length; i++) {
-        var delay = i * 0.085;
-        var dur = Math.max(0.14, 0.46 - delay);
+        var delay = i * 0.09;
+        var dur = Math.max(0.16, 0.38 - delay);
         scheduleTone({
-          type: i === 3 ? "sine" : "triangle",
+          type: "sine",
           freqStart: notes[i],
           duration: dur,
           delay: delay,
-          gain: 0.26,
-          attack: 0.01,
-          release: 0.07
+          gain: 0.15,
+          attack: 0.015,
+          release: 0.08
         });
       }
     }
 
-    // Compact RAM-saved confirmation chime (659 -> 988 Hz, 210 ms)
+    // Subtle tactile RAM confirmation tick (no jarring ping)
     function playRamSavedChime() {
-      scheduleTone({ type: "sine", freqStart: 659, duration: 0.095, delay: 0.0, gain: 0.28, attack: 0.008, release: 0.03 });
-      scheduleTone({ type: "sine", freqStart: 988, duration: 0.125, delay: 0.085, gain: 0.30, attack: 0.008, release: 0.04 });
+      scheduleTone({ type: "sine", freqStart: 523, duration: 0.055, delay: 0.0, gain: 0.09, attack: 0.01, release: 0.03 });
     }
 
     // 5. Critical Safety Klaxon: urgent dual-tone filtered 880 Hz <-> 620 Hz (520 ms)
@@ -628,24 +628,26 @@
         if (!voices || !voices.length) {
           return;
         }
-        var bestLocalPtBr = null;
-        var bestPtBr = null;
-        var bestPt = null;
+        var best = null;
+        var bestScore = -1e9;
         for (var i = 0; i < voices.length; i++) {
           var v = voices[i];
           var lang = String(v.lang || "").toLowerCase();
-          if (lang === "pt-br" || lang === "pt_br") {
-            if (v.localService && !bestLocalPtBr) {
-              bestLocalPtBr = v;
-            }
-            if (!bestPtBr) {
-              bestPtBr = v;
-            }
-          } else if (lang.indexOf("pt") === 0 && !bestPt) {
-            bestPt = v;
+          var name = String(v.name || "").toLowerCase();
+          if (lang.indexOf("pt") !== 0) {
+            continue;
+          }
+          var sc = 0;
+          if (lang === "pt-br" || lang === "pt_br") sc += 50;
+          if (/natural|neural|google|luciana|francisca|thalita|antonio|maria|fernanda|felipe/.test(name)) sc += 40;
+          if (/espeak|festival|mbrola|flite|rhvoice|speech-dispatcher/.test(name)) sc -= 60;
+          if (v.localService) sc += 5;
+          if (sc > bestScore) {
+            bestScore = sc;
+            best = v;
           }
         }
-        ptBrVoice = bestLocalPtBr || bestPtBr || bestPt || null;
+        ptBrVoice = best;
       } catch (_) {
         ptBrVoice = null;
       }
@@ -764,8 +766,8 @@
           utt.voice = ptBrVoice;
         }
         utt.volume = clamp(state.volume, 0, 1);
-        utt.rate = next.prio === PRIO_CRITICAL ? 1.12 : 1.04;
-        utt.pitch = 1.0;
+        utt.rate = next.prio === PRIO_CRITICAL ? 1.06 : 0.94;
+        utt.pitch = 0.96;
 
         isSpeaking = true;
         activeSpeechPrio = next.prio;
@@ -991,14 +993,13 @@
 
     function handleRamApplied() {
       var now = nowMs();
-      if (isOnCooldown("ev:ram_applied", 3500, now)) {
+      if (isOnCooldown("ev:ram_applied", 5000, now)) {
         return;
       }
       setCooldown("ev:ram_applied", now);
+      // Quiet caption + soft tactile tick only — never spam TTS on automatic RAM updates!
       playRamSavedChime();
-      var msg = "Perfeito, mapa salvo em RAM. Mantenha estável para validar.";
-      updateCaption(msg, false);
-      speak(msg, PRIO_DEBUG, "ram_applied", false);
+      updateCaption("Ajuste aplicado em RAM (Burn EEPROM continua manual).", false);
     }
 
     function handleBurnDone() {
@@ -1198,30 +1199,22 @@
         return;
       }
 
-      // 1. Target Zone transitions & Sonar
+      // 1. Target Zone transitions (calm lock-in chime only; continuous sonar disabled to avoid fatigue)
       if (inZone && !inZoneFlag) {
         handleZoneEnter(now);
       } else if (!inZone && inZoneFlag) {
         handleZoneExit(now);
       }
 
-      if (inZone && syncScore >= 70) {
-        if ((now - lastSonarMs) >= SONAR_INTERVAL_MS && (now - lastLockInMs) >= SONAR_POST_LOCKIN_GUARD_MS) {
-          var progressFrac = 0;
-          if (
-            tzone &&
-            Number.isFinite(Number(tzone.hold_progress_sec)) &&
-            Number.isFinite(Number(tzone.hold_seconds)) &&
-            Number(tzone.hold_seconds) > 0
-          ) {
-            progressFrac = clamp(Number(tzone.hold_progress_sec) / Number(tzone.hold_seconds), 0, 1);
-          } else if (missions && Number.isFinite(Number(missions.progress_pct))) {
-            progressFrac = clamp(Number(missions.progress_pct) / 100, 0, 1);
-          }
-          lastSonarMs = now;
-          playSonarPing(progressFrac);
-        }
+      // Stage ready for manual review & coherence confirmation
+      var isReadyNow = Boolean(missions && missions.ready_for_advance);
+      if (isReadyNow && !lastReadyForAdvance) {
+        playSectorCompleteChord();
+        var rMsg = "Etapa pronta para revisão. Confira a coerência do mapa para avançar.";
+        updateCaption(rMsg, false);
+        speak(rMsg, PRIO_SAFETY, "stage_ready_" + String(curSector), false);
       }
+      lastReadyForAdvance = isReadyNow;
 
       // 2. Completed sectors growth (and sync resets so re-completed sectors chime again)
       var currentCompletedSet = new Set();
@@ -1257,12 +1250,7 @@
         handlePersistenceChange(persStatus, missions ? missions.root_causes : null);
       }
 
-      // 5. Streak milestones (10 s and 15 s)
-      if (streakRaw >= 15 && lastStreakSec < 15) {
-        speak("Combo máximo! Quinze segundos travado na zona verde.", PRIO_COACH, "streak_15", false);
-      } else if (streakRaw >= 10 && lastStreakSec < 10) {
-        speak("Ótima estabilidade! Dez segundos na zona verde.", PRIO_COACH, "streak_10", false);
-      }
+      // 5. Streak tracked silently (visual-only on HUD, zero repetitive voice nagging)
       lastStreakSec = streakRaw;
 
       // 6. RAM apply / Burn counter transitions

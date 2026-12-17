@@ -287,6 +287,7 @@
   var targetData = {
     connected: false,
     autotunerEnabled: true,
+    readyForAdvance: false,
     hasSample: false,
     hasSync: false,
     rpm: 0,
@@ -608,6 +609,7 @@
     var mis = st.missions;
     if (mis && typeof mis === "object") {
       targetData.sectorId = clamp(Math.floor(safeNum(mis.current_sector, 0)), 0, 7);
+      targetData.readyForAdvance = Boolean(mis.ready_for_advance);
 
       var tz = mis.target_zone;
       if (tz && typeof tz === "object") {
@@ -760,6 +762,15 @@
                    theme === "f1" ? Math.max(10, radius * 0.115) :
                    theme === "nfs" ? Math.max(14, radius * 0.155) :
                    Math.max(12, radius * 0.135);
+
+    /* Subtle machined outer dial bezel ring */
+    ctx.save();
+    ctx.strokeStyle = hexToRgba(c.border, 0.72);
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius + arcWidth * 0.76, startAng - 6 * DEG, endAng + 6 * DEG);
+    ctx.stroke();
+    ctx.restore();
 
     /* F1 subtle concentric calibration rings */
     if (theme === "f1") {
@@ -1315,16 +1326,17 @@
     var inZone = targetData.autotunerEnabled && targetData.inTargetZone && targetData.syncScore >= 70;
     var hdrText = !targetData.hasSample ? "ZONA ALVO — AGUARDANDO ECU" :
                   (!targetData.autotunerEnabled ? "MODO MONITOR — AUTO-TUNER OFF" :
-                  (inZone ? "ZONA VERDE — SEGURE PEDAL" : "ALINHE RPM / TPS / CARGA"));
+                  (targetData.readyForAdvance ? "ETAPA PRONTA — REVISE E CONFIRME" :
+                  (inZone ? "ZONA VERDE — SEGURE PEDAL" : "ALINHE RPM / TPS / CARGA")));
     ctx.font = "700 10px " + c.fontMono;
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillStyle = !targetData.autotunerEnabled ? c.accentCyan : (inZone ? c.zoneGreen : c.textMuted);
+    ctx.fillStyle = !targetData.autotunerEnabled ? c.accentCyan : ((inZone || targetData.readyForAdvance) ? c.zoneGreen : c.textMuted);
     ctx.fillText(hdrText, padX, hdrH * 0.55);
 
     ctx.textAlign = "right";
     ctx.fillStyle = c.accentPrimary;
-    ctx.fillText(targetData.autotunerEnabled ? ("SETOR " + targetData.sectorId) : "MONITOR", w - padX, hdrH * 0.55);
+    ctx.fillText(targetData.autotunerEnabled ? (targetData.readyForAdvance ? "REVISAR" : ("ETAPA " + targetData.sectorId)) : "MONITOR", w - padX, hdrH * 0.55);
 
     var tracks = [
       {
@@ -1500,6 +1512,12 @@
       statusLbl = "INSISTINDO";
       pulseFreq = 4.5;
       pulseStrength = 0.7;
+    } else if (targetData.readyForAdvance) {
+      ringCol = c.zoneGreen;
+      statusLbl = "REVISAR";
+      pulseFreq = 2.4;
+      pulseStrength = 0.45;
+      progFrac = 1.0;
     } else if (targetData.sectorId === 7 || progFrac >= 0.995) {
       ringCol = c.zoneGreen;
       statusLbl = "CONCLUIDO";

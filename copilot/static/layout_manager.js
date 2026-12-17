@@ -134,9 +134,15 @@
   let burnModalState = { open: false, kind: "multi", pages: [2] };
 
   const prevValues = new Map();
+  const cellRenderCache = new Map();
+  const renderKeys = {};
+  const panelNodesById = {};
+  const binColsCache = {};
   const gridBuilt = { ve: false, ign: false, vvt: false, p15Static: false, curves: false };
   const selectedCell = { ve: null, ign: null, vvt: null };
   let activeInlineEdit = null;
+  let wsCoolingDown = false;
+  let pendingWsState = null;
   let layoutState = {
     order: DEFAULT_PANEL_ORDER.slice(),
     sizes: Object.assign({}, DEFAULT_PANEL_SIZES),
@@ -235,16 +241,52 @@
 
   function flashIfChanged(node, key, newVal) {
     if (!node) return;
-    if (prevValues.has(key)) {
-      const oldVal = prevValues.get(key);
-      if (oldVal !== newVal) {
-        const up = Number(newVal) >= Number(oldVal);
-        node.classList.remove("flash-up", "flash-down");
-        void node.offsetWidth;
-        node.classList.add(up ? "flash-up" : "flash-down");
-      }
-    }
+    // Zero forced synchronous reflow (never touch offsetWidth inside render loops!)
     prevValues.set(key, newVal);
+  }
+
+  function veThermalBg(val, diff) {
+    if (diff > 0) return "#0B3322";
+    if (diff < 0) return "#38131B";
+    const t = Math.max(0, Math.min(1, (Number(val) - 30) / 85));
+    // Perceptual WinOLS / MoTeC thermal ramp: deep slate -> midnight teal -> warm bronze -> muted amber
+    if (t < 0.35) {
+      const k = t / 0.35;
+      const r = Math.round(14 + k * 6);
+      const g = Math.round(19 + k * 21);
+      const b = Math.round(28 + k * 26);
+      return "rgb(" + r + "," + g + "," + b + ")";
+    }
+    if (t < 0.7) {
+      const k = (t - 0.35) / 0.35;
+      const r = Math.round(20 + k * 46);
+      const g = Math.round(40 + k * 14);
+      const b = Math.round(54 - k * 28);
+      return "rgb(" + r + "," + g + "," + b + ")";
+    }
+    const k = (t - 0.7) / 0.3;
+    const r = Math.round(66 + k * 42);
+    const g = Math.round(54 - k * 14);
+    const b = Math.round(26 - k * 10);
+    return "rgb(" + r + "," + g + "," + b + ")";
+  }
+
+  function ignThermalBg(val, diff, kh) {
+    if (kh > 0) return "#54101C";
+    if (diff < 0) return "#3A131C";
+    if (diff > 0) return "#0B3322";
+    const t = Math.max(0, Math.min(1, (Number(val) - 10) / 28));
+    const r = Math.round(14 + t * 34);
+    const g = Math.round(22 + t * 28);
+    const b = Math.round(34 + (1 - t) * 18);
+    return "rgb(" + r + "," + g + "," + b + ")";
+  }
+
+  function getCachedPanel(panelId) {
+    if (panelNodesById[panelId]) return panelNodesById[panelId];
+    const node = document.querySelector('#maps-workspace .map-panel[data-panel-id="' + panelId + '"]');
+    if (node) panelNodesById[panelId] = node;
+    return node;
   }
 
   /* ==========================================================================
@@ -825,14 +867,27 @@
 
   function scrollToMapPanel(panelId) {
     if (!panelId) return;
-    const panel = document.querySelector('#maps-workspace .map-panel[data-panel-id="' + panelId + '"]');
+    if (document.body.getAttribute("data-view") === "cockpit" || document.body.getAttribute("data-view") === "logs") {
+      setWorkspaceView("all");
+    }
+    const panel = getCachedPanel(panelId);
     if (!panel) return;
     if (typeof panel.scrollIntoView === "function") {
       panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
-    panel.classList.remove("panel-focus-pulse");
-    void panel.offsetWidth;
-    panel.classList.add("panel-focus-pulse");
+  }
+
+  function setWorkspaceView(viewMode) {
+    const allowed = { all: true, cockpit: true, maps: true, logs: true };
+    const clean = allowed[viewMode] ? viewMode : "all";
+    document.body.setAttribute("data-view", clean);
+    ["all", "cockpit", "maps", "logs"].forEach((v) => {
+      const b = byId("btn-view-" + v);
+      if (b) b.classList.toggle("active", v === clean);
+    });
+    if (clean === "all" || clean === "cockpit") {
+      try { window.dispatchEvent(new Event("resize")); } catch (_) {}
+    }
   }
 
   async function guideToSelectedCell(tableId) {
@@ -1016,21 +1071,26 @@
         if (activeInlineEdit && activeInlineEdit.tableId === "ve" && activeInlineEdit.li === li && activeInlineEdit.ri === ri) {
           continue;
         }
-        if (heatmapView === "ve") {
-          const diff = p - v;
-          td.style.background = diff > 0 ? "#0D2B1D" : (diff < 0 ? "#35141A" : "#111620");
-          if (diff !== 0) {
-            const dSpan = el("span", diff > 0 ? "cell-delta-pos" : "cell-delta-neg", (diff > 0 ? "+" : "") + diff);
-            td.replaceChildren(document.createTextNode(String(v)), dSpan);
+        const diff = p - v;
+        const cKey = "ve:" + li + ":" + ri;
+        const sig = heatmapView === "ve" ? ("v|" + v + "|" + diff) : ("c|" + c);
+        if (cellRenderCache.get(cKey) !== sig) {
+          cellRenderCache.set(cKey, sig);
+          if (heatmapView === "ve") {
+            td.style.background = veThermalBg(v, diff);
+            if (diff !== 0) {
+              const dSpan = el("span", diff > 0 ? "cell-delta-pos" : "cell-delta-neg", (diff > 0 ? "+" : "") + diff);
+              td.replaceChildren(document.createTextNode(String(v)), dSpan);
+            } else {
+              td.textContent = String(v);
+            }
           } else {
-            td.textContent = String(v);
+            const alpha = Math.min(1, c / 12);
+            td.style.background = c >= 8
+              ? ("rgba(0, 230, 118, " + (0.14 + alpha * 0.36).toFixed(2) + ")")
+              : ("rgba(0, 240, 255, " + (alpha * 0.28).toFixed(2) + ")");
+            td.textContent = String(c);
           }
-        } else {
-          const alpha = Math.min(1, c / 12);
-          td.style.background = c >= 8
-            ? ("rgba(0, 230, 118, " + (0.16 + alpha * 0.42).toFixed(2) + ")")
-            : ("rgba(0, 240, 255, " + (alpha * 0.34).toFixed(2) + ")");
-          td.textContent = String(c);
         }
       }
     }
@@ -1107,22 +1167,20 @@
           continue;
         }
         const diff = p - v;
-        if (kh > 0) td.style.background = "#4C0F18";
-        else if (diff < 0) td.style.background = "#35141A";
-        else if (diff > 0) td.style.background = "#0D2B1D";
-        else {
-          const norm = Math.max(0, Math.min(1, (v - 8) / 30));
-          td.style.background = "rgba(0, 240, 255, " + (0.06 + norm * 0.22).toFixed(2) + ")";
+        const cKey = "ign:" + li + ":" + ri;
+        const sig = v + "|" + diff + "|" + (kh > 0 ? 1 : 0);
+        if (cellRenderCache.get(cKey) !== sig) {
+          cellRenderCache.set(cKey, sig);
+          td.style.background = ignThermalBg(v, diff, kh);
+          const nodes = [document.createTextNode(v + "°")];
+          if (diff !== 0) {
+            nodes.push(el("span", diff > 0 ? "cell-delta-pos" : "cell-delta-neg", (diff > 0 ? "+" : "") + diff));
+          }
+          if (kh > 0) {
+            nodes.push(el("span", "cell-knock-flag", "!"));
+          }
+          td.replaceChildren.apply(td, nodes);
         }
-
-        const nodes = [document.createTextNode(v + "°")];
-        if (diff !== 0) {
-          nodes.push(el("span", diff > 0 ? "cell-delta-pos" : "cell-delta-neg", (diff > 0 ? "+" : "") + diff));
-        }
-        if (kh > 0) {
-          nodes.push(el("span", "cell-knock-flag", "!"));
-        }
-        td.replaceChildren.apply(td, nodes);
       }
     }
     updateQuickBar("ign");
@@ -1183,15 +1241,20 @@
         td.classList.toggle("stuck-cell", rState === "stuck");
         td.classList.toggle("custom-focus-cell", isCustom);
 
-        if (Math.abs(p - v) >= 0.5) {
-          td.style.background = "#3B1C0E";
-          td.replaceChildren(
-            document.createTextNode(v + "%"),
-            el("span", "cell-delta-warn", "→" + p)
-          );
-        } else {
-          td.style.background = v >= 40 ? "#0B3922" : "#111620";
-          td.textContent = v >= 40 ? ("ON(" + v + "%)") : "OFF";
+        const cKey = "vvt:" + li + ":" + ri;
+        const sig = v + "|" + p;
+        if (cellRenderCache.get(cKey) !== sig) {
+          cellRenderCache.set(cKey, sig);
+          if (Math.abs(p - v) >= 0.5) {
+            td.style.background = "#3B1C0E";
+            td.replaceChildren(
+              document.createTextNode(v + "%"),
+              el("span", "cell-delta-warn", "→" + p)
+            );
+          } else {
+            td.style.background = v >= 40 ? "#0B3922" : "#111620";
+            td.textContent = v >= 40 ? ("ON(" + v + "%)") : "OFF";
+          }
         }
       }
     }
@@ -1393,7 +1456,13 @@
     });
 
     Object.entries(activeBins).forEach(([group, activeIdx]) => {
-      document.querySelectorAll('[data-bin-col^="' + group + '-"]').forEach((node) => {
+      const cacheKey = "bin:" + group;
+      if (renderKeys[cacheKey] === activeIdx) return;
+      renderKeys[cacheKey] = activeIdx;
+      if (!binColsCache[group]) {
+        binColsCache[group] = Array.from(document.querySelectorAll('[data-bin-col^="' + group + '-"]'));
+      }
+      binColsCache[group].forEach((node) => {
         const colIdx = Number(node.getAttribute("data-bin-col").split("-").pop());
         node.classList.toggle("active-bin", colIdx === activeIdx);
       });
@@ -1459,42 +1528,139 @@
     const m = st.missions;
     if (!m) return;
 
+    const gateBtn = byId("btn-gate-mode");
+    const gateMode = m.stage_gate_mode || "manual_confirm";
+    if (gateBtn) {
+      gateBtn.textContent = gateMode === "manual_confirm" ? "Revisão Manual: ON" : "Avanço Auto: ON";
+      gateBtn.classList.toggle("active", gateMode === "manual_confirm");
+    }
+
     const bar = byId("mission-sectors-bar");
     if (bar && Array.isArray(m.sectors)) {
-      const frag = document.createDocumentFragment();
-      m.sectors.forEach((sec) => {
-        const btn = el("button", "sector-pill");
-        btn.type = "button";
-        btn.setAttribute("data-sector-id", String(sec.id));
-        if (sec.completed) btn.classList.add("completed");
-        if (sec.active) btn.classList.add("active");
-        btn.disabled = sec.id === 7;
-        btn.title = sec.title + " (" + sec.target_gear + ")";
-        btn.textContent = SECTOR_SHORT_LABELS[sec.id] || ("S" + sec.id);
-        if (sec.id <= 6) {
-          btn.addEventListener("click", async () => {
-            try {
-              const res = await api("/api/missions/select-sector", "POST", { sector_id: sec.id });
-              await refreshStatus();
-              const pm = res && res.missions && res.missions.map_sync && res.missions.map_sync.primary_map;
-              if (pm) scrollToMapPanel(pm);
-            } catch (err) {
-              showGlobalError("Setor: " + err.message);
-            }
-          });
-        }
-        frag.appendChild(btn);
-      });
-      bar.replaceChildren(frag);
+      const secKey = m.current_sector + "|" + (m.ready_for_advance ? 1 : 0) + "|" + (m.completed_sectors || []).join(",");
+      if (renderKeys.sectorsBar !== secKey) {
+        renderKeys.sectorsBar = secKey;
+        const frag = document.createDocumentFragment();
+        m.sectors.forEach((sec) => {
+          const btn = el("button", "sector-pill");
+          btn.type = "button";
+          btn.setAttribute("data-sector-id", String(sec.id));
+          if (sec.completed) btn.classList.add("completed");
+          if (sec.active) btn.classList.add("active");
+          if (sec.active && m.ready_for_advance) btn.classList.add("ready");
+          btn.disabled = sec.id === 7;
+          btn.title = sec.title + " (" + sec.target_gear + ")";
+          btn.textContent = (sec.completed ? "✓ " : "") + (SECTOR_SHORT_LABELS[sec.id] || ("S" + sec.id));
+          if (sec.id <= 6) {
+            btn.addEventListener("click", async () => {
+              try {
+                const res = await api("/api/missions/select-sector", "POST", { sector_id: sec.id });
+                await refreshStatus();
+                const pm = res && res.missions && res.missions.map_sync && res.missions.map_sync.primary_map;
+                if (pm) scrollToMapPanel(pm);
+              } catch (err) {
+                showGlobalError("Etapa: " + err.message);
+              }
+            });
+          }
+          frag.appendChild(btn);
+        });
+        bar.replaceChildren(frag);
+      }
     }
 
     const titleEl = byId("mission-sector-title");
-    if (titleEl) titleEl.textContent = "Setor " + m.current_sector + "/7: " + (m.sector_title || "");
+    if (titleEl) titleEl.textContent = "Etapa " + m.current_sector + "/7 · " + (m.sector_title || "");
     const gearEl = byId("mission-sector-gear");
     const tz = m.target_zone || {};
     if (gearEl) gearEl.textContent = "Marcha: " + (tz.target_gear || "--");
+    const ratEl = byId("mission-rationale");
+    if (ratEl && m.rationale) ratEl.textContent = m.rationale;
+    const preEl = byId("mission-prereqs");
+    if (preEl && Array.isArray(m.prerequisites)) {
+      const pKey = m.current_sector + "|" + m.prerequisites.join("|");
+      if (renderKeys.prereqs !== pKey) {
+        renderKeys.prereqs = pKey;
+        const frag = document.createDocumentFragment();
+        m.prerequisites.forEach((txt) => frag.appendChild(el("span", "prereq-chip", txt)));
+        preEl.replaceChildren(frag);
+      }
+    }
     const instrEl = byId("mission-instruction");
     if (instrEl) instrEl.textContent = m.instruction || "";
+
+    // Full-Region Coverage Bar + Coherence Audit Card
+    const coh = m.coherence || null;
+    const roiFill = byId("mission-roi-bar-fill");
+    const roiLbl = byId("mission-roi-progress-label");
+    if (coh) {
+      const covPct = Number.isFinite(Number(coh.roi_coverage_pct)) ? Number(coh.roi_coverage_pct) : 0;
+      const tot = Number(coh.roi_total || 0);
+      const conv = Number(coh.roi_converged || 0);
+      const reqPct = Number(coh.req_coverage_pct || 0);
+      if (roiFill) roiFill.style.width = Math.max(0, Math.min(100, tot > 0 ? covPct : Number(m.progress_pct || 0))) + "%";
+      if (roiLbl) {
+        roiLbl.textContent = tot > 0
+          ? (conv + "/" + tot + " células (" + Math.round(covPct) + "%" + (reqPct > 0 ? " · meta ≥ " + Math.round(reqPct) + "%" : "") + ")")
+          : ("Progresso da etapa: " + Math.round(Number(m.progress_pct || 0)) + "%");
+      }
+
+      const cohBox = byId("stage-coherence-box");
+      if (cohBox) {
+        cohBox.classList.toggle("is-ready", Boolean(m.ready_for_advance));
+        cohBox.classList.toggle("is-blocked", coh.verdict === "BLOQUEADO");
+      }
+      const scB = byId("coherence-score-badge");
+      if (scB) {
+        scB.textContent = "Score: " + (coh.score ?? "--") + "/100";
+        scB.className = "badge tabular-num " + (coh.score >= 85 ? "ok" : (coh.score >= 60 ? "warn" : "crit"));
+      }
+      const vdB = byId("coherence-verdict-badge");
+      if (vdB) {
+        const vTxt = m.ready_for_advance ? "PRONTO P/ CONFIRMAR" : String(coh.verdict || "REVISAR");
+        vdB.textContent = vTxt;
+        vdB.className = "badge " + (coh.verdict === "BLOQUEADO" ? "crit" : ((m.ready_for_advance || coh.verdict === "COERENTE") ? "ok" : "warn"));
+      }
+      const chkList = byId("coherence-checks-list");
+      const anomList = byId("coherence-anomalies-list");
+      const cohKey = JSON.stringify([coh.checks || [], coh.anomalies || [], m.ready_for_advance]);
+      if (renderKeys.coherence !== cohKey) {
+        renderKeys.coherence = cohKey;
+        if (chkList) {
+          const frag = document.createDocumentFragment();
+          (coh.checks || []).forEach((ck) => {
+            const row = el("div", "coh-row coh-" + (ck.status || "ok"));
+            row.appendChild(el("span", "coh-label", ck.label || ""));
+            row.appendChild(el("span", "coh-detail", ck.detail || ""));
+            frag.appendChild(row);
+          });
+          chkList.replaceChildren(frag);
+        }
+        if (anomList) {
+          const frag = document.createDocumentFragment();
+          (coh.anomalies || []).forEach((an) => frag.appendChild(el("div", "coh-anom", an)));
+          anomList.replaceChildren(frag);
+        }
+      }
+      const guidEl = byId("coherence-guidance-txt");
+      if (guidEl) guidEl.textContent = coh.ready_message || m.check_guidance || "";
+
+      const confirmBtn = byId("btn-confirm-advance");
+      if (confirmBtn) {
+        const isLast = m.current_sector >= 7;
+        confirmBtn.disabled = isLast || !m.ready_for_advance;
+        confirmBtn.textContent = isLast
+          ? "Todas as Etapas Concluídas ✓"
+          : (m.ready_for_advance
+            ? ("Confirmar Coerência & Avançar para Etapa " + (m.current_sector + 1) + " →")
+            : ("Aguardando Cobertura da Etapa " + m.current_sector + "..."));
+      }
+      const forceBtn = byId("btn-force-advance");
+      if (forceBtn) {
+        const showForce = m.current_sector < 7 && !m.ready_for_advance && gateMode === "manual_confirm";
+        forceBtn.classList.toggle("hidden", !showForce);
+      }
+    }
 
     const g = m.gamification || {};
     const scoreVal = Number.isFinite(g.sync_score) ? g.sync_score : (m.sync_score || 0);
@@ -1514,7 +1680,10 @@
     const pers = m.persistence || { status: "tracking", apply_cycles: 0, stuck_cell: null };
     const pBadge = byId("mission-persistence-badge");
     if (pBadge) {
-      if (pers.status === "debug_active") {
+      if (m.ready_for_advance) {
+        pBadge.textContent = "REVISAR MAPA";
+        pBadge.className = "badge ok";
+      } else if (pers.status === "debug_active") {
         pBadge.textContent = "DEBUG ATIVO";
         pBadge.className = "badge crit";
       } else if (pers.status === "insisting") {
@@ -1526,32 +1695,40 @@
       }
     }
 
-    // Sector 0 KOEO sensor checks bar
+    // Sector 0 KOEO sensor checks bar (memoized)
     const koeoBar = byId("mission-koeo-bar");
     const koeoList = byId("mission-koeo-checks");
     if (koeoBar && koeoList) {
       koeoBar.classList.toggle("hidden", m.current_sector !== 0);
       const checks = m.koeo_checks || {};
-      const frag = document.createDocumentFragment();
-      Object.entries(checks).forEach(([k, ok]) => {
-        const lbl = KOEO_LABELS[k] || k;
-        const cls = ok ? "badge ok" : (k === "reset_prevent_ok" ? "badge warn" : "badge crit");
-        frag.appendChild(el("span", cls, (ok ? "✓ " : "✕ ") + lbl));
-      });
-      koeoList.replaceChildren(frag);
+      const kKey = JSON.stringify(checks);
+      if (renderKeys.koeo !== kKey) {
+        renderKeys.koeo = kKey;
+        const frag = document.createDocumentFragment();
+        Object.entries(checks).forEach(([k, ok]) => {
+          const lbl = KOEO_LABELS[k] || k;
+          const cls = ok ? "badge ok" : (k === "reset_prevent_ok" ? "badge warn" : "badge crit");
+          frag.appendChild(el("span", cls, (ok ? "✓ " : "✕ ") + lbl));
+        });
+        koeoList.replaceChildren(frag);
+      }
     }
 
-    // Criteria chips
+    // Criteria chips (memoized)
     const critGrid = byId("mission-criteria-grid");
     if (critGrid && m.criteria && typeof m.criteria === "object") {
-      const frag = document.createDocumentFragment();
-      Object.entries(m.criteria).forEach(([k, v]) => {
-        if (v === null || v === undefined || typeof v === "object") return;
-        const txt = k + ": " + String(v);
-        const cls = typeof v === "boolean" ? (v ? "badge ok" : "badge warn") : "badge tabular-num";
-        frag.appendChild(el("span", cls, txt));
-      });
-      critGrid.replaceChildren(frag);
+      const cKey = JSON.stringify(m.criteria);
+      if (renderKeys.criteria !== cKey) {
+        renderKeys.criteria = cKey;
+        const frag = document.createDocumentFragment();
+        Object.entries(m.criteria).forEach(([k, v]) => {
+          if (v === null || v === undefined || typeof v === "object") return;
+          const txt = k + ": " + String(v);
+          const cls = typeof v === "boolean" ? (v ? "badge ok" : "badge warn") : "badge tabular-num";
+          frag.appendChild(el("span", cls, txt));
+        });
+        critGrid.replaceChildren(frag);
+      }
     }
 
     // Active Cell Spotlight bar
@@ -1606,6 +1783,9 @@
     const list = byId("ai-root-causes-list");
     if (!list) return;
     const causes = missions.root_causes || [];
+    const rcKey = causes.map((c) => (c.code || "") + ":" + (c.severity || "") + ":" + (c.title || "")).join("|");
+    if (renderKeys.rootCauses === rcKey) return;
+    renderKeys.rootCauses = rcKey;
     if (!causes.length) {
       list.replaceChildren(el("div", "telemetry-sub", "Nenhuma causa raiz ativa detectada."));
       return;
@@ -1702,6 +1882,9 @@
     const items = st.recent_changes || [];
     if (badge) badge.textContent = items.length + " modificações";
     if (!box) return;
+    const feedKey = items.length ? (items.length + "|" + (items[0].id ?? items[0].ts)) : "0";
+    if (renderKeys.changeFeed === feedKey) return;
+    renderKeys.changeFeed = feedKey;
     if (!items.length) {
       box.replaceChildren(el("span", "telemetry-sub", "Aguardando modificações manuais ou Auto-Apply RAM..."));
       return;
@@ -1730,6 +1913,9 @@
 
     const ab = byId("alert-badges");
     if (!ab) return;
+    const alKey = JSON.stringify(al);
+    if (renderKeys.alerts === alKey) return;
+    renderKeys.alerts = alKey;
     const frag = document.createDocumentFragment();
     const addBadge = (cls, txt) => {
       frag.appendChild(el("span", "badge " + cls, txt));
@@ -1862,7 +2048,7 @@
 
       const activeForTuning = autoOn && tSet.has(item.target) && !hwLock;
       const inSector = autoOn && highlighted.has(item.target);
-      const panel = document.querySelector('#maps-workspace .map-panel[data-panel-id="' + item.panelId + '"]');
+      const panel = getCachedPanel(item.panelId);
       if (panel) {
         panel.classList.toggle("panel-sector-active", inSector);
         panel.classList.toggle("panel-monitor-only", !activeForTuning);
@@ -2042,7 +2228,11 @@
     const tr = st.transcript || [];
     const trBox = byId("transcript-box");
     if (trBox && tr.length) {
-      trBox.textContent = tr.map((x) => "[" + Number(x.t_sec || 0).toFixed(1) + "s] [" + x.tag + "] " + x.text).join("\n");
+      const trKey = tr.length + "|" + (tr[tr.length - 1].t_sec ?? 0);
+      if (renderKeys.transcript !== trKey) {
+        renderKeys.transcript = trKey;
+        trBox.textContent = tr.map((x) => "[" + Number(x.t_sec || 0).toFixed(1) + "s] [" + x.tag + "] " + x.text).join("\n");
+      }
     }
 
     if (st.ai_tuner && st.ai_tuner.config) {
@@ -2131,7 +2321,25 @@
     };
     ws.onmessage = (ev) => {
       try {
-        renderStatus(JSON.parse(ev.data));
+        const parsed = JSON.parse(ev.data);
+        if (!wsCoolingDown) {
+          const t0 = performance.now();
+          renderStatus(parsed);
+          const elapsed = performance.now() - t0;
+          if (elapsed > 14 && typeof window.requestAnimationFrame === "function") {
+            wsCoolingDown = true;
+            window.requestAnimationFrame(() => {
+              wsCoolingDown = false;
+              if (pendingWsState !== null) {
+                const latest = pendingWsState;
+                pendingWsState = null;
+                renderStatus(latest);
+              }
+            });
+          }
+        } else {
+          pendingWsState = parsed;
+        }
       } catch (_) {
         /* ignore malformed frame */
       }
@@ -2182,6 +2390,51 @@
       const next = !(lastState && lastState.voice_enabled);
       await api("/api/voice", "POST", { enabled: next }).catch((e) => showGlobalError(e.message));
       await refreshStatus().catch(() => {});
+    });
+
+    ["all", "cockpit", "maps", "logs"].forEach((v) => {
+      on("btn-view-" + v, "click", () => setWorkspaceView(v));
+    });
+
+    on("btn-controls-drawer", "click", () => {
+      const tray = byId("precision-controls-tray");
+      const btn = byId("btn-controls-drawer");
+      if (!tray) return;
+      const open = tray.classList.contains("hidden");
+      tray.classList.toggle("hidden", !open);
+      if (btn) {
+        btn.setAttribute("aria-expanded", open ? "true" : "false");
+        btn.textContent = open ? "Controles & Mapas ▴" : "Controles & Mapas ▾";
+      }
+    });
+
+    on("btn-confirm-advance", "click", async () => {
+      try {
+        await api("/api/missions/confirm-advance", "POST", { force: false });
+        await refreshStatus();
+      } catch (err) {
+        showGlobalError("Avançar Etapa: " + err.message);
+      }
+    });
+
+    on("btn-force-advance", "click", async () => {
+      try {
+        await api("/api/missions/confirm-advance", "POST", { force: true });
+        await refreshStatus();
+      } catch (err) {
+        showGlobalError("Avançar Etapa: " + err.message);
+      }
+    });
+
+    on("btn-gate-mode", "click", async () => {
+      const curMode = (lastState && lastState.missions && lastState.missions.stage_gate_mode) || "manual_confirm";
+      const nextMode = curMode === "manual_confirm" ? "auto_advance" : "manual_confirm";
+      try {
+        await api("/api/missions/gate-mode", "POST", { mode: nextMode });
+        await refreshStatus();
+      } catch (err) {
+        showGlobalError("Gate Mode: " + err.message);
+      }
     });
 
     on("btn-autotuner-toggle", "click", async () => {

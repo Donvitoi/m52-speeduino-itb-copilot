@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import csv
+import json
 import math
 import tempfile
 import threading
@@ -137,6 +138,14 @@ class MissionFocusCellRequest(BaseModel):
     clear: StrictBool = False
 
 
+class MissionConfirmAdvanceRequest(BaseModel):
+    force: StrictBool = False
+
+
+class MissionGateModeRequest(BaseModel):
+    mode: str
+
+
 class MissionSelectSectorRequest(BaseModel):
     sector_id: StrictInt
 
@@ -201,7 +210,10 @@ class CopilotController:
         self.last_error: Optional[str] = None
 
         self.copilot = M52TunerCoPilot(cfg=EngineConfig(), voice_enabled=False)
+        self.copilot.missions.set_stage_gate_mode("manual_confirm")
         self.ai_brain = AITunerBrain()
+        self.stage_gate_mode: str = "manual_confirm"
+        self._last_broadcast_wall: float = 0.0
         self.client: Optional[SpeeduinoCRCClient] = None
         self.proxy: Optional[SerialTCPProxy] = None
         self._poll_task: Optional[asyncio.Task[None]] = None
@@ -299,10 +311,14 @@ class CopilotController:
         if not self._ws_clients:
             return
         payload = self.get_status()
+        try:
+            text = json.dumps(payload, separators=(",", ":"), allow_nan=False)
+        except ValueError:
+            text = json.dumps(payload, separators=(",", ":"))
         dead: List[WebSocket] = []
         for ws in list(self._ws_clients):
             try:
-                await ws.send_json(payload)
+                await asyncio.wait_for(ws.send_text(text), timeout=0.45)
             except Exception:
                 dead.append(ws)
         for ws in dead:
@@ -684,6 +700,11 @@ class CopilotController:
                             self.autotuner_enabled = False
                             self.live_auto_apply = False
                         self.copilot = M52TunerCoPilot(cfg=EngineConfig(), voice_enabled=self.voice_enabled)
+                        # Real ECU, classic sim, and study guided sim use manual_confirm (full ROI + coherence review);
+                        # guided_autotune_fast uses auto_advance for continuous demo playback.
+                        gate_mode = "auto_advance" if eff_scenario == "guided_autotune_fast" else "manual_confirm"
+                        self.stage_gate_mode = gate_mode
+                        self.copilot.missions.set_stage_gate_mode(gate_mode)
                         self.copilot.load_ve_table(ve_table, rpm_bins=rpm_bins, load_bins=load_bins)
                         self.copilot.multitable.load_tables(
                             page15_cfg=p15_cfg,
@@ -824,7 +845,11 @@ class CopilotController:
                             pass
                         await self.broadcast()
                         break
-                await self.broadcast()
+                # Throttle WS broadcasts to <= 10 Hz (Canvas interpolates smoothly at 60fps!)
+                now_b = time.monotonic()
+                if (now_b - self._last_broadcast_wall) >= 0.10:
+                    self._last_broadcast_wall = now_b
+                    await self.broadcast()
                 await asyncio.sleep(poll_sleep)
         except asyncio.CancelledError:
             pass
@@ -1426,6 +1451,31 @@ class CopilotController:
                     raise HTTPException(status_code=400, detail=str(exc)) from exc
             return self.copilot.missions.snapshot_state(self.copilot, dirty_pages=sorted(self.dirty_pages))
 
+    def confirm_mission_advance(self, force: bool = False) -> Dict[str, Any]:
+        with self._state_lock:
+            ok, msg, details = self.copilot.missions.confirm_advance(self.copilot, force_override=bool(force))
+            if not ok:
+                raise HTTPException(status_code=409, detail=msg)
+            return {
+                "ok": True,
+                "message": msg,
+                **details,
+                "missions": self.copilot.missions.snapshot_state(self.copilot, dirty_pages=sorted(self.dirty_pages)),
+            }
+
+    def set_mission_gate_mode(self, mode: str) -> Dict[str, Any]:
+        with self._state_lock:
+            try:
+                m = self.copilot.missions.set_stage_gate_mode(mode)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            self.stage_gate_mode = m
+            return {
+                "ok": True,
+                "stage_gate_mode": m,
+                "missions": self.copilot.missions.snapshot_state(self.copilot, dirty_pages=sorted(self.dirty_pages)),
+            }
+
     def get_missions_state(self) -> Dict[str, Any]:
         with self._state_lock:
             return self.copilot.missions.snapshot_state(self.copilot, dirty_pages=sorted(self.dirty_pages))
@@ -1770,6 +1820,20 @@ async def api_missions_focus_cell(req: MissionFocusCellRequest):
     state = controller.set_mission_focus_cell(req)
     await controller.broadcast()
     return {"ok": True, "missions": state}
+
+
+@app.post("/api/missions/confirm-advance")
+async def api_missions_confirm_advance(req: MissionConfirmAdvanceRequest):
+    res = controller.confirm_mission_advance(force=req.force)
+    await controller.broadcast()
+    return res
+
+
+@app.post("/api/missions/gate-mode")
+async def api_missions_gate_mode(req: MissionGateModeRequest):
+    res = controller.set_mission_gate_mode(req.mode)
+    await controller.broadcast()
+    return res
 
 
 @app.post("/api/tutorial/phase")
