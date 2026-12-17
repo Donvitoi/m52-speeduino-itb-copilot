@@ -291,10 +291,10 @@ uint16_t m52ApplyXTau(const struct m52_adv_config_t *cfg, uint16_t basePw_us,
     // DFCO / overrun fuel cut: decay residual wall puddle cleanly toward zero
     if (m52State.xtauPuddle_us > 0) {
       if (m52State.xtauPuddle_us > 6000000L) { m52State.xtauPuddle_us = 6000000L; }
-      int32_t dryEvap = (m52State.xtauPuddle_us * (int32_t)dtMs) / (int32_t)tauMs;
-      if (dryEvap < 1L) { dryEvap = 1L; }
-      m52State.xtauPuddle_us -= dryEvap;
-      if (m52State.xtauPuddle_us < 0) { m52State.xtauPuddle_us = 0; }
+      uint32_t puddleU = (uint32_t)m52State.xtauPuddle_us;            // 1..6e6
+      uint32_t dryEvap = (puddleU * dtMs) / tauMs;                     // <= 6e6*500 = 3.0e9 < 2^32
+      if (dryEvap < 1UL) { dryEvap = 1UL; }
+      m52State.xtauPuddle_us = (dryEvap >= puddleU) ? 0L : (int32_t)(puddleU - dryEvap);
     }
     m52State.xtauLastCorrPct = 0;
     m52State.statusFlags    &= (uint8_t)(~M52_STAT_XTAU_ACTIVE);
@@ -343,6 +343,16 @@ uint16_t m52ApplyXTau(const struct m52_adv_config_t *cfg, uint16_t basePw_us,
   m52State.statusFlags |= M52_STAT_XTAU_ACTIVE;
   if (reqInj > 65000L) { reqInj = 65000L; }
   return (uint16_t)reqInj;
+}
+
+uint16_t m52XTauFuelHook(const struct m52_adv_config_t *cfg, uint32_t baseIntermediate_us,
+                         bool allFuelChannelsOff, int16_t cltC, uint16_t rpm, uint32_t nowMs) {
+  uint16_t base = (baseIntermediate_us > 65000UL) ? 65000U : (uint16_t)baseIntermediate_us;
+  if ((base == 0U) || allFuelChannelsOff) {
+    (void)m52ApplyXTau(cfg, 0U, cltC, rpm, nowMs);   // dry decay (or transparent bypass reset)
+    return base;                                     // 0 on DFCO; uncorrected on masked cut
+  }
+  return m52ApplyXTau(cfg, base, cltC, rpm, nowMs);
 }
 
 bool m52EgoStepAllowed(const struct m52_adv_config_t *cfg, uint16_t rpm, uint32_t nowMs) {
