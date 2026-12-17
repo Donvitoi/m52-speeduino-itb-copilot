@@ -286,6 +286,7 @@
 
   var targetData = {
     connected: false,
+    autotunerEnabled: true,
     hasSample: false,
     hasSync: false,
     rpm: 0,
@@ -547,6 +548,7 @@
     stats.lastPacketAt = typeof performance !== "undefined" ? performance.now() : Date.now();
 
     targetData.connected = Boolean(st.connected);
+    targetData.autotunerEnabled = typeof st.autotuner_enabled === "boolean" ? st.autotuner_enabled : true;
 
     var lim = st.limits;
     if (lim && typeof lim === "object") {
@@ -1310,18 +1312,19 @@
     var trackW = Math.max(60, w - trackX - cueW - padX);
 
     /* Top header strip */
-    var inZone = targetData.inTargetZone && targetData.syncScore >= 70;
+    var inZone = targetData.autotunerEnabled && targetData.inTargetZone && targetData.syncScore >= 70;
     var hdrText = !targetData.hasSample ? "ZONA ALVO — AGUARDANDO ECU" :
-                  (inZone ? "ZONA VERDE — SEGURE PEDAL" : "ALINHE RPM / TPS / CARGA");
+                  (!targetData.autotunerEnabled ? "MODO MONITOR — AUTO-TUNER OFF" :
+                  (inZone ? "ZONA VERDE — SEGURE PEDAL" : "ALINHE RPM / TPS / CARGA"));
     ctx.font = "700 10px " + c.fontMono;
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillStyle = inZone ? c.zoneGreen : c.textMuted;
+    ctx.fillStyle = !targetData.autotunerEnabled ? c.accentCyan : (inZone ? c.zoneGreen : c.textMuted);
     ctx.fillText(hdrText, padX, hdrH * 0.55);
 
     ctx.textAlign = "right";
     ctx.fillStyle = c.accentPrimary;
-    ctx.fillText("SETOR " + targetData.sectorId, w - padX, hdrH * 0.55);
+    ctx.fillText(targetData.autotunerEnabled ? ("SETOR " + targetData.sectorId) : "MONITOR", w - padX, hdrH * 0.55);
 
     var tracks = [
       {
@@ -1482,11 +1485,16 @@
     var pulseFreq = 5.0;
     var pulseStrength = 0;
 
-    if (hasCritical || pers === "debug_active") {
+    if (hasCritical || (targetData.autotunerEnabled && pers === "debug_active")) {
       ringCol = c.crit;
       statusLbl = hasCritical ? "ALERTA" : "DEBUG";
       pulseFreq = 7.5;
       pulseStrength = 1.0;
+    } else if (!targetData.autotunerEnabled) {
+      ringCol = c.accentCyan;
+      statusLbl = targetData.hasSample ? "MONITOR" : "OFFLINE";
+      pulseFreq = 2.0;
+      pulseStrength = 0;
     } else if (pers === "insisting") {
       ringCol = c.warn;
       statusLbl = "INSISTINDO";

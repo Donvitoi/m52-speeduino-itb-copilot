@@ -1598,3 +1598,137 @@ table.curve-tbl input[type="number"] {
   gap: 8px;
   margin-top: 4px;
 }
+
+/* ============================================================================
+   Auto-Tuner Master Switch, Selective Map Scope Bar & Interactive ROI Maps
+   ============================================================================ */
+
+.scope-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 16px;
+  background: #0C1119;
+  border-bottom: 1px solid var(--ck-border);
+  font-size: 11.5px;
+}
+
+.scope-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.55px;
+  color: var(--ck-accent-cyan);
+}
+
+label.scope-pill {
+  padding: 2px 7px;
+  min-height: 26px;
+  font-size: 11px;
+}
+
+button.autotuner-on {
+  background: rgba(0, 230, 118, 0.18);
+  border-color: var(--ck-ok);
+  color: #D7FFE9;
+  box-shadow: 0 0 12px rgba(0, 230, 118, 0.25);
+  font-weight: 700;
+}
+
+button.autotuner-off {
+  background: rgba(148, 163, 184, 0.12);
+  border-color: var(--ck-border-strong);
+  color: var(--ck-text-muted);
+  font-weight: 700;
+}
+
+#mission-hud.autotuner-standby {
+  border-color: rgba(148, 163, 184, 0.35);
+}
+
+#mission-hud.autotuner-standby .mission-instruction {
+  opacity: 0.78;
+}
+
+.map-panel.panel-sector-active {
+  border-color: var(--ck-accent-cyan);
+  box-shadow: 0 0 0 1px rgba(0, 240, 255, 0.35), 0 0 18px rgba(0, 240, 255, 0.16);
+}
+
+.map-panel.panel-monitor-only .panel-drag-handle {
+  color: var(--ck-text-muted);
+}
+
+.map-panel.panel-focus-pulse {
+  animation: panelFocusGlow 1.1s ease-out;
+}
+
+@keyframes panelFocusGlow {
+  0% { box-shadow: 0 0 0 2px var(--ck-accent-cyan), 0 0 26px rgba(0, 240, 255, 0.55); }
+  100% { box-shadow: var(--ck-shadow); }
+}
+
+.roi-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+  padding: 4px 8px;
+  background: var(--ck-bg);
+  border: 1px solid var(--ck-border);
+  border-radius: var(--ck-radius-sm);
+  font-size: 10.5px;
+  color: var(--ck-text-muted);
+}
+
+.roi-leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.roi-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+}
+
+.roi-dot.dot-pending { background: rgba(255, 193, 7, 0.32); border: 1px dashed #FBBF24; }
+.roi-dot.dot-collecting { background: rgba(0, 240, 255, 0.32); border: 1px solid var(--ck-accent-cyan); }
+.roi-dot.dot-converged { background: rgba(0, 230, 118, 0.32); border: 1px solid var(--ck-ok); }
+.roi-dot.dot-target { background: rgba(0, 230, 118, 0.65); border: 1px solid #FFFFFF; }
+.roi-dot.dot-stuck { background: rgba(255, 107, 0, 0.55); border: 1px solid var(--ck-crit); }
+
+table.ve-grid th.axis-roi {
+  color: var(--ck-accent-cyan);
+  background: rgba(0, 240, 255, 0.08);
+}
+
+table.ve-grid th.axis-live {
+  color: #FFFFFF;
+  background: rgba(0, 240, 255, 0.28);
+  box-shadow: inset 0 0 0 1px var(--ck-accent-cyan);
+}
+
+table.ve-grid td.roi-pending {
+  box-shadow: inset 0 0 0 1.5px rgba(251, 191, 36, 0.72);
+}
+
+table.ve-grid td.roi-collecting {
+  box-shadow: inset 0 0 0 1.5px rgba(0, 240, 255, 0.85);
+}
+
+table.ve-grid td.roi-converged {
+  box-shadow: inset 0 0 0 1.5px rgba(0, 230, 118, 0.88);
+}
+
+table.ve-grid td.custom-focus-cell {
+  outline: 2px solid #FBBF24;
+  outline-offset: -2px;
+  box-shadow: inset 0 0 0 2px #F472B6, 0 0 12px rgba(244, 114, 182, 0.55);
+  z-index: 4;
+}

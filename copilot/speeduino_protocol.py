@@ -232,8 +232,21 @@ def open_safe_serial(port: str, baudrate: int, timeout: float) -> serial.Serial:
 
 
 def list_serial_ports() -> List[dict]:
-    """List available macOS serial ports + built-in simulator option."""
-    ports = [{"device": "sim://m52", "description": "Simulador M52B28 ITB Offline (202501.7 CRC32)"}]
+    """List available serial ports + built-in simulator profiles."""
+    ports = [
+        {
+            "device": "sim://m52-guided",
+            "description": "Simulador Piloto Guiado 1× (Segue a Fala — Setores 0→7)",
+        },
+        {
+            "device": "sim://m52-guided-fast",
+            "description": "Simulador Piloto Guiado Rápido ~3× (Demo Completa 0→7)",
+        },
+        {
+            "device": "sim://m52",
+            "description": "Simulador M52B28 ITB Clássico Offline (Ciclo 24s CRC32)",
+        },
+    ]
     for p in sorted(list_ports.comports(), key=lambda x: x.device):
         ports.append({"device": p.device, "description": p.description or p.device})
     return ports
@@ -242,16 +255,43 @@ def list_serial_ports() -> List[dict]:
 class SimulatedSpeeduinoECU:
     """
     Stateful Speeduino 202501.7 M52 v3 simulator speaking the exact CRC32 binary protocol.
-    Supports liveData (134 bytes), Page 2 VE RAM read/write, and strictly manual Burn counter.
+    Supports liveData (134 bytes), Page 2/3/7/15 RAM read/write, strictly manual Burn counter,
+    and speech/mission-following guided pilot profiles ('guided_autotune' & 'guided_autotune_fast').
     """
 
     def __init__(self, scenario: str = "drive_cycle"):
         self.scenario = scenario
+        self.time_scale: float = 3.0 if scenario == "guided_autotune_fast" else 1.0
         self.t0 = time.monotonic()
         self.burn_count = 0
         self.ram_write_count = 0
         self._rx_buf = bytearray()
         self._lock = threading.Lock()
+        self._explicit_sim_t: Optional[float] = None
+        self._guided_state: Dict[str, Any] = {
+            "sector": 0,
+            "sector_enter_t": 0.0,
+            "last_t": 0.0,
+            "rpm": 0.0,
+            "tps": 0.0,
+            "map_kpa": 92.0,
+            "load": 92.0,
+            "clt": 48.0,
+            "iat": 31.0,
+            "afr": 14.7,
+            "target": 14.7,
+            "ego_corr": 100.0,
+            "batt": 12.6,
+            "pw_uS": 0,
+            "dfco": False,
+            "has_sync": False,
+            "vvt_duty": 0.0,
+            "advance_deg": 18,
+            "tps_dot": 0,
+            "map_dot": 0,
+            "rpm_dot": 0,
+            "missions_snap": None,
+        }
 
         # Initialize Page 1 (128 bytes) with fuelAlgorithm = 0 (MAP -> fuelLoadRes = 2.0)
         self.page1_ram = bytearray(128)
@@ -265,11 +305,29 @@ class SimulatedSpeeduinoECU:
                 self.page2_ram[li * 16 + ri] = base_ve
         rpm_bins = [500, 800, 1100, 1400, 1800, 2200, 2600, 3000, 3500, 4000, 4500, 5000, 5500, 6000, 6500, 6800]
         load_bins = [16, 20, 24, 30, 36, 40, 46, 50, 56, 62, 68, 76, 82, 88, 94, 100]
+        self._rpm_bins = [float(x) for x in rpm_bins]
+        self._load_bins = [float(x) for x in load_bins]
         for idx, rv in enumerate(rpm_bins):
             self.page2_ram[RPM_BINS_OFFSET + idx] = rv // 100
         for idx, lv in enumerate(load_bins):
             self.page2_ram[LOAD_BINS_OFFSET + idx] = int(round(lv / 2.0))
         self.page2_eeprom = bytearray(self.page2_ram)
+
+        # Synthetic "true" physical engine VE (spatially smooth +/-3% error vs baseline page2_ram)
+        # so the guided simulator visibly converges with 2D regularization as Co-Pilot applies VE RAM corrections.
+        self._true_ve_table: List[List[float]] = []
+        for li in range(16):
+            row: List[float] = []
+            for ri in range(16):
+                base_v = float(self.page2_ram[li * 16 + ri])
+                if li <= 4:
+                    mult = 1.030  # slightly lean at idle/low load
+                elif li <= 10:
+                    mult = 0.972 if ri < 7 else 1.030  # smooth low/mid vs upper-mid cruise VE trend
+                else:
+                    mult = 1.028  # slightly lean at WOT (well below lean_danger)
+                row.append(max(20.0, min(240.0, base_v * mult)))
+            self._true_ve_table.append(row)
 
         # Page 3 (Ignition 288 B: 16x16 advance+40 + 16 rpmBins + 16 ignLoadBins)
         self.page3_ram = bytearray(IGN_PAGE_SIZE)
@@ -305,78 +363,362 @@ class SimulatedSpeeduinoECU:
         self.page15_ram[M52_CFG_OFFSET:M52_CFG_OFFSET + M52_CFG_SIZE] = M52Page15Config().to_bytes()
         self.page15_eeprom = bytearray(self.page15_ram)
 
-    def _build_live_bytes(self) -> bytearray:
-        t = time.monotonic() - self.t0
-        phase = t % 24.0
-        if self.scenario == "lean_danger_test":
-            rpm, map_kpa, tps, load, afr, target, clt, batt, pw_uS, dfco = (
-                4800, 91, 45.0, 78, 14.1, 12.6, 86.0, 13.8, 5800, False
-            )
-        elif self.scenario == "cutoff_test":
-            rpm, map_kpa, tps, load, afr, target, clt, batt, pw_uS, dfco = (
-                3800, 22, 0.0, 70, 17.2, 14.7, 86.0, 13.8, 0, True
-            )
-        elif phase < 5.0:
-            # Idle
-            rpm = 840 + 18 * math.sin(t * 2.0)
-            map_kpa, tps, load, afr, target, clt, batt, pw_uS, dfco = (
-                34, 0.5, 22, 14.6, 14.7, 84.0, 13.9, 2350, False
-            )
-        elif phase < 10.0:
-            # Cruise 3rd gear
-            rpm = 2600 + 200 * math.sin(t)
-            map_kpa, tps, load, afr, target, clt, batt, pw_uS, dfco = (
-                62, 12.0, 44, 14.4, 14.7, 86.0, 13.9, 3600, False
-            )
-        elif phase < 15.0:
-            # WOT pull up to 6400 RPM (safe)
-            frac = (phase - 10.0) / 5.0
-            rpm = 2800 + frac * 3650
-            map_kpa, tps, load, afr, target, clt, batt, pw_uS, dfco = (
-                91, 72.0, 88, 12.4, 12.5, 88.0, 13.8, 9200, False
-            )
-        elif phase < 19.0:
-            # DFCO overrun cutoff (AFR rises to 17.2, PW=0 -> must NOT alarm!)
-            rpm = 4200 - (phase - 15.0) * 450
-            map_kpa, tps, load, afr, target, clt, batt, pw_uS, dfco = (
-                22, 0.0, 20, 17.2, 14.7, 87.0, 13.9, 0, True
-            )
+    @property
+    def is_guided(self) -> bool:
+        return self.scenario in ("guided_autotune", "guided_autotune_fast")
+
+    def update_guided_state(self, missions_snap: Optional[Dict[str, Any]], sim_t: Optional[float] = None) -> None:
+        """Feed latest calibration mission snapshot & simulated timestamp into the guided pilot driver."""
+        with self._lock:
+            self._guided_state["missions_snap"] = missions_snap
+            if sim_t is not None and math.isfinite(sim_t):
+                self._explicit_sim_t = float(sim_t)
+
+    @staticmethod
+    def _approach(cur: float, target: float, max_step: float) -> float:
+        diff = target - cur
+        if abs(diff) <= max_step:
+            return target
+        return cur + (max_step if diff > 0.0 else -max_step)
+
+    def _lookup_ve_afr(self, load: float, rpm: float, afr_target: float, max_lean_delta: float = 0.55) -> float:
+        li = min(range(16), key=lambda i: abs(self._load_bins[i] - load))
+        ri = min(range(16), key=lambda i: abs(self._rpm_bins[i] - rpm))
+        cur_ve = max(1.0, float(self.page2_ram[li * 16 + ri]))
+        true_ve = float(self._true_ve_table[li][ri])
+        ratio = true_ve / cur_ve
+        raw_afr = afr_target * ratio
+        return max(11.2, min(afr_target + max_lean_delta, raw_afr))
+
+    def _step_guided_driver(self, t: float) -> Dict[str, Any]:
+        gs = self._guided_state
+        prev_t = float(gs["last_t"])
+        dt = max(0.02, min(0.25, t - prev_t)) if t >= prev_t else 0.1
+        gs["last_t"] = t
+
+        msnap = gs.get("missions_snap") or {}
+        sid = int(msnap.get("current_sector", 0))
+        if sid != gs["sector"]:
+            gs["sector"] = sid
+            gs["sector_enter_t"] = t
+        s_el = max(0.0, t - float(gs["sector_enter_t"]))
+        tzone = msnap.get("target_zone") or {}
+        crit = msnap.get("criteria") or {}
+        msync = msnap.get("map_sync") or {}
+        custom_focus = msync.get("custom_focus_cell") if isinstance(msync, dict) else None
+
+        rpm = float(gs["rpm"])
+        tps = float(gs["tps"])
+        map_kpa = float(gs["map_kpa"])
+        load = float(gs["load"])
+        clt = float(gs["clt"])
+        iat = 33.0
+        afr_target = 14.7
+        afr = 14.7
+        ego_corr = 100.0
+        batt = 13.9
+        pw_uS = 2400
+        dfco = False
+        has_sync = True
+        vvt_duty = 0.0
+        advance_deg = 20
+        tps_dot = 0
+        map_dot = 0
+        rpm_dot = 0
+
+        if isinstance(custom_focus, dict) and custom_focus.get("rpm_bin") is not None and custom_focus.get("load_bin") is not None:
+            tr = float(custom_focus["rpm_bin"])
+            tl = float(custom_focus["load_bin"])
+            tt = max(0.4, min(92.0, (tl - 22.0) * 1.15)) if tl > 25.0 else 0.5
+            tm = min(92.0, max(28.0, 26.0 + tl * 0.68))
+            rpm = self._approach(rpm if rpm >= 500.0 else 900.0, tr, 900.0 * dt)
+            load = self._approach(load, tl, 40.0 * dt)
+            tps = self._approach(tps, tt, 35.0 * dt)
+            map_kpa = self._approach(map_kpa, tm, 40.0 * dt)
+            clt = max(clt, 84.0)
+            afr_target = 12.6 if load >= 72.0 else (13.6 if load >= 56.0 else 14.7)
+            afr = self._lookup_ve_afr(load, rpm, afr_target, max_lean_delta=0.45)
+            pw_uS = int(2000 + load * 68)
+            vvt_duty = 100.0 if (1500.0 <= rpm <= 4800.0 and load >= 45.0) else 0.0
+            advance_deg = 22 if load < 80.0 else 24
+        elif sid == 0:
+            # Sector 0: KOEO (Key-On Engine-Off, MAP == Baro = 92 kPa, TPS = 0%)
+            rpm, tps, map_kpa, load = 0.0, 0.0, 92.0, 92.0
+            clt, iat, batt = 48.0, 31.0, 12.6
+            afr, afr_target, pw_uS = 14.7, 14.7, 0
+            has_sync, dfco, vvt_duty, advance_deg = False, False, 0.0, 14
+        elif sid == 1:
+            # Sector 1: Cold start & controlled WUE warmup across CLT buckets up to 83 C
+            rpm = self._approach(rpm if rpm >= 500.0 else 880.0, 920.0 + 10.0 * math.sin(t * 1.5), 400.0 * dt)
+            tps = 0.6
+            map_kpa = 36.0
+            load = 30.0
+            clt = min(83.0, clt + 4.2 * dt)
+            iat = 32.0
+            afr_target = 14.1 if clt < 65.0 else 14.7
+            afr = afr_target + (0.15 if clt < 75.0 else 0.0)
+            pw_uS = 2700 if clt < 70.0 else 2350
+            vvt_duty, advance_deg = 0.0, 16
+        elif sid == 2:
+            # Sector 2: Rock-steady hot idle (std(RPM) < 15, VANOS OFF, VE converges to target)
+            tcell = tzone.get("target_cell") or {}
+            tr = float(tcell.get("rpm_bin", 800.0))
+            tr = max(780.0, min(920.0, tr))
+            tl = float(tcell.get("load_bin", 30.0))
+            tl = max(24.0, min(38.0, tl))
+            rpm = tr + 6.0 * math.sin(t * 1.4)
+            tps = 0.5
+            map_kpa = 34.0
+            load = tl
+            clt = max(clt, 84.0)
+            afr_target = 14.7
+            afr = self._lookup_ve_afr(load, rpm, afr_target, max_lean_delta=0.50)
+            pw_uS = 2350
+            vvt_duty, advance_deg = 0.0, 16
+        elif sid == 3:
+            # Sector 3: Open-Loop VE cruise + >= 2 ITB switchpoint RPM buckets (~90% Baro = 83 kPa)
+            itb_done = int(crit.get("itb_buckets_measured", 0))
+            if itb_done < 2:
+                # Hit 2000 RPM bucket for first 2.6s, then 3000 RPM bucket until >= 2 buckets measured
+                stage = 0 if (s_el % 5.6) < 2.8 else 1
+                tr = 2000.0 if stage == 0 else 3000.0
+                tl = 50.0 if stage == 0 else 62.0
+                tt = 11.5 if stage == 0 else 16.5
+                tm = 83.0  # 83 / 92 = 0.902 -> right inside 0.90 +/- 0.03 ITB switchpoint!
+            else:
+                tcell = tzone.get("target_cell") or {}
+                tr = float(tcell.get("rpm_bin", 2600.0))
+                tl = float(tcell.get("load_bin", 46.0))
+                tr = max(1800.0, min(4800.0, tr))
+                tl = max(28.0, min(72.0, tl))
+                tt = max(6.0, min(40.0, (tl - 18.0) * 0.65))
+                tm = max(44.0, min(80.0, 28.0 + tl * 0.72))
+            rpm = self._approach(rpm if rpm >= 1500.0 else tr, tr, 1400.0 * dt)
+            load = self._approach(load, tl, 45.0 * dt)
+            tps = self._approach(tps, tt, 30.0 * dt)
+            map_kpa = self._approach(map_kpa, tm, 45.0 * dt)
+            clt = max(clt, 85.0)
+            afr_target = 14.5 if load < 55.0 else 13.8
+            afr = self._lookup_ve_afr(load, rpm, afr_target, max_lean_delta=0.45)
+            pw_uS = int(2600 + load * 48)
+            vvt_duty = 100.0 if (1600.0 <= rpm <= 4700.0 and load >= 45.0) else 0.0
+            advance_deg = 26
+        elif sid == 4:
+            # Sector 4: Closed-Loop EGO/PID across >= 4 distinct cells (gentle trim, zero hunting)
+            tcell = tzone.get("target_cell") or {}
+            tr = float(tcell.get("rpm_bin", 2600.0))
+            tl = float(tcell.get("load_bin", 46.0))
+            tr = max(1600.0, min(4400.0, tr))
+            tl = max(30.0, min(64.0, tl))
+            tt = max(8.0, min(32.0, (tl - 18.0) * 0.58))
+            tm = max(44.0, min(74.0, 26.0 + tl * 0.70))
+            rpm = self._approach(rpm if rpm >= 1400.0 else tr, tr, 1400.0 * dt)
+            load = self._approach(load, tl, 45.0 * dt)
+            tps = self._approach(tps, tt, 30.0 * dt)
+            map_kpa = self._approach(map_kpa, tm, 45.0 * dt)
+            clt = max(clt, 86.0)
+            afr_target = 14.7
+            # Closed-loop PID trims residual VE error cleanly into |egoCorr-100| <= 1%, zero oscillation
+            afr = 14.7
+            ego_corr = 101.0 if int(s_el // 4.0) % 2 == 0 else 100.0
+            pw_uS = int(2600 + load * 45)
+            vvt_duty = 100.0 if (1600.0 <= rpm <= 4700.0 and load >= 45.0) else 0.0
+            advance_deg = 27
+        elif sid == 5:
+            # Sector 5: Structured X-Tau Tip-In (>+40%/s), Tip-Out (<-40%/s, non-DFCO) & clean DFCO
+            cyc = s_el % 3.6
+            clt = max(clt, 86.0)
+            if cyc < 0.7:
+                rpm, tps, map_kpa, load = 3000.0, 15.0, 62.0, 46.0
+                afr_target, afr, pw_uS, dfco, tps_dot = 14.3, 14.3, 4000, False, 0
+            elif cyc < 1.0:
+                # Tip-In stab
+                rpm, tps, map_kpa, load = 3250.0, 42.0, 84.0, 72.0
+                afr_target, afr, pw_uS, dfco, tps_dot = 13.6, 13.7, 6800, False, 92
+            elif cyc < 1.6:
+                # Post-tipin settle
+                rpm, tps, map_kpa, load = 3550.0, 42.0, 84.0, 72.0
+                afr_target, afr, pw_uS, dfco, tps_dot = 13.6, 13.7, 6800, False, 0
+            elif cyc < 1.9:
+                # Tip-Out lift (non-DFCO, PW > 0.2 ms)
+                rpm, tps, map_kpa, load = 3450.0, 14.0, 58.0, 44.0
+                afr_target, afr, pw_uS, dfco, tps_dot = 14.3, 14.4, 2800, False, -88
+            elif cyc < 2.5:
+                # Post-tipout settle
+                rpm, tps, map_kpa, load = 3350.0, 14.0, 58.0, 44.0
+                afr_target, afr, pw_uS, dfco, tps_dot = 14.3, 14.4, 2800, False, 0
+            elif cyc < 3.35:
+                # Clean DFCO overrun cutoff (PW=0, AFR 17.5 -> must suppress lean_danger!)
+                rpm = max(2300.0, 3200.0 - (cyc - 2.5) * 900.0)
+                tps, map_kpa, load = 0.0, 22.0, 22.0
+                afr_target, afr, pw_uS, dfco, tps_dot = 14.7, 17.5, 0, True, 0
+            else:
+                # Smooth recovery from DFCO (explicit mild tps_dot so no false tip-in spike)
+                rpm, tps, map_kpa, load = 2950.0, 15.0, 62.0, 46.0
+                afr_target, afr, pw_uS, dfco, tps_dot = 14.3, 14.3, 3800, False, 15
+            vvt_duty = 100.0 if (1600.0 <= rpm <= 4700.0 and not dfco and load >= 45.0) else 0.0
+            advance_deg = 24
+        elif sid == 6:
+            # Sector 6: Progressive WOT / High-Load pulls (safe AFR, zero knock, VANOS off >=4900)
+            tcell = tzone.get("target_cell") or {}
+            tr = float(tcell.get("rpm_bin", 3500.0))
+            tl = float(tcell.get("load_bin", 82.0))
+            tr = max(2900.0, min(6300.0, tr))
+            tl = max(70.0, min(98.0, tl))
+            tt = max(62.0, min(96.0, 56.0 + (tl - 68.0) * 1.2))
+            tm = max(86.0, min(92.0, 82.0 + (tl - 68.0) * 0.30))
+            rpm = self._approach(rpm if rpm >= 2600.0 else tr, tr, 1800.0 * dt)
+            load = self._approach(load, tl, 55.0 * dt)
+            tps = self._approach(tps, tt, 45.0 * dt)
+            map_kpa = self._approach(map_kpa, tm, 45.0 * dt)
+            clt = max(clt, 88.0)
+            afr_target = 12.6
+            afr = self._lookup_ve_afr(load, rpm, afr_target, max_lean_delta=0.35)
+            pw_uS = int(6800 + (load - 68.0) * 90)
+            vvt_duty = 100.0 if (1500.0 <= rpm <= 4800.0) else 0.0
+            li_i = min(range(16), key=lambda i: abs(self._load_bins[i] - load))
+            ri_i = min(range(16), key=lambda i: abs(self._rpm_bins[i] - rpm))
+            advance_deg = min(26, max(14, int(self.page3_ram[li_i * 16 + ri_i]) - IGN_OFFSET_DEG))
         else:
-            # Mid-load steady
-            rpm = 3500
-            map_kpa, tps, load, afr, target, clt, batt, pw_uS, dfco = (
-                76, 18.0, 56, 13.6, 13.8, 86.0, 13.9, 4800, False
-            )
+            # Sector 7: Mapa Final complete -> calm hot idle for review & manual burn
+            rpm = self._approach(rpm, 850.0, 1200.0 * dt)
+            tps = self._approach(tps, 0.4, 30.0 * dt)
+            map_kpa = self._approach(map_kpa, 34.0, 40.0 * dt)
+            load = self._approach(load, 28.0, 40.0 * dt)
+            clt = max(84.0, min(88.0, clt))
+            afr_target, afr, pw_uS = 14.7, 14.7, 2350
+            vvt_duty, advance_deg = 0.0, 16
+
+        gs.update({
+            "rpm": rpm,
+            "tps": tps,
+            "map_kpa": map_kpa,
+            "load": load,
+            "clt": clt,
+            "iat": iat,
+            "afr": afr,
+            "target": afr_target,
+            "ego_corr": ego_corr,
+            "batt": batt,
+            "pw_uS": pw_uS,
+            "dfco": dfco,
+            "has_sync": has_sync,
+            "vvt_duty": vvt_duty,
+            "advance_deg": advance_deg,
+            "tps_dot": tps_dot,
+            "map_dot": map_dot,
+            "rpm_dot": rpm_dot,
+        })
+        return gs
+
+    def _build_live_bytes(self) -> bytearray:
+        t = self._explicit_sim_t if self._explicit_sim_t is not None else ((time.monotonic() - self.t0) * self.time_scale)
+        ego_corr = 100
+        has_sync = True
+        tps_dot = 0
+        map_dot = 0
+        rpm_dot = 0
+        iat = 34.0
+        advance_deg = 22
+        vvt_duty: Optional[float] = None
+        free_ram = 760
+
+        if self.is_guided:
+            gs = self._step_guided_driver(t)
+            rpm = float(gs["rpm"])
+            map_kpa = float(gs["map_kpa"])
+            tps = float(gs["tps"])
+            load = float(gs["load"])
+            afr = float(gs["afr"])
+            target = float(gs["target"])
+            clt = float(gs["clt"])
+            iat = float(gs["iat"])
+            batt = float(gs["batt"])
+            pw_uS = int(gs["pw_uS"])
+            dfco = bool(gs["dfco"])
+            has_sync = bool(gs["has_sync"])
+            ego_corr = int(round(float(gs["ego_corr"])))
+            vvt_duty = float(gs["vvt_duty"])
+            advance_deg = int(gs["advance_deg"])
+            tps_dot = int(gs["tps_dot"])
+            map_dot = int(gs["map_dot"])
+            rpm_dot = int(gs["rpm_dot"])
+            free_ram = 700
+        else:
+            phase = t % 24.0
+            if self.scenario == "lean_danger_test":
+                rpm, map_kpa, tps, load, afr, target, clt, batt, pw_uS, dfco = (
+                    4800, 91, 45.0, 78, 14.1, 12.6, 86.0, 13.8, 5800, False
+                )
+            elif self.scenario == "cutoff_test":
+                rpm, map_kpa, tps, load, afr, target, clt, batt, pw_uS, dfco = (
+                    3800, 22, 0.0, 70, 17.2, 14.7, 86.0, 13.8, 0, True
+                )
+            elif phase < 5.0:
+                # Idle
+                rpm = 840 + 18 * math.sin(t * 2.0)
+                map_kpa, tps, load, afr, target, clt, batt, pw_uS, dfco = (
+                    34, 0.5, 22, 14.6, 14.7, 84.0, 13.9, 2350, False
+                )
+            elif phase < 10.0:
+                # Cruise 3rd gear
+                rpm = 2600 + 200 * math.sin(t)
+                map_kpa, tps, load, afr, target, clt, batt, pw_uS, dfco = (
+                    62, 12.0, 44, 14.4, 14.7, 86.0, 13.9, 3600, False
+                )
+            elif phase < 15.0:
+                # WOT pull up to 6400 RPM (safe)
+                frac = (phase - 10.0) / 5.0
+                rpm = 2800 + frac * 3650
+                map_kpa, tps, load, afr, target, clt, batt, pw_uS, dfco = (
+                    91, 72.0, 88, 12.4, 12.5, 88.0, 13.8, 9200, False
+                )
+            elif phase < 19.0:
+                # DFCO overrun cutoff (AFR rises to 17.2, PW=0 -> must NOT alarm!)
+                rpm = 4200 - (phase - 15.0) * 450
+                map_kpa, tps, load, afr, target, clt, batt, pw_uS, dfco = (
+                    22, 0.0, 20, 17.2, 14.7, 87.0, 13.9, 0, True
+                )
+            else:
+                # Mid-load steady
+                rpm = 3500
+                map_kpa, tps, load, afr, target, clt, batt, pw_uS, dfco = (
+                    76, 18.0, 56, 13.6, 13.8, 86.0, 13.9, 4800, False
+                )
 
         buf = bytearray(134)
         buf[0] = int(t) & 0xFF
         buf[1] = (1 << 4) if dfco else 0
-        struct.pack_into("<H", buf, 4, int(map_kpa))
-        buf[6] = int(34 + 40)  # IAT 34C
-        buf[7] = int(clt + 40)
-        buf[9] = int(round(batt * 10))
-        buf[10] = int(round(afr * 10))
-        buf[11] = 100
-        struct.pack_into("<H", buf, 14, int(rpm))
+        struct.pack_into("<H", buf, 4, int(round(map_kpa)))
+        buf[6] = max(0, min(255, int(round(iat + 40))))
+        buf[7] = max(0, min(255, int(round(clt + 40))))
+        buf[9] = max(0, min(255, int(round(batt * 10))))
+        buf[10] = max(0, min(255, int(round(afr * 10))))
+        buf[11] = max(0, min(255, int(ego_corr)))
+        struct.pack_into("<H", buf, 14, max(0, min(15000, int(round(rpm)))))
         buf[16] = 50  # 100% AE
         buf[19] = int(self.page2_ram[min(15, max(0, int(load // 7))) * 16 + min(15, max(0, int(rpm // 450)))])
-        buf[21] = int(round(target * 10))
-        struct.pack_into("<h", buf, 22, 0)
-        buf[25] = int(round(tps * 2))
-        struct.pack_into("<H", buf, 28, 760)  # ECU freeRAM bytes
-        buf[32] = (1 << 7) | ((1 << 3) if rpm >= 6650 else 0) | ((1 << 2) if rpm >= 6800 else 0)
+        buf[21] = max(0, min(255, int(round(target * 10))))
+        struct.pack_into("<h", buf, 22, max(-32000, min(32000, int(tps_dot))))
+        struct.pack_into("<b", buf, 24, max(-40, min(70, int(advance_deg))))
+        buf[25] = max(0, min(255, int(round(tps * 2))))
+        struct.pack_into("<H", buf, 28, int(free_ram))  # ECU freeRAM bytes
+        buf[32] = ((1 << 7) if has_sync else 0) | ((1 << 3) if rpm >= 6650 else 0) | ((1 << 2) if rpm >= 6800 else 0)
+        struct.pack_into("<h", buf, 33, max(-32000, min(32000, int(rpm_dot))))
         buf[41] = 92  # Sao Paulo Baro
         buf[74] = max(45, min(240, int(round(240.0 - (tps / 100.0) * (240.0 - 45.0)))))  # Inverted BMW TPS ADC
-        struct.pack_into("<H", buf, 76, int(pw_uS))
+        struct.pack_into("<H", buf, 76, max(0, min(65000, int(pw_uS))))
         buf[84] = 0x01  # resetLockOn
-        struct.pack_into("<h", buf, 86, int(load))
-        struct.pack_into("<h", buf, 88, int(map_kpa))
-        struct.pack_into("<h", buf, 93, 0)  # MAPdot
-        buf[24] = 22
-        buf[98] = 200 if (1500 <= rpm <= 4800 and tps >= 5.0) else 0
+        struct.pack_into("<h", buf, 86, int(round(load)))
+        struct.pack_into("<h", buf, 88, int(round(map_kpa)))
+        struct.pack_into("<h", buf, 93, max(-32000, min(32000, int(map_dot))))
+        if vvt_duty is None:
+            buf[98] = 200 if (1500 <= rpm <= 4800 and tps >= 5.0) else 0
+        else:
+            buf[98] = max(0, min(200, int(round(vvt_duty * 2.0))))
         # 4 M52 v3 channels
-        buf[130] = int(load)
-        buf[131] = int(round(36 + 40))  # Charge temp 36C
+        buf[130] = max(0, min(255, int(round(load))))
+        buf[131] = max(0, min(255, int(round((iat + 3.0) + 40))))  # Charge temp
         struct.pack_into("<b", buf, 132, 0)
         buf[133] = 0x11 if load >= 50 else 0x10
         return buf

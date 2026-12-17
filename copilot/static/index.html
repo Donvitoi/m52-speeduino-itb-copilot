@@ -75,6 +75,7 @@
 
   <div class="live-strip">
     <div class="strip-group">
+      <button id="btn-autotuner-toggle" type="button" class="autotuner-off">Auto-Tuner: OFF (Modo Monitor)</button>
       <button id="btn-live-auto" type="button">Auto-Apply RAM ao Vivo: OFF</button>
       <label class="chk-pill"><input id="auto-chk-ve" type="checkbox" checked /> VE (P2)</label>
       <label class="chk-pill"><input id="auto-chk-ign" type="checkbox" checked /> Ignição (P3)</label>
@@ -89,6 +90,37 @@
       <button id="btn-undo-all" type="button" class="warn">Undo Tudo (RAM)</button>
       <button id="btn-mt-burn" type="button" class="danger">BURN Manual (Páginas)</button>
       <button id="btn-ai-drawer-toggle" type="button" class="primary">AI Tuner &amp; Debug</button>
+    </div>
+  </div>
+
+  <div id="tuning-scope-bar" class="scope-bar" role="region" aria-label="Seleção de Mapas do Auto-Tuner">
+    <div class="strip-group">
+      <span class="scope-label">Mapas no Auto-Tuner:</span>
+      <select id="tuning-preset-select" aria-label="Preset de mapas para calibração">
+        <option value="all">Todos os 8 Mapas</option>
+        <option value="ve_only">Só VE (Page 2)</option>
+        <option value="ign_only">Só Ignição (Page 3)</option>
+        <option value="vanos_only">Só VANOS (Page 7)</option>
+        <option value="itb_ct">ITB + NL-TPS + ChargeTemp</option>
+        <option value="xtau_only">Só X-Tau Transientes</option>
+        <option value="ego_only">Só EGO Delay / PID</option>
+        <option value="page15_only">Só Page 15 (5 curvas)</option>
+        <option value="monitor_only">Somente Monitor (OFF)</option>
+        <option value="custom" disabled>Personalizado (Seleção Manual)</option>
+      </select>
+      <label class="chk-pill scope-pill"><input id="scope-chk-ve" type="checkbox" checked /> VE</label>
+      <label class="chk-pill scope-pill"><input id="scope-chk-ign" type="checkbox" checked /> Ignição</label>
+      <label class="chk-pill scope-pill"><input id="scope-chk-vvt" type="checkbox" checked /> VANOS</label>
+      <label class="chk-pill scope-pill"><input id="scope-chk-itb" type="checkbox" checked /> ITB Switch</label>
+      <label class="chk-pill scope-pill"><input id="scope-chk-nltps" type="checkbox" checked /> NL-TPS</label>
+      <label class="chk-pill scope-pill"><input id="scope-chk-ct" type="checkbox" checked /> ChargeTemp</label>
+      <label class="chk-pill scope-pill"><input id="scope-chk-xtau" type="checkbox" checked /> X-Tau</label>
+      <label class="chk-pill scope-pill"><input id="scope-chk-ego" type="checkbox" checked /> EGO Delay</label>
+    </div>
+    <div class="strip-group">
+      <span id="autotuner-mode-badge" class="badge">MODO MONITOR (Auto-Tuner OFF)</span>
+      <button id="btn-focus-active-map" type="button" class="btn-sm">Ir p/ Mapa do Setor</button>
+      <button id="btn-clear-focus-cell" type="button" class="btn-sm warn hidden">Limpar Célula Alvo</button>
     </div>
   </div>
 
@@ -271,6 +303,7 @@
             <span>1. Mapa VE 16×16 (Page 2)</span>
           </div>
           <div class="panel-tools">
+            <span id="scope-badge-ve" class="badge tabular-num">MONITOR</span>
             <button id="view-ve" type="button" class="btn-sm active">VE + Δ(±8%)</button>
             <button id="view-cnt" type="button" class="btn-sm">Amostras</button>
             <button type="button" class="panel-move-btn" data-move="up" title="Mover antes" aria-label="Mover VE antes">↑</button>
@@ -283,6 +316,13 @@
             </div>
           </div>
         </div>
+        <div id="ve-roi-legend" class="roi-legend">
+          <span class="roi-leg-item"><i class="roi-dot dot-pending"></i>ROI Pendente</span>
+          <span class="roi-leg-item"><i class="roi-dot dot-collecting"></i>Coletando</span>
+          <span class="roi-leg-item"><i class="roi-dot dot-converged"></i>Convergida</span>
+          <span class="roi-leg-item"><i class="roi-dot dot-target"></i>Próximo Alvo</span>
+          <span class="roi-leg-item"><i class="roi-dot dot-stuck"></i>Travada / Debug</span>
+        </div>
         <div class="heatmap-wrap"><table id="ve-table" class="ve-grid"></table></div>
         <div id="ve-edit-bar" class="quick-edit-bar">
           <span id="ve-sel-lbl">Clique numa célula VE para editar (duplo clique edita inline)</span>
@@ -290,6 +330,7 @@
           <button id="ve-btn-minus" type="button" class="btn-sm" disabled>-1</button>
           <button id="ve-btn-plus" type="button" class="btn-sm" disabled>+1</button>
           <button id="ve-btn-set" type="button" class="primary btn-sm" disabled>Gravar RAM</button>
+          <button id="ve-btn-guide" type="button" class="btn-sm" disabled>Guiar até Célula</button>
         </div>
         <div id="ve-edit-err" class="inline-err" role="alert"></div>
         <div class="controls-row">
@@ -309,6 +350,7 @@
             <span>2. Ignição 16×16 (Page 3 • ° BTDC)</span>
           </div>
           <div class="panel-tools">
+            <span id="scope-badge-ign" class="badge tabular-num">MONITOR</span>
             <span id="ign-conf-badge" class="badge tabular-num">Conf: 0%</span>
             <button type="button" class="panel-move-btn" data-move="up" aria-label="Mover Ignição antes">↑</button>
             <button type="button" class="panel-move-btn" data-move="down" aria-label="Mover Ignição depois">↓</button>
@@ -327,6 +369,7 @@
           <button id="ign-btn-minus" type="button" class="btn-sm" disabled>-1°</button>
           <button id="ign-btn-plus" type="button" class="btn-sm" disabled>+1°</button>
           <button id="ign-btn-set" type="button" class="primary btn-sm" disabled>Gravar RAM</button>
+          <button id="ign-btn-guide" type="button" class="btn-sm" disabled>Guiar até Célula</button>
         </div>
         <div id="ign-edit-err" class="inline-err" role="alert"></div>
         <div class="controls-row">
@@ -344,6 +387,7 @@
             <span>3. VANOS / VVT 8×8 (Page 7)</span>
           </div>
           <div class="panel-tools">
+            <span id="scope-badge-vvt" class="badge tabular-num">MONITOR</span>
             <span id="vvt-conf-badge" class="badge tabular-num">Conf: 0%</span>
             <button type="button" class="panel-move-btn" data-move="up" aria-label="Mover VANOS antes">↑</button>
             <button type="button" class="panel-move-btn" data-move="down" aria-label="Mover VANOS depois">↓</button>
@@ -361,6 +405,7 @@
           <input id="vvt-sel-val" type="number" min="0" max="100" step="0.5" disabled aria-label="Valor da célula VANOS" />
           <button id="vvt-btn-toggle" type="button" class="btn-sm" disabled>Alternar 0%/100%</button>
           <button id="vvt-btn-set" type="button" class="primary btn-sm" disabled>Gravar RAM</button>
+          <button id="vvt-btn-guide" type="button" class="btn-sm" disabled>Guiar até Célula</button>
         </div>
         <div id="vvt-edit-err" class="inline-err" role="alert"></div>
         <div class="controls-row">
@@ -378,6 +423,7 @@
             <span>4. ITB Switchpoint (TPS vs RPM — P15)</span>
           </div>
           <div class="panel-tools">
+            <span id="scope-badge-itb" class="badge tabular-num">MONITOR</span>
             <span id="p15-itb-conf" class="badge tabular-num">Conf: 0%</span>
             <button id="btn-apply-itb" type="button" class="primary btn-sm">Aplicar</button>
             <button type="button" class="panel-move-btn" data-move="up" aria-label="Mover ITB antes">↑</button>
@@ -403,6 +449,7 @@
             <span>5. Non-Linear TPS (8 pts — P15)</span>
           </div>
           <div class="panel-tools">
+            <span id="scope-badge-nltps" class="badge tabular-num">MONITOR</span>
             <span id="p15-nltps-conf" class="badge tabular-num">Conf: 0%</span>
             <button id="btn-apply-nltps" type="button" class="primary btn-sm">Aplicar</button>
             <button type="button" class="panel-move-btn" data-move="up" aria-label="Mover NL-TPS antes">↑</button>
@@ -428,6 +475,7 @@
             <span>6. Charge Temp Blending (P15)</span>
           </div>
           <div class="panel-tools">
+            <span id="scope-badge-ct" class="badge tabular-num">MONITOR</span>
             <span id="p15-ct-conf" class="badge tabular-num">Conf: 0%</span>
             <button id="btn-apply-ct" type="button" class="primary btn-sm">Aplicar</button>
             <button type="button" class="panel-move-btn" data-move="up" aria-label="Mover ChargeTemp antes">↑</button>
@@ -453,6 +501,7 @@
             <span>7. Wall-Wetting X-Tau (P15)</span>
           </div>
           <div class="panel-tools">
+            <span id="scope-badge-xtau" class="badge tabular-num">MONITOR</span>
             <span id="p15-xtau-conf" class="badge tabular-num">Conf: 0%</span>
             <button id="btn-apply-xtau" type="button" class="primary btn-sm">Aplicar</button>
             <button type="button" class="panel-move-btn" data-move="up" aria-label="Mover X-Tau antes">↑</button>
@@ -478,6 +527,7 @@
             <span>8. EGO Transport Delay (P15)</span>
           </div>
           <div class="panel-tools">
+            <span id="scope-badge-ego" class="badge tabular-num">MONITOR</span>
             <span id="p15-ego-conf" class="badge tabular-num">Conf: 0%</span>
             <button id="btn-apply-ego" type="button" class="primary btn-sm">Aplicar</button>
             <button type="button" class="panel-move-btn" data-move="up" aria-label="Mover EGO Delay antes">↑</button>

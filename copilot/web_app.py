@@ -31,9 +31,24 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StrictBool, StrictInt, field_validator
 
 from copilot.m52_ai_tuner_brain import AITunerBrain, sanitize_ai_action
+from copilot.m52_calibration_missions import ALL_TUNING_TARGETS
 from copilot.m52_copilot_engine import EngineConfig, M52TunerCoPilot, TelemetrySample
 from copilot.m52_multitable_optimizer import M52Page15Config, _clamp_float, _clamp_int, _require_finite
 from copilot.serial_tcp_proxy import SerialTCPProxy
+
+P15_SUB_TARGETS: Tuple[str, ...] = ("itb_switch", "nl_tps", "charge_temp", "xtau", "ego_delay")
+
+TUNING_TARGET_PRESETS: Dict[str, List[str]] = {
+    "all": list(ALL_TUNING_TARGETS),
+    "ve_only": ["ve"],
+    "ign_only": ["ign"],
+    "vanos_only": ["vvt"],
+    "itb_ct": ["itb_switch", "nl_tps", "charge_temp"],
+    "xtau_only": ["xtau"],
+    "ego_only": ["ego_delay"],
+    "page15_only": list(P15_SUB_TARGETS),
+    "monitor_only": [],
+}
 from copilot.speeduino_protocol import (
     BurnRefused,
     MIN_FREE_RAM_BYTES,
@@ -106,6 +121,20 @@ class LiveAutoApplyRequest(BaseModel):
     enabled: bool
     tables: Optional[List[str]] = None
     interval_sec: Optional[Any] = None
+
+
+class AutoTunerConfigRequest(BaseModel):
+    enabled: Optional[StrictBool] = None
+    targets: Optional[List[str]] = None
+    preset: Optional[str] = None
+    live_auto_apply: Optional[StrictBool] = None
+
+
+class MissionFocusCellRequest(BaseModel):
+    table_id: str = "ve"
+    li: Optional[StrictInt] = None
+    ri: Optional[StrictInt] = None
+    clear: StrictBool = False
 
 
 class MissionSelectSectorRequest(BaseModel):
@@ -188,6 +217,11 @@ class CopilotController:
         self.live_auto_tables: List[str] = ["ve", "ign", "vvt"]
         self.live_auto_interval_sec: float = 2.0
         self._last_live_auto_ts: float = 0.0
+        self.autotuner_enabled: bool = False  # OFF by default so connecting to ECU starts in Monitoring Mode
+        self.tuning_targets: List[str] = list(ALL_TUNING_TARGETS)
+        self.sim_profile: str = "drive_cycle"
+        self._sim_t: float = 0.0
+        self._last_poll_wall: float = time.monotonic()
         self.recent_changes: deque = deque(maxlen=60)
         self._change_seq: int = 0
 
@@ -253,6 +287,10 @@ class CopilotController:
                 "live_auto_apply": self.live_auto_apply,
                 "live_auto_tables": list(self.live_auto_tables),
                 "live_auto_interval_sec": self.live_auto_interval_sec,
+                "autotuner_enabled": self.autotuner_enabled,
+                "tuning_targets": list(self.tuning_targets),
+                "tuning_presets": {k: list(v) for k, v in TUNING_TARGET_PRESETS.items()},
+                "sim_profile": self.sim_profile,
                 "recent_changes": list(self.recent_changes),
             })
             return snap
@@ -570,12 +608,22 @@ class CopilotController:
         await self.broadcast()
 
     async def connect(self, port: str, scenario: str = "drive_cycle") -> None:
+        eff_scenario = scenario
+        if port == "sim://m52-guided" and scenario == "drive_cycle":
+            eff_scenario = "guided_autotune"
+        elif port == "sim://m52-guided-fast" and scenario == "drive_cycle":
+            eff_scenario = "guided_autotune_fast"
+        is_guided_sim = port.startswith("sim://") and eff_scenario in ("guided_autotune", "guided_autotune_fast")
+
         async with self._op_lock:
             await self._disconnect_locked()
             with self._state_lock:
                 self.port = port
+                self.sim_profile = eff_scenario if port.startswith("sim://") else "hardware_ecu"
                 self.last_error = None
                 self._t0 = time.monotonic()
+                self._sim_t = 0.0
+                self._last_poll_wall = self._t0
                 cur_mode = self.mode
 
             if cur_mode == 3:
@@ -585,7 +633,7 @@ class CopilotController:
                 if cur_mode == 2:
                     from copilot.speeduino_protocol import SimulatedSpeeduinoECU
 
-                    sim = SimulatedSpeeduinoECU(scenario=scenario) if port.startswith("sim://") else None
+                    sim = SimulatedSpeeduinoECU(scenario=eff_scenario) if port.startswith("sim://") else None
                     client = SpeeduinoCRCClient(port=port, sim_ecu=sim)
                     try:
                         await asyncio.to_thread(client.open)
@@ -624,6 +672,17 @@ class CopilotController:
                         self.recent_changes.clear()
                         if p15_writable and "all_m52" not in self.live_auto_tables:
                             self.live_auto_tables.append("all_m52")
+                        # Real ECU & classic sim start in Monitoring Mode (Auto-Tuner OFF);
+                        # Guided demo profiles start with Auto-Tuner ON + live RAM tuning so the full progression runs.
+                        if is_guided_sim:
+                            if not self.tuning_targets:
+                                self.tuning_targets = list(ALL_TUNING_TARGETS)
+                            self.autotuner_enabled = True
+                            self.live_auto_apply = True
+                            self._sync_live_tables_from_targets_locked()
+                        else:
+                            self.autotuner_enabled = False
+                            self.live_auto_apply = False
                         self.copilot = M52TunerCoPilot(cfg=EngineConfig(), voice_enabled=self.voice_enabled)
                         self.copilot.load_ve_table(ve_table, rpm_bins=rpm_bins, load_bins=load_bins)
                         self.copilot.multitable.load_tables(
@@ -638,12 +697,13 @@ class CopilotController:
                             vvt_load_bins=vvt_load,
                         )
                         self.copilot.set_ecu_meta(ecu_sig_str, p15_writable)
+                        self.copilot.missions.set_active_targets(self.tuning_targets)
                         self.connected = True
                     self._poll_task = asyncio.create_task(self._poll_loop(session_id))
                 elif cur_mode == 1:
                     from copilot.speeduino_protocol import SimulatedSpeeduinoECU
 
-                    sim = SimulatedSpeeduinoECU(scenario=scenario) if port.startswith("sim://") else None
+                    sim = SimulatedSpeeduinoECU(scenario=eff_scenario) if port.startswith("sim://") else None
                     with self._state_lock:
                         self._session_id += 1
                         session_id = self._session_id
@@ -658,8 +718,11 @@ class CopilotController:
                     with self._state_lock:
                         self.proxy = proxy
                         self.ecu_signature = f"TCP Proxy 127.0.0.1:{proxy.tcp_port} -> {port}"
+                        self.autotuner_enabled = False
+                        self.live_auto_apply = False
                         self.copilot = M52TunerCoPilot(cfg=EngineConfig(), voice_enabled=self.voice_enabled)
                         self.copilot.set_ecu_meta(self.ecu_signature, False)
+                        self.copilot.missions.set_active_targets(self.tuning_targets)
                         self.connected = True
                     self._poll_task = asyncio.create_task(self._proxy_broadcast_loop(session_id))
             except HTTPException:
@@ -697,12 +760,27 @@ class CopilotController:
         consec_failures = 0
         try:
             while True:
+                poll_sleep = 0.1
                 with self._state_lock:
                     sid = self._session_id if session_id is None else session_id
                     if self._session_id != sid or not self.connected or self.client is None:
                         break
                     client = self.client
-                    t_sec = time.monotonic() - self._t0
+                    now_wall = time.monotonic()
+                    sim = getattr(client, "sim_ecu", None)
+                    if sim is not None and getattr(sim, "is_guided", False):
+                        dt_wall = max(0.01, min(0.25, now_wall - self._last_poll_wall))
+                        self._last_poll_wall = now_wall
+                        # Cap dt_sim <= 0.16s so transport delay history lookup (<= 0.12s err) never misses
+                        dt_sim = min(0.16, dt_wall * float(getattr(sim, "time_scale", 1.0)))
+                        self._sim_t += dt_sim
+                        t_sec = self._sim_t
+                        msnap = self.copilot.missions.snapshot_state(self.copilot, dirty_pages=sorted(self.dirty_pages))
+                        sim.update_guided_state(msnap, sim_t=t_sec)
+                        poll_sleep = 0.05 if float(getattr(sim, "time_scale", 1.0)) > 1.5 else 0.1
+                    else:
+                        self._last_poll_wall = now_wall
+                        t_sec = now_wall - self._t0
                 try:
                     sample = await asyncio.to_thread(client.read_live_data, t_sec)
                     with self._state_lock:
@@ -747,7 +825,7 @@ class CopilotController:
                         await self.broadcast()
                         break
                 await self.broadcast()
-                await asyncio.sleep(0.1)
+                await asyncio.sleep(poll_sleep)
         except asyncio.CancelledError:
             pass
 
@@ -1062,8 +1140,78 @@ class CopilotController:
         await self.broadcast()
         return res
 
+    def _sync_live_tables_from_targets_locked(self) -> None:
+        tset = set(self.tuning_targets)
+        tables: List[str] = []
+        for k in ("ve", "ign", "vvt"):
+            if k in tset:
+                tables.append(k)
+        if any(k in tset for k in P15_SUB_TARGETS):
+            tables.append("all_m52")
+        self.live_auto_tables = tables
+
+    def _sync_targets_from_live_tables_locked(self, tables: List[str]) -> None:
+        tset = set(tables)
+        targets: List[str] = []
+        for k in ("ve", "ign", "vvt"):
+            if k in tset:
+                targets.append(k)
+        if "all_m52" in tset:
+            prev_p15 = [k for k in self.tuning_targets if k in P15_SUB_TARGETS]
+            targets.extend(prev_p15 if prev_p15 else list(P15_SUB_TARGETS))
+        else:
+            for k in P15_SUB_TARGETS:
+                if k in tset:
+                    targets.append(k)
+        self.tuning_targets = list(dict.fromkeys(targets))
+        self.copilot.missions.set_active_targets(self.tuning_targets)
+
+    async def set_autotuner_config(self, req: AutoTunerConfigRequest) -> Dict[str, Any]:
+        valid_targets = set(ALL_TUNING_TARGETS)
+        new_targets: Optional[List[str]] = None
+        new_enabled: Optional[bool] = req.enabled
+        new_live_auto: Optional[bool] = req.live_auto_apply
+
+        if req.preset is not None:
+            if req.preset not in TUNING_TARGET_PRESETS:
+                raise HTTPException(status_code=400, detail=f"Unknown preset '{req.preset}'")
+            new_targets = list(TUNING_TARGET_PRESETS[req.preset])
+            if req.preset == "monitor_only":
+                new_enabled = False
+                new_live_auto = False
+
+        if req.targets is not None:
+            bad = [t for t in req.targets if t not in valid_targets]
+            if bad:
+                raise HTTPException(status_code=400, detail=f"Invalid tuning_targets: {bad}")
+            new_targets = list(dict.fromkeys(req.targets))
+
+        async with self._op_lock:
+            with self._state_lock:
+                if new_targets is not None:
+                    self.tuning_targets = new_targets
+                    self._sync_live_tables_from_targets_locked()
+                    self.copilot.missions.set_active_targets(self.tuning_targets)
+                if new_enabled is not None:
+                    self.autotuner_enabled = bool(new_enabled)
+                    if not self.autotuner_enabled:
+                        self.live_auto_apply = False
+                if new_live_auto is not None:
+                    self.live_auto_apply = bool(new_live_auto) and self.autotuner_enabled
+                if not self.tuning_targets:
+                    self.live_auto_apply = False
+                res = {
+                    "ok": True,
+                    "autotuner_enabled": self.autotuner_enabled,
+                    "tuning_targets": list(self.tuning_targets),
+                    "live_auto_apply": self.live_auto_apply,
+                    "live_auto_tables": list(self.live_auto_tables),
+                }
+        await self.broadcast()
+        return res
+
     async def set_live_auto_apply(self, req: LiveAutoApplyRequest) -> Dict[str, Any]:
-        valid_tables = {"ve", "ign", "vvt", "all_m52"}
+        valid_tables = {"ve", "ign", "vvt", "all_m52", *P15_SUB_TARGETS}
         new_tables: Optional[List[str]] = None
         new_interval: Optional[float] = None
         if req.tables is not None:
@@ -1081,11 +1229,21 @@ class CopilotController:
             with self._state_lock:
                 if new_tables is not None:
                     self.live_auto_tables = new_tables
+                    self._sync_targets_from_live_tables_locked(new_tables)
                 if new_interval is not None:
                     self.live_auto_interval_sec = new_interval
                 self.live_auto_apply = bool(req.enabled)
+                if self.live_auto_apply:
+                    # Enabling live auto-apply implicitly activates master Auto-Tuner (backward compatible)
+                    self.autotuner_enabled = True
+                    if not self.tuning_targets:
+                        self.tuning_targets = list(ALL_TUNING_TARGETS)
+                        self._sync_live_tables_from_targets_locked()
+                        self.copilot.missions.set_active_targets(self.tuning_targets)
                 res = {
                     "ok": True,
+                    "autotuner_enabled": self.autotuner_enabled,
+                    "tuning_targets": list(self.tuning_targets),
                     "live_auto_apply": self.live_auto_apply,
                     "live_auto_tables": list(self.live_auto_tables),
                     "live_auto_interval_sec": self.live_auto_interval_sec,
@@ -1098,7 +1256,10 @@ class CopilotController:
             if not self.live_auto_apply or self.mode != 2 or not self.connected or self.client is None:
                 return 0
             now = time.monotonic()
-            if not force and (now - self._last_live_auto_ts) < self.live_auto_interval_sec:
+            sim = getattr(self.client, "sim_ecu", None)
+            scale = float(getattr(sim, "time_scale", 1.0)) if (sim is not None and getattr(sim, "is_guided", False)) else 1.0
+            eff_interval = max(0.5, self.live_auto_interval_sec / max(1.0, scale))
+            if not force and (now - self._last_live_auto_ts) < eff_interval:
                 return 0
 
         writes = 0
@@ -1111,7 +1272,8 @@ class CopilotController:
                 last_mono = self._last_sample_mono
                 cfg_min_ram = int(self.copilot.cfg.min_free_ram_bytes)
                 crit_clt = float(self.copilot.cfg.critical_clt_alert_c)
-                tables_enabled = list(self.live_auto_tables)
+                tables_enabled = set(self.live_auto_tables)
+                targets_enabled = set(self.tuning_targets)
                 try:
                     _validate_fresh_ram(last_s, last_mono, cfg_min_ram)
                 except HTTPException:
@@ -1201,12 +1363,33 @@ class CopilotController:
                     for d in cards_by_id["vvt"]["diffs"][:8]:
                         self.record_change("AUTO-RAM", "VANOS", 7, str(d["label"]), d["old"], d["new"], str(d["delta"]))
 
-            if "all_m52" in tables_enabled and p15_ok:
-                p15_ids = ("itb_switch", "nl_tps", "charge_temp", "xtau", "ego_delay")
-                any_p15 = any(cards_by_id[k]["changed_count"] > 0 for k in p15_ids)
-                if any_p15:
+            if "all_m52" in tables_enabled:
+                p15_scoped = [tid for tid in P15_SUB_TARGETS if tid in targets_enabled]
+                enabled_p15_ids = p15_scoped if p15_scoped else list(P15_SUB_TARGETS)
+            else:
+                enabled_p15_ids = [tid for tid in P15_SUB_TARGETS if tid in tables_enabled]
+            if enabled_p15_ids and p15_ok:
+                changed_p15_ids = [tid for tid in enabled_p15_ids if cards_by_id[tid]["changed_count"] > 0]
+                if changed_p15_ids:
                     with self._state_lock:
-                        new_p15 = mt.build_patched_page15("all_m52")
+                        new_p15 = copy.deepcopy(mt.page15_cfg)
+                        if "itb_switch" in changed_p15_ids:
+                            new_p15.itb_switch_tps_pct = list(props["itb_switch"])
+                        if "nl_tps" in changed_p15_ids:
+                            new_p15.nl_tps_out_vals_pct = list(props["nl_tps"])
+                        if "charge_temp" in changed_p15_ids:
+                            new_p15.ct_clt_weight_low, new_p15.ct_clt_weight_high = (
+                                list(props["charge_temp"][0]),
+                                list(props["charge_temp"][1]),
+                            )
+                        if "xtau" in changed_p15_ids:
+                            new_p15.xtau_puddle_frac, new_p15.xtau_evap_ms, new_p15.xtau_rpm_mult = (
+                                list(props["xtau"][0]),
+                                list(props["xtau"][1]),
+                                list(props["xtau"][2]),
+                            )
+                        if "ego_delay" in changed_p15_ids:
+                            new_p15.ego_delay_ms = list(props["ego_delay"])
                     if not new_p15.is_erased_or_uninitialized():
                         try:
                             await asyncio.to_thread(client.write_m52_page15_ram, new_p15)
@@ -1221,15 +1404,27 @@ class CopilotController:
                             with self._state_lock:
                                 self.ram_write_count += 1
                                 self.dirty_pages.add(15)
-                                mt.push_snapshot(label="Auto-RAM Page 15")
+                                mt.push_snapshot(label=f"Auto-RAM Page 15 ({','.join(changed_p15_ids)})")
                                 mt.page15_cfg = new_p15
-                                mt.clear_observations("all_m52")
-                                self.copilot.missions.notify_ram_apply("all_m52")
-                            for tid in p15_ids:
+                                for tid in changed_p15_ids:
+                                    mt.clear_observations(tid)
+                                    self.copilot.missions.notify_ram_apply(tid)
+                            for tid in changed_p15_ids:
                                 c = cards_by_id[tid]
                                 for d in (c.get("diffs") or [])[:4]:
                                     self.record_change("AUTO-RAM", c["name"], 15, str(d["label"]), d["old"], d["new"], str(d["delta"]))
         return writes
+
+    def set_mission_focus_cell(self, req: MissionFocusCellRequest) -> Dict[str, Any]:
+        with self._state_lock:
+            if req.clear or req.li is None or req.ri is None:
+                self.copilot.missions.clear_focus_cell()
+            else:
+                try:
+                    self.copilot.missions.set_focus_cell(req.table_id, int(req.li), int(req.ri), self.copilot)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return self.copilot.missions.snapshot_state(self.copilot, dirty_pages=sorted(self.dirty_pages))
 
     def get_missions_state(self) -> Dict[str, Any]:
         with self._state_lock:
@@ -1563,6 +1758,18 @@ async def api_tables_edit_cell(req: EditCellRequest):
 @app.post("/api/live-auto-apply")
 async def api_live_auto_apply(req: LiveAutoApplyRequest):
     return await controller.set_live_auto_apply(req)
+
+
+@app.post("/api/autotuner/config")
+async def api_autotuner_config(req: AutoTunerConfigRequest):
+    return await controller.set_autotuner_config(req)
+
+
+@app.post("/api/missions/focus-cell")
+async def api_missions_focus_cell(req: MissionFocusCellRequest):
+    state = controller.set_mission_focus_cell(req)
+    await controller.broadcast()
+    return {"ok": True, "missions": state}
 
 
 @app.post("/api/tutorial/phase")
