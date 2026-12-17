@@ -189,6 +189,10 @@ extern "C" {{
                           int16_t cltC, uint16_t rpm, uint32_t nowMs) {{
     return m52ApplyXTau(cfg, basePwUs, cltC, rpm, nowMs);
   }}
+  uint16_t sil_xtau_fuel_hook(const struct m52_adv_config_t *cfg, uint32_t baseIntermediateUs,
+                              uint8_t allFuelChannelsOff, int16_t cltC, uint16_t rpm, uint32_t nowMs) {{
+    return m52XTauFuelHook(cfg, baseIntermediateUs, allFuelChannelsOff != 0U, cltC, rpm, nowMs);
+  }}
 }}
 """,
         encoding="utf-8",
@@ -237,6 +241,15 @@ extern "C" {{
         ctypes.c_uint32,
     ]
     lib.sil_apply_xtau.restype = ctypes.c_uint16
+    lib.sil_xtau_fuel_hook.argtypes = [
+        ctypes.POINTER(M52AdvConfigC),
+        ctypes.c_uint32,
+        ctypes.c_uint8,
+        ctypes.c_int16,
+        ctypes.c_uint16,
+        ctypes.c_uint32,
+    ]
+    lib.sil_xtau_fuel_hook.restype = ctypes.c_uint16
     lib.sil_get_state.argtypes = [ctypes.POINTER(M52AdvStateC)]
     return lib
 
@@ -273,6 +286,8 @@ def replay_log(lib: ctypes.CDLL, cfg: M52AdvConfigC, log_path: Path) -> Tuple[di
 
     an_zone_cnt = 0
     xtau_active_cnt = 0
+    fuel_cut_cnt = 0
+    prev_puddle = 0  # sil_init() zera o filme; só o X-Tau altera xtauPuddle_us entre amostras
     steady_corrs: List[int] = []
     all_corrs: List[int] = []
     max_pw_out = 0
@@ -302,8 +317,20 @@ def replay_log(lib: ctypes.CDLL, cfg: M52AdvConfigC, log_path: Path) -> Tuple[di
         tps_mapped = lib.sil_process_tps(ctypes.byref(cfg), raw_adc, tps2)
         itb_load = lib.sil_calc_itb(ctypes.byref(cfg), map_kpa, baro_kpa, rpm, tps_mapped)
         ct_c = lib.sil_calc_ct(ctypes.byref(cfg), iat_c, clt_c, rpm, itb_load)
-        pw_out = lib.sil_apply_xtau(ctypes.byref(cfg), base_pw_us, clt_c, rpm, now_ms)
+        # PW() alimenta o X-Tau via m52XTauFuelHook() (docs/specs/xtau_dfco_hook.md). Os datalogs não trazem
+        # fuelChannelsOn, então allFuelChannelsOff=0: base 0 (DFCO / corte) precisa sair 0 e apenas secar o filme.
+        pw_out = lib.sil_xtau_fuel_hook(ctypes.byref(cfg), base_pw_us, 0, clt_c, rpm, now_ms)
         lib.sil_get_state(ctypes.byref(st))
+
+        if base_pw_us == 0:
+            fuel_cut_cnt += 1
+            if pw_out != 0:
+                errors.append(f"{log_path.name}#{idx}: corte de combustível (base=0) retornou pw_out={pw_out} != 0")
+            if st.xtauPuddle_us > prev_puddle:
+                errors.append(
+                    f"{log_path.name}#{idx}: filme X-Tau cresceu durante corte ({prev_puddle} -> {st.xtauPuddle_us} us)"
+                )
+        prev_puddle = int(st.xtauPuddle_us)
 
         max_rpm = max(max_rpm, rpm)
         max_pw_out = max(max_pw_out, int(pw_out))
@@ -348,6 +375,7 @@ def replay_log(lib: ctypes.CDLL, cfg: M52AdvConfigC, log_path: Path) -> Tuple[di
         "max_rpm": max_rpm,
         "itb_an_zone_pct": round(100.0 * an_zone_cnt / len(rows), 1),
         "xtau_active_samples": xtau_active_cnt,
+        "fuel_cut_samples": fuel_cut_cnt,
         "xtau_corr_min_pct": min(all_corrs) if all_corrs else 0,
         "xtau_corr_max_pct": max(all_corrs) if all_corrs else 0,
         "steady_median_abs_corr_pct": round(med_steady, 2),

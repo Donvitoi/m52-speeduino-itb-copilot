@@ -119,6 +119,17 @@ int16_t m52CalcChargeTemp(const struct m52_adv_config_t *cfg, int16_t iatC, int1
                           uint16_t rpm, uint8_t loadPct);
 uint16_t m52ApplyXTau(const struct m52_adv_config_t *cfg, uint16_t basePw_us,
                       int16_t cltC, uint16_t rpm, uint32_t nowMs);
+// X-Tau hook for PW(): feeds the wall-film model with the fuel ACTUALLY delivered this loop.
+//  baseIntermediate_us : PW() 'intermediate' before injOpen/AE (us, uint32)
+//  allFuelChannelsOff  : true when every active injector output is masked (hard fuel cut,
+//                        engine protect, launch/flat-shift full cut) -- fuelChannelsOn of last loop
+// Returns the wall-corrected base PW in us (WITHOUT injOpen), clamped to 65000.
+//  - base == 0 (DFCO / full fuel cut)   -> film dries, returns 0 (caller must NOT add injOpen)
+//  - allFuelChannelsOff && base > 0     -> film dries, returns base UNCORRECTED (injection is
+//                                          blocked by fuelChannelsOn; upstream PW semantics kept)
+//  - otherwise                          -> m52ApplyXTau(base)
+uint16_t m52XTauFuelHook(const struct m52_adv_config_t *cfg, uint32_t baseIntermediate_us,
+                         bool allFuelChannelsOff, int16_t cltC, uint16_t rpm, uint32_t nowMs);
 bool m52EgoStepAllowed(const struct m52_adv_config_t *cfg, uint16_t rpm, uint32_t nowMs);
 
 // Module 6: Catalyst-Safe Rev Limiter Fine Soft Limit & Hard Cut Hysteresis

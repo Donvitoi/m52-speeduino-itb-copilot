@@ -1273,13 +1273,18 @@ uint16_t PW(int REQ_FUEL, byte VE, long MAP, uint16_t corrections, int injOpen)
     intermediate = rshift<5U>(intermediate * div100(lshift<5U>(corrections)));
   }
 
+#if defined(M52_ADV_FORK)
+  {
+    const uint8_t m52InjMask = (maxInjOutputs >= 8U) ? 0xFFU
+                             : (uint8_t)((1U << maxInjOutputs) - 1U);
+    const bool m52AllFuelOff = ((fuelChannelsOn & m52InjMask) == 0U);
+    intermediate = m52XTauFuelHook(M52_CFG, intermediate, m52AllFuelOff,
+                                   currentStatus.coolant, currentStatus.RPM, millis());
+  }
+#endif
   if (intermediate != 0)
   {
     //If intermediate is not 0, we need to add the opening time (0 typically indicates that one of the full fuel cuts is active)
-#if defined(M52_ADV_FORK)
-    uint16_t baseFuelPw = (intermediate > 65000UL) ? 65000U : (uint16_t)intermediate;
-    intermediate = m52ApplyXTau(M52_CFG, baseFuelPw, currentStatus.coolant, currentStatus.RPM, millis());
-#endif
     intermediate += injOpen; //Add the injector opening time
     //AE calculation only when ACC is active.
     if ( BIT_CHECK(currentStatus.engine, BIT_ENGINE_ACC) )
