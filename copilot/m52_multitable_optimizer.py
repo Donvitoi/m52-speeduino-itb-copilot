@@ -39,12 +39,21 @@ M52_FLAG_ITB_IGN_VVT = 1 << 6
 M52_FLAG_REV_HYST = 1 << 7
 
 
+def _require_finite(v: Any, name: str = "value") -> float:
+    if isinstance(v, bool):
+        raise ValueError(f"{name} must be numeric, not bool")
+    fv = float(v)
+    if not math.isfinite(fv):
+        raise ValueError(f"{name} must be finite, got {v!r}")
+    return fv
+
+
 def _clamp_int(v: float, lo: int, hi: int) -> int:
-    return max(lo, min(hi, int(round(v))))
+    return max(lo, min(hi, int(round(_require_finite(v)))))
 
 
 def _clamp_float(v: float, lo: float, hi: float) -> float:
-    return max(lo, min(hi, float(v)))
+    return max(lo, min(hi, _require_finite(v)))
 
 
 @dataclass
@@ -110,6 +119,27 @@ class M52Page15Config:
         )
 
     def to_bytes(self) -> bytes:
+        expected_lens = (
+            ("nl_tps_raw_bins_pct", 8),
+            ("nl_tps_out_vals_pct", 8),
+            ("itb_rpm_bins", 6),
+            ("itb_switch_tps_pct", 6),
+            ("itb_switch_load_pct", 6),
+            ("ct_rpm_bins", 6),
+            ("ct_clt_weight_low", 6),
+            ("ct_clt_weight_high", 6),
+            ("xtau_clt_bins_c", 4),
+            ("xtau_puddle_frac", 4),
+            ("xtau_evap_ms", 4),
+            ("xtau_rpm_bins", 4),
+            ("xtau_rpm_mult", 4),
+            ("ego_delay_rpm_bins", 6),
+            ("ego_delay_ms", 6),
+        )
+        for attr, exp_len in expected_lens:
+            arr = getattr(self, attr)
+            if len(arr) != exp_len:
+                raise ValueError(f"M52Page15Config.{attr} must have length {exp_len}, got {len(arr)}")
         out = bytearray(94)
         out[0] = _clamp_int(self.m52_adv_flags, 0, 255)
         for i in range(8):
@@ -144,15 +174,28 @@ class M52Page15Config:
         return bytes(out)
 
     def is_erased_or_uninitialized(self) -> bool:
+        if not (self.itb_rpm_bins and self.ct_rpm_bins and self.xtau_rpm_bins and self.ego_delay_rpm_bins):
+            return True
         all_zero_curves = (
-            self.m52_adv_flags == 0
-            and max(self.itb_rpm_bins) == 0
+            max(self.itb_rpm_bins) == 0
             and max(self.ct_rpm_bins) == 0
             and max(self.xtau_rpm_bins) == 0
             and max(self.ego_delay_rpm_bins) == 0
         )
-        all_ff = (self.m52_adv_flags == 0xFF and self.rev_soft_fine_rpm >= 90)
-        return all_zero_curves or all_ff
+        erased_ff_curves = (
+            (self.m52_adv_flags == 0xFF and self.rev_soft_fine_rpm > 90)
+            or (
+                min(self.itb_rpm_bins) >= 25500
+                and min(self.ct_rpm_bins) >= 25500
+                and min(self.ego_delay_rpm_bins) >= 25500
+            )
+            or (
+                self.itb_baro_switch_pct >= 255
+                and self.rev_soft_fine_rpm >= 2550
+                and self.rev_hard_hyst_rpm >= 2550
+            )
+        )
+        return all_zero_curves or erased_ff_curves
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -217,47 +260,79 @@ class M52Page15Config:
                 setattr(self, k, v)
 
         if field == "flag_bit":
-            if index is None or not (0 <= int(index) <= 7):
+            if index is None or isinstance(index, bool) or not isinstance(index, int) or not (0 <= index <= 7):
                 raise ValueError(f"Invalid flag_bit index: {index}")
-            bit = int(index)
+            bit = index
             old = bool(self.m52_adv_flags & (1 << bit))
-            if isinstance(value, str):
-                enabled = value.strip().lower() in ("1", "true", "on", "yes")
-            else:
+            if isinstance(value, bool):
+                enabled = value
+            elif isinstance(value, int) and value in (0, 1):
                 enabled = bool(value)
-            if enabled:
-                self.m52_adv_flags |= (1 << bit)
+            elif isinstance(value, str):
+                tok = value.strip().lower()
+                if tok in ("1", "true", "on", "yes"):
+                    enabled = True
+                elif tok in ("0", "false", "off", "no"):
+                    enabled = False
+                else:
+                    raise ValueError(f"Invalid flag_bit value: {value!r}")
             else:
-                self.m52_adv_flags &= ~(1 << bit)
-            _sync_roundtrip()
+                raise ValueError(f"Invalid flag_bit value: {value!r}")
+            prev_flags = self.m52_adv_flags
+            try:
+                if enabled:
+                    self.m52_adv_flags |= (1 << bit)
+                else:
+                    self.m52_adv_flags &= ~(1 << bit)
+                _sync_roundtrip()
+            except Exception:
+                self.m52_adv_flags = prev_flags
+                raise
             return old, bool(self.m52_adv_flags & (1 << bit))
 
         if field in scalar_int:
+            fv = _require_finite(value, field)
             old = getattr(self, field)
-            setattr(self, field, int(round(float(value))))
-            _sync_roundtrip()
+            try:
+                setattr(self, field, int(round(fv)))
+                _sync_roundtrip()
+            except Exception:
+                setattr(self, field, old)
+                raise
             return old, getattr(self, field)
 
         if field in scalar_float:
+            fv = _require_finite(value, field)
             old = getattr(self, field)
-            setattr(self, field, float(value))
-            _sync_roundtrip()
+            try:
+                setattr(self, field, fv)
+                _sync_roundtrip()
+            except Exception:
+                setattr(self, field, old)
+                raise
             return old, getattr(self, field)
 
         if field in list_int or field in list_float:
             arr = getattr(self, field)
-            if index is None or not (0 <= int(index) < len(arr)):
+            if index is None or isinstance(index, bool) or not isinstance(index, int) or not (0 <= index < len(arr)):
                 raise ValueError(f"Invalid index {index} for field '{field}'")
-            idx = int(index)
+            fv = _require_finite(value, field)
+            idx = index
             old = arr[idx]
-            arr[idx] = float(value) if field in list_float else int(round(float(value)))
-            _sync_roundtrip()
+            try:
+                arr[idx] = fv if field in list_float else int(round(fv))
+                _sync_roundtrip()
+            except Exception:
+                arr[idx] = old
+                raise
             return old, getattr(self, field)[idx]
 
         raise ValueError(f"Unknown Page 15 field: '{field}'")
 
 
 def _find_bracket(val: float, bins: List[float]) -> Tuple[int, int, float]:
+    if not bins or isinstance(val, bool) or not math.isfinite(val):
+        return 0, 0, 0.0
     if val <= bins[0]:
         return 0, 0, 0.0
     if val >= bins[-1]:
@@ -273,19 +348,35 @@ def _find_bracket(val: float, bins: List[float]) -> Tuple[int, int, float]:
 
 def _lin_slope_x_vs_y(pts: List[Tuple[float, float]]) -> Tuple[float, float]:
     """Return (slope dy/dx, x_spread) for bounded regression."""
-    n = len(pts)
+    clean = [
+        (float(x), float(y))
+        for x, y in pts
+        if not isinstance(x, bool)
+        and not isinstance(y, bool)
+        and math.isfinite(x)
+        and math.isfinite(y)
+    ]
+    n = len(clean)
     if n < 2:
         return 0.0, 0.0
-    xs = [p[0] for p in pts]
-    ys = [p[1] for p in pts]
-    spread = max(xs) - min(xs)
-    mx = sum(xs) / n
-    my = sum(ys) / n
-    den = sum((x - mx) ** 2 for x in xs)
-    if den < 1e-6:
-        return 0.0, spread
-    num = sum((x - mx) * (y - my) for x, y in pts)
-    return num / den, spread
+    xs = [p[0] for p in clean]
+    ys = [p[1] for p in clean]
+    try:
+        spread = max(xs) - min(xs)
+        if not math.isfinite(spread):
+            return 0.0, 0.0
+        mx = sum(xs) / n
+        my = sum(ys) / n
+        den = sum((x - mx) ** 2 for x in xs)
+        if not math.isfinite(den) or den < 1e-6:
+            return 0.0, spread
+        num = sum((x - mx) * (y - my) for x, y in clean)
+        slope = num / den
+    except OverflowError:
+        return 0.0, 0.0
+    if not math.isfinite(slope):
+        return 0.0, 0.0
+    return slope, spread
 
 
 class MultiTableOptimizer:
@@ -364,19 +455,23 @@ class MultiTableOptimizer:
             else "Modo Leitura/Análise em 2025.01.6 (grave o firmware 2025.01.7 M52 v3 para aplicar Page 15)"
         )
         if ign_table is not None:
-            self.ign_table = [row[:] for row in ign_table]
+            if len(ign_table) != 16 or any(len(r) != 16 for r in ign_table):
+                raise ValueError("ign_table must be 16x16")
+            self.ign_table = [[int(round(_require_finite(x, "ign_table"))) for x in row] for row in ign_table]
             self.ign_loaded = True
         if ign_rpm_bins is not None and len(ign_rpm_bins) == 16:
-            self.ign_rpm_bins = [float(x) for x in ign_rpm_bins]
+            self.ign_rpm_bins = [_require_finite(x, "ign_rpm_bins") for x in ign_rpm_bins]
         if ign_load_bins is not None and len(ign_load_bins) == 16:
-            self.ign_load_bins = [float(x) for x in ign_load_bins]
+            self.ign_load_bins = [_require_finite(x, "ign_load_bins") for x in ign_load_bins]
         if vvt_table is not None:
-            self.vvt_table = [row[:] for row in vvt_table]
+            if len(vvt_table) != 8 or any(len(r) != 8 for r in vvt_table):
+                raise ValueError("vvt_table must be 8x8")
+            self.vvt_table = [[_require_finite(x, "vvt_table") for x in row] for row in vvt_table]
             self.vvt_loaded = True
         if vvt_rpm_bins is not None and len(vvt_rpm_bins) == 8:
-            self.vvt_rpm_bins = [float(x) for x in vvt_rpm_bins]
+            self.vvt_rpm_bins = [_require_finite(x, "vvt_rpm_bins") for x in vvt_rpm_bins]
         if vvt_load_bins is not None and len(vvt_load_bins) == 8:
-            self.vvt_load_bins = [float(x) for x in vvt_load_bins]
+            self.vvt_load_bins = [_require_finite(x, "vvt_load_bins") for x in vvt_load_bins]
         self.snapshots = [self._capture_snapshot("ECU Baseline")]
 
     def _capture_snapshot(self, label: str) -> Dict[str, Any]:
@@ -391,7 +486,7 @@ class MultiTableOptimizer:
     def push_snapshot(self, label: str = "Multi-Tabela RAM") -> None:
         self.snapshots.append(self._capture_snapshot(label))
         if len(self.snapshots) > 25:
-            self.snapshots.pop(0)
+            self.snapshots.pop(1)
 
     def undo(self) -> Dict[str, Any]:
         if len(self.snapshots) > 1:
@@ -403,10 +498,13 @@ class MultiTableOptimizer:
         self.page15_cfg = copy.deepcopy(snap["page15"])
         self.ign_table = [row[:] for row in snap["ign"]]
         self.vvt_table = [row[:] for row in snap["vvt"]]
+        self.clear_observations("all")
         return snap
 
     def _raw_tps_from_mapped(self, mapped_tps: float) -> float:
         """Approximate physical TPS if NL-TPS is enabled, otherwise identity."""
+        if not math.isfinite(mapped_tps):
+            return 0.0
         if (self.page15_cfg.m52_adv_flags & M52_FLAG_NL_TPS) == 0:
             return mapped_tps
         xs = self.page15_cfg.nl_tps_out_vals_pct
@@ -424,6 +522,39 @@ class MultiTableOptimizer:
         return ys[-1]
 
     def observe_sample(self, s: Any, ev: Optional[Any], is_steady: bool) -> None:
+        isfinite = math.isfinite
+        try:
+            if not (
+                type(s.t_sec) is not bool and isfinite(s.t_sec)
+                and type(s.rpm) is not bool and isfinite(s.rpm)
+                and type(s.map_kpa) is not bool and isfinite(s.map_kpa)
+                and type(s.baro_kpa) is not bool and isfinite(s.baro_kpa)
+                and type(s.tps) is not bool and isfinite(s.tps)
+                and type(s.afr) is not bool and isfinite(s.afr)
+                and type(s.clt) is not bool and isfinite(s.clt)
+                and type(s.load) is not bool and isfinite(s.load)
+                and type(s.pw_ms) is not bool and isfinite(s.pw_ms)
+                and type(s.vvt_duty) is not bool and isfinite(s.vvt_duty)
+                and type(s.ign_load) is not bool and isfinite(s.ign_load)
+                and type(s.knock_retard) is not bool and isfinite(s.knock_retard)
+                and type(s.knock_count) is not bool and isfinite(s.knock_count)
+            ):
+                return
+            if ev is not None and not (
+                type(ev.rpm) is not bool and isfinite(ev.rpm)
+                and type(ev.map_kpa) is not bool and isfinite(ev.map_kpa)
+                and type(ev.baro_kpa) is not bool and isfinite(ev.baro_kpa)
+                and type(ev.tps) is not bool and isfinite(ev.tps)
+                and type(ev.afr_target) is not bool and isfinite(ev.afr_target)
+                and type(ev.iat) is not bool and isfinite(ev.iat)
+                and type(ev.load) is not bool and isfinite(ev.load)
+                and type(ev.ego_corr) is not bool and isfinite(ev.ego_corr)
+                and type(ev.tps_dot) is not bool and isfinite(ev.tps_dot)
+            ):
+                return
+        except (TypeError, AttributeError):
+            return
+
         # 1) Knock monitoring (Ignition Page 3) runs every sample regardless of steady-state
         ign_l = s.ign_load if s.ign_load > 0 else s.map_kpa
         ili0, ili1, ilf = _find_bracket(ign_l, self.ign_load_bins)
@@ -448,9 +579,9 @@ class MultiTableOptimizer:
         v_ri = vri1 if vrf >= 0.5 else vri0
         self.vvt_active_cell = (v_li, v_ri)
         if s.vvt_duty >= 40.0:
-            if s.rpm < 1400 and s.tps < 4.0:
+            if 400.0 <= s.rpm < 1400.0 and s.tps < 4.0:
                 self.vvt_idle_on_hits[v_li][v_ri] += 1
-            elif s.rpm >= 4900:
+            elif s.rpm >= 4900.0:
                 self.vvt_hi_on_hits[v_li][v_ri] += 1
 
         # Live operating bin cursors for Page 15 curves
@@ -508,6 +639,8 @@ class MultiTableOptimizer:
                 })
         kept: Deque[Dict[str, Any]] = deque(maxlen=150)
         for tr in self._pending_trans:
+            if s.t_sec < tr["t_eval"] - 5.0 or s.t_sec > tr["t_eval"] + 5.0:
+                continue
             if s.t_sec >= tr["t_eval"]:
                 err = s.afr - tr["target"]
                 if abs(err) <= 4.0:
@@ -715,7 +848,7 @@ class MultiTableOptimizer:
             for j in range(1, len(pts)):
                 t0, e0 = pts[j - 1]
                 t1, e1 = pts[j]
-                if (t1 - t0) <= 1.0:
+                if 0.0 < (t1 - t0) <= 1.0:
                     max_amp = max(max_amp, abs(e1))
                     if (e0 > 0.1 and e1 < -0.1) or (e0 < -0.1 and e1 > 0.1):
                         crossings += 1
@@ -755,17 +888,19 @@ class MultiTableOptimizer:
         total_visits = sum(sum(r) for r in self.ign_visits)
         total_knock = sum(sum(r) for r in self.ign_knock_hits)
 
-        # 1) Immediate safety retard on knock cells & immediate neighbors
+        # 1) Immediate safety retard on knock cells & immediate neighbors (clamped to [-4, 0] per cell)
         retarded: set[Tuple[int, int]] = set()
+        knock_ret = [[0] * 16 for _ in range(16)]
         for li in range(16):
             for ri in range(16):
                 if self.ign_knock_hits[li][ri] > 0:
                     for dl, dr in ((0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)):
                         nli, nri = li + dl, ri + dr
                         if 0 <= nli < 16 and 0 <= nri < 16:
-                            ret = 2 if (dl == 0 and dr == 0) else 1
-                            prop[nli][nri] = max(6, min(cur[nli][nri], prop[nli][nri] - ret))
+                            knock_ret[nli][nri] += 2 if (dl == 0 and dr == 0) else 1
                             retarded.add((nli, nri))
+        for li, ri in retarded:
+            prop[li][ri] = cur[li][ri] + _clamp_int(-knock_ret[li][ri], -4, 0)
 
         # 2) Isolated outlier spike smoothing on visited cells (never add > +1 deg, hard cap 28 deg >= 85% load)
         for li in range(1, 15):
@@ -779,12 +914,15 @@ class MultiTableOptimizer:
                     max_ceil = 28 if self.ign_load_bins[li] >= 85.0 else 42
                     prop[li][ri] = _clamp_int(cur[li][ri] + delta, 6, max_ceil)
 
-        # Enforce hard WOT ceiling <= 28 deg
+        # 3) Global invariant across all 256 cells: [6, 28] @ load >= 85%, else [6, 42]; step [-4, +1] for valid cur
         for li in range(16):
-            if self.ign_load_bins[li] >= 85.0:
-                for ri in range(16):
-                    if prop[li][ri] > 28 and cur[li][ri] <= 28:
-                        prop[li][ri] = 28
+            max_ceil = 28 if self.ign_load_bins[li] >= 85.0 else 42
+            for ri in range(16):
+                c = cur[li][ri]
+                if 6 <= c <= max_ceil:
+                    prop[li][ri] = _clamp_int(prop[li][ri], max(6, c - 4), min(max_ceil, c + 1))
+                else:
+                    prop[li][ri] = _clamp_int(prop[li][ri], 6, max_ceil)
 
         for li in range(16):
             for ri in range(16):
@@ -880,18 +1018,21 @@ class MultiTableOptimizer:
 
     def clear_observations(self, table_id: str) -> None:
         """Reset post-apply observation buffers so repeated Auto-Apply ticks require fresh telemetry."""
-        if table_id in ("itb_switch", "all_m52"):
+        valid = {"itb_switch", "nl_tps", "charge_temp", "xtau", "ego_delay", "all_m52", "ign", "vvt", "all"}
+        if table_id not in valid:
+            raise ValueError(f"Unknown table_id for clear_observations: {table_id!r}")
+        if table_id in ("itb_switch", "all_m52", "all"):
             for q in self.itb_hits:
                 q.clear()
-        if table_id in ("nl_tps", "all_m52"):
+        if table_id in ("nl_tps", "all_m52", "all"):
             for q in self.nl_tps_obs:
                 q.clear()
-        if table_id in ("charge_temp", "all_m52"):
+        if table_id in ("charge_temp", "all_m52", "all"):
             for q in self.ct_low_obs:
                 q.clear()
             for q in self.ct_high_obs:
                 q.clear()
-        if table_id in ("xtau", "all_m52"):
+        if table_id in ("xtau", "all_m52", "all"):
             self._pending_trans.clear()
             for q in self.xtau_clt_tipin:
                 q.clear()
@@ -899,33 +1040,40 @@ class MultiTableOptimizer:
                 q.clear()
             for q in self.xtau_rpm_tipin:
                 q.clear()
-        if table_id in ("ego_delay", "all_m52"):
+        if table_id in ("ego_delay", "all_m52", "all"):
             for q in self.ego_err_hist:
                 q.clear()
-        if table_id == "ign":
+        if table_id in ("ign", "all"):
             self.ign_knock_hits = [[0] * 16 for _ in range(16)]
             self.ign_visits = [[0] * 16 for _ in range(16)]
-        if table_id == "vvt":
+            self._last_knock_count = None
+        if table_id in ("vvt", "all"):
             self.vvt_idle_on_hits = [[0] * 8 for _ in range(8)]
             self.vvt_hi_on_hits = [[0] * 8 for _ in range(8)]
 
     def edit_ign_cell(self, li: int, ri: int, value: float) -> Tuple[int, int]:
-        if not (0 <= li < 16 and 0 <= ri < 16):
+        if isinstance(li, bool) or isinstance(ri, bool) or not (0 <= li < 16 and 0 <= ri < 16):
             raise ValueError(f"Ignition cell out of range: ({li}, {ri})")
+        fv = _require_finite(value, "ign")
         max_ceil = 28 if self.ign_load_bins[li] >= 85.0 else 42
-        clamped = _clamp_int(value, 6, max_ceil)
+        clamped = _clamp_int(fv, 6, max_ceil)
         old = int(self.ign_table[li][ri])
         self.push_snapshot(label=f"Manual Ign [{li},{ri}]")
         self.ign_table[li][ri] = clamped
+        self.ign_knock_hits[li][ri] = 0
+        self.ign_visits[li][ri] = 0
         return old, clamped
 
     def edit_vvt_cell(self, li: int, ri: int, value: float) -> Tuple[float, float]:
-        if not (0 <= li < 8 and 0 <= ri < 8):
+        if isinstance(li, bool) or isinstance(ri, bool) or not (0 <= li < 8 and 0 <= ri < 8):
             raise ValueError(f"VVT cell out of range: ({li}, {ri})")
-        clamped = round(_clamp_float(value, 0.0, 100.0) * 2.0) / 2.0
+        fv = _require_finite(value, "vvt")
+        clamped = round(_clamp_float(fv, 0.0, 100.0) * 2.0) / 2.0
         old = float(self.vvt_table[li][ri])
         self.push_snapshot(label=f"Manual VVT [{li},{ri}]")
         self.vvt_table[li][ri] = clamped
+        self.vvt_idle_on_hits[li][ri] = 0
+        self.vvt_hi_on_hits[li][ri] = 0
         return old, clamped
 
     def snapshot_state(self) -> Dict[str, Any]:
