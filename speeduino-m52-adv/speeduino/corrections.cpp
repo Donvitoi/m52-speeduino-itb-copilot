@@ -889,7 +889,8 @@ int8_t correctionSoftRevLimit(int8_t advance)
   uint16_t effSoftLimRpm = m52GetEffectiveSoftRevLim(M52_CFG, (uint16_t)configPage4.SoftRevLim * 100U);
   if (softProtEnabled)
   {
-    if (currentStatus.RPM >= effSoftLimRpm) //Fine 10 RPM Softcut limit (e.g., 6650 RPM)
+    if ( m52RevHystEnabled(M52_CFG) ? (currentStatus.RPM >= effSoftLimRpm)                       //Fine 10 RPM Softcut limit (e.g., 6650 RPM)
+                                    : (currentStatus.RPMdiv100 >= configPage4.SoftRevLim) )      //bypass: upstream literal (rounded RPMdiv100)
 #else
   if (configPage6.engineProtectType == PROTECT_CUT_IGN || configPage6.engineProtectType == PROTECT_CUT_BOTH) 
   {
