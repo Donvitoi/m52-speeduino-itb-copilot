@@ -39,6 +39,7 @@
 #define M52_STAT_EGO_WAITING   (1U << 3)  // EGO step held by transport delay
 #define M52_STAT_ITB_IGN_ON    (1U << 4)  // ITB Load active on Ignition/VANOS
 #define M52_STAT_REV_HARD_LATCH (1U << 5) // Hard Rev Cut currently latched inside hysteresis band
+#define M52_STAT_EGO_HILOAD    (1U << 6)  // EGO inhibited at high load (state bit with 85/80 % hysteresis)
 
 #define M52_TPS_LIMP_PCT2      6U         // 3.0 % limp TPS on latched fault in auto mode (> DFCO thr, << flood clear)
 #define M52_ITB_MIN_BAND       2U         // min blend half-band (1.0 % TPS): no hard SD<->AN step
@@ -48,6 +49,8 @@
 // Catalyst interlock: "Spark Only" (fuel still injected, burns in the catalyst) is never executed by this fork.
 #define M52_PROTECT_CUT_IGN    1U         // must equal PROTECT_CUT_IGN  (globals.h)
 #define M52_PROTECT_CUT_FUEL   2U         // must equal PROTECT_CUT_FUEL (globals.h)
+#define M52_EGO_HILOAD_ON_PCT  85U        // EGO open-loop (power enrichment) at load >= 85 %
+#define M52_EGO_HILOAD_OFF_PCT 80U        // ...until load <= 80 %
 static inline uint8_t m52CatalystSafeProtectType(uint8_t protectType) {
   return (protectType == M52_PROTECT_CUT_IGN) ? (uint8_t)M52_PROTECT_CUT_FUEL : protectType;
 }
@@ -112,7 +115,7 @@ struct m52_adv_state_t {
   uint8_t  nlTpsPct2;          // Telemetry: Mapped non-linear TPS (0..200 = 0.0..100.0%)
   uint8_t  itbLoad;            // Telemetry: Computed ITB blended load (0..100)
   int8_t   xtauLastCorrPct;    // Telemetry: Last X-Tau delta % (-100..+127%)
-  uint8_t  statusFlags;        // Telemetry: M52_STAT_* bitmask
+  uint8_t  statusFlags;        // Telemetry & functional state: M52_STAT_* bitmask (bits 1, 6 are functional state)
   uint8_t  tpsFaultCounter;    // Consecutive out-of-range ADC reads for debounce
   uint8_t  revHardLatched;     // 1 while Hard Rev Cut is latched inside hysteresis band
   int16_t  xtauRemNum;         // X-Tau integrator remainder (us*ms, |rem| < cycleMs <= 300)
@@ -149,6 +152,12 @@ uint16_t m52ApplyXTau(const struct m52_adv_config_t *cfg, uint16_t basePw_us,
 uint16_t m52XTauFuelHook(const struct m52_adv_config_t *cfg, uint32_t baseIntermediate_us,
                          bool allFuelChannelsOff, int16_t cltC, uint16_t rpm, uint32_t nowMs);
 bool m52EgoStepAllowed(const struct m52_adv_config_t *cfg, uint16_t rpm, uint32_t nowMs);
+// E2: while closed loop is blocked (DFCO, conditions not met, high load) restart the transport-delay timer,
+// so the first EGO step after re-entry waits one full delay.
+// Returns true when the delay module is active (holdoff applied), false in bypass.
+bool m52EgoHoldoff(const struct m52_adv_config_t *cfg, uint32_t nowMs);
+// E1: true while EGO must stay open loop at high load (85 % on / 80 % off). Module off -> always false.
+bool m52EgoHighLoadInhibit(const struct m52_adv_config_t *cfg, uint8_t loadPct);
 
 // Module 6: Catalyst-Safe Rev Limiter Fine Soft Limit & Hard Cut Hysteresis
 // baseSoftLimRpm: SoftRevLim * 100 (e.g., 6600) -> returns 6650 when revSoftFine10Rpm == 5

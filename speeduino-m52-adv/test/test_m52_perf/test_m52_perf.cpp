@@ -90,6 +90,20 @@ static void test_m52_avr_functional_sanity(void) {
   TEST_ASSERT_GREATER_OR_EQUAL_UINT16(2950, p0);
   TEST_ASSERT_GREATER_THAN_UINT16(6600, p1);
 
+  // W7-T11 (docs/specs/w07_ego_delay_corrections.md 7.2): EGO high-load inhibit + transport-delay
+  // holdoff across the millis() rollover on the real 8-bit target; same numbers as the host test.
+  m52AdvInit();
+  TEST_ASSERT_FALSE(m52EgoHighLoadInhibit(&s_cfg, 84));
+  TEST_ASSERT_TRUE(m52EgoHighLoadInhibit(&s_cfg, 85));                          // open loop from 85 % load
+  TEST_ASSERT_TRUE(m52EgoHighLoadInhibit(&s_cfg, 82));                          // hysteresis
+  TEST_ASSERT_TRUE(m52EgoHighLoadInhibit(&s_cfg, 81));
+  TEST_ASSERT_FALSE(m52EgoHighLoadInhibit(&s_cfg, 80));                         // closed loop again at <= 80 %
+  TEST_ASSERT_TRUE((m52State.statusFlags & M52_STAT_EGO_HILOAD) == 0U);
+  TEST_ASSERT_TRUE(m52EgoHoldoff(&s_cfg, 0xFFFFFFF0UL));
+  TEST_ASSERT_FALSE(m52EgoStepAllowed(&s_cfg, 800, 0x00000100UL));              // 272 ms < 480 ms, across the wrap
+  TEST_ASSERT_TRUE(m52EgoStepAllowed(&s_cfg, 800, 0x000001D0UL));               // 480 ms
+  TEST_ASSERT_FALSE(m52EgoHoldoff(NULL, 1234UL));                               // module off: inert
+
   // W6-T9 (docs/specs/w06_rev_limiter_catalyst.md 7.2): catalyst interlock + rev limiter on the real
   // 8-bit target; same numbers as the host test (testW6AvrParityPoints).
   TEST_ASSERT_EQUAL_UINT8(0, m52CatalystSafeProtectType(0));                    // Off stays Off
