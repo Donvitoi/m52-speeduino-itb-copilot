@@ -1530,6 +1530,1370 @@ def test_w11_verified_writes_keep_local_state_consistent() -> None:
     print("[PASS] W11-T6 / W11-I5: unverified RAM writes leave Co-Pilot state untouched (apply / edit / undo); verified ones keep local == ECU RAM")
 
 
+# =====================================================================================================
+# Wave 12 (docs/specs/w12_serial_tcp_proxy.md) - Mode 1 serial <-> TCP proxy, W12-T1 .. W12-T9
+# The ECU side is always an in-memory port (ProxyFakeSerial, injected by replacing open_safe_serial in the proxy
+# module) or the simulator: no physical serial port is opened. The TCP side is a real loopback socket on port 0.
+# =====================================================================================================
+class ProxyFakeSerial:
+    """Thread-safe in-memory stand-in for serial.Serial as SerialTCPProxy uses it (port I/O runs in worker threads)."""
+
+    def __init__(self, timeout: float = 0.005):
+        import threading as _th
+
+        self.is_open = True
+        self.timeout = timeout
+        self._rx = bytearray()           # ECU -> host bytes waiting in the "OS buffer"
+        self._cv = _th.Condition()
+        self._busy = _th.Lock()
+        self.written = bytearray()       # host -> ECU bytes, in order
+        self.write_calls = 0
+        self.read_calls = 0
+        self.resets = 0
+        self.overlaps = 0                # two threads inside read()/write() at the same time
+        self.io_after_close = 0
+        self.fail_read = None            # exception instance raised by in_waiting / read()
+        self.fail_read_once = None
+        self.fail_write = None
+        self.fail_reset = None
+        self.hang_read = None            # threading.Event: read() blocks on it (dead driver) until close()
+        self.hang_reset = None           # threading.Event: reset_input_buffer() blocks on it until close()
+        self.on_write = None             # callable(bytes) -> bytes the "ECU" answers with
+
+    def inject(self, data: bytes) -> None:
+        with self._cv:
+            self._rx.extend(data)
+            self._cv.notify_all()
+
+    def pending(self) -> int:
+        with self._cv:
+            return len(self._rx)
+
+    def _closed_io(self):
+        import serial as _serial
+
+        self.io_after_close += 1
+        raise _serial.SerialException("Attempting to use a port that is not open")
+
+    @property
+    def in_waiting(self) -> int:
+        if not self.is_open:
+            self._closed_io()
+        if self.fail_read is not None:
+            raise self.fail_read
+        return self.pending()
+
+    def read(self, n: int = 1) -> bytes:
+        if not self.is_open:
+            self._closed_io()
+        mine = self._busy.acquire(blocking=False)
+        if not mine:
+            self.overlaps += 1
+        try:
+            self.read_calls += 1
+            if self.fail_read_once is not None:
+                exc, self.fail_read_once = self.fail_read_once, None
+                raise exc
+            if self.fail_read is not None:
+                raise self.fail_read
+            if self.hang_read is not None:
+                self.hang_read.wait(30.0)
+                return b""
+            with self._cv:
+                if not self._rx:
+                    self._cv.wait(self.timeout)
+                chunk = bytes(self._rx[:n])
+                del self._rx[:n]
+            return chunk
+        finally:
+            if mine:
+                self._busy.release()
+
+    def write(self, data: bytes) -> int:
+        if not self.is_open:
+            self._closed_io()
+        mine = self._busy.acquire(blocking=False)
+        if not mine:
+            self.overlaps += 1
+        try:
+            if self.fail_write is not None:
+                raise self.fail_write
+            self.write_calls += 1
+            self.written.extend(data)
+            reply = self.on_write(bytes(data)) if self.on_write is not None else b""
+        finally:
+            if mine:
+                self._busy.release()
+        if reply:
+            self.inject(reply)
+        return len(data)
+
+    def flush(self) -> None:
+        if not self.is_open:
+            self._closed_io()
+
+    def reset_input_buffer(self) -> None:
+        if not self.is_open:
+            self._closed_io()
+        if self.fail_reset is not None:
+            raise self.fail_reset
+        if self.hang_reset is not None:
+            self.hang_reset.wait(30.0)
+        with self._cv:
+            self.resets += 1
+            self._rx.clear()
+
+    def close(self) -> None:
+        self.is_open = False
+        if self.hang_read is not None:
+            self.hang_read.set()
+        if self.hang_reset is not None:
+            self.hang_reset.set()
+
+
+class _W12SerialPatch:
+    """Replaces copilot.serial_tcp_proxy.open_safe_serial by a factory of ProxyFakeSerial for the duration of a block."""
+
+    def __init__(self, factory=None):
+        self.factory = factory or ProxyFakeSerial
+        self.fakes = []
+        self.calls = []
+
+    def __enter__(self):
+        import copilot.serial_tcp_proxy as stp
+
+        self._stp = stp
+        self._orig = stp.open_safe_serial
+
+        def _open(port, baudrate, timeout):
+            self.calls.append((port, baudrate, timeout))
+            fake = self.factory()
+            self.fakes.append(fake)
+            return fake
+
+        stp.open_safe_serial = _open
+        return self
+
+    def __exit__(self, *exc_info):
+        self._stp.open_safe_serial = self._orig
+        return False
+
+
+async def _w12_wait(pred, timeout: float = 3.0) -> bool:
+    import time as _time
+
+    end = _time.monotonic() + timeout
+    while _time.monotonic() < end:
+        if pred():
+            return True
+        await asyncio.sleep(0.002)
+    return bool(pred())
+
+
+async def _w12_connect(proxy):
+    """Open a TCP session and wait until the proxy has really started serving it (stale-byte flush done)."""
+    assert proxy.active_clients == 0, "previous session still active"
+    reader, writer = await asyncio.open_connection("127.0.0.1", proxy.tcp_port)
+    assert await _w12_wait(lambda: proxy.active_clients == 1), "proxy did not start the client session"
+    return reader, writer
+
+
+async def _w12_close(proxy, writer) -> None:
+    writer.close()
+    try:
+        await writer.wait_closed()
+    except (ConnectionError, OSError):
+        pass
+    assert await _w12_wait(lambda: proxy.active_clients == 0 and proxy._client_writer is None), "session not torn down"
+
+
+async def _w12_read_eof(reader, timeout: float = 3.0) -> bytes:
+    """Everything the peer still delivers until it closes the connection (b'' == closed without a byte)."""
+    out = bytearray()
+    while True:
+        try:
+            chunk = await asyncio.wait_for(reader.read(65536), timeout)
+        except asyncio.TimeoutError:                        # NB: a subclass of OSError - must not pass for "closed"
+            raise AssertionError(f"peer did not close the connection within {timeout} s ({len(out)} B received)") from None
+        except (ConnectionError, OSError):
+            break
+        if not chunk:
+            break
+        out.extend(chunk)
+    return bytes(out)
+
+
+def _w12_live_reply(n: int = 134) -> bytes:
+    return bytes([0x00]) + bytes(SimulatedSpeeduinoECU()._build_live_bytes())[:n]
+
+
+def test_w12_proxy_transparency_fuzz() -> None:
+    import random
+    import struct as _st
+
+    rnd = random.Random(0x12C0FFEE)
+    live_frame = encode_crc_frame(_w12_live_reply())
+    mark = b"\x7e<END-OF-STREAM>\x7e"
+
+    def stream(n_target: int) -> bytes:
+        out = bytearray()
+        while len(out) < n_target:
+            k = rnd.random()
+            if k < 0.20:
+                out += encode_crc_frame(b"A")
+            elif k < 0.40:
+                out += encode_crc_frame(b"r\x00\x30" + _st.pack("<HH", 0, 134))
+            elif k < 0.55:
+                out += live_frame
+            elif k < 0.65:
+                out += encode_crc_frame(b"M\x00\x02" + _st.pack("<HH", rnd.randrange(200), 16) + rnd.randbytes(16))
+            elif k < 0.75:
+                out += encode_crc_frame(bytes([0x00]) + rnd.randbytes(rnd.randrange(1, 300)))
+            elif k < 0.80:
+                out += b"\x00" * rnd.randrange(1, 40) + b"\xff" * rnd.randrange(1, 40)
+            else:
+                out += rnd.randbytes(rnd.randrange(1, 400))
+        return bytes(out[:n_target])
+
+    def pieces(data: bytes):
+        pos = 0
+        while pos < len(data):
+            n = rnd.choice((1, 1, 2, 3, 7, 16, 64, 141, 500, 4096, 6000))
+            yield data[pos:pos + n]
+            pos += n
+
+    async def run_serial() -> None:
+        with _W12SerialPatch() as sp:
+            samples = []
+            proxy = SerialTCPProxy(port="fake://w12-ecu", tcp_port=0, on_sample=samples.append)
+            await proxy.start()
+            fake = sp.fakes[0]
+            total = 0
+            try:
+                for idx in range(200):
+                    a = stream(1 if idx == 0 else (5000 if idx == 1 else rnd.randint(1, 5000)))     # TunerStudio -> ECU
+                    b = stream(5000 if idx == 0 else (1 if idx == 1 else rnd.randint(1, 5000)))     # ECU -> TunerStudio
+                    w0 = len(fake.written)
+                    reader, writer = await _w12_connect(proxy)
+
+                    async def send_a():
+                        for pc in pieces(a):
+                            writer.write(pc)
+                            if rnd.random() < 0.5:
+                                await writer.drain()
+                            if rnd.random() < 0.2:
+                                await asyncio.sleep(0)
+                        await writer.drain()
+
+                    async def inject_b():
+                        for pc in pieces(b):
+                            fake.inject(pc)
+                            if rnd.random() < 0.3:
+                                await asyncio.sleep(0)
+                        fake.inject(mark)
+
+                    async def recv_b():
+                        return await asyncio.wait_for(reader.readexactly(len(b) + len(mark)), 10.0)
+
+                    _, _, got = await asyncio.gather(send_a(), inject_b(), recv_b())
+                    assert got == b + mark, f"session {idx}: ECU -> TS stream altered ({len(got)} B)"
+                    assert await _w12_wait(lambda: len(fake.written) - w0 >= len(a)), f"session {idx}: TS -> ECU bytes missing"
+                    assert bytes(fake.written[w0:]) == a, f"session {idx}: TS -> ECU stream altered"
+                    await _w12_close(proxy, writer)
+                    assert bytes(fake.written[w0:]) == a, f"session {idx}: bytes written to the ECU at teardown"
+                    total += len(a) + len(b) + len(mark)
+                assert proxy.bytes_forwarded == total, (proxy.bytes_forwarded, total)
+                assert fake.overlaps == 0, "two threads used the serial port at the same time"
+                assert fake.resets == 200 and proxy.rejected_clients == 0 and proxy.last_error is None
+                assert len(samples) > 0, "the sniffer was not active during the transparency run"
+            finally:
+                await proxy.stop()
+            assert fake.is_open is False and fake.io_after_close == 0
+
+    async def run_simulator() -> None:
+        # Simulator path: whatever the fragmentation, the client gets exactly the replies of an ECU fed frame by frame.
+        ecu = SimulatedSpeeduinoECU()
+        twin = SimulatedSpeeduinoECU()
+        proxy = SerialTCPProxy(port="sim://m52", tcp_port=0, sim_ecu=ecu)
+        await proxy.start()
+        try:
+            for _ in range(30):
+                frames = []
+                for _n in range(rnd.randint(1, 12)):
+                    k = rnd.random()
+                    if k < 0.3:
+                        frames.append(encode_crc_frame(b"Q"))
+                    elif k < 0.5:
+                        frames.append(encode_crc_frame(b"S"))
+                    elif k < 0.8:
+                        pg = rnd.choice((2, 3, 7, 15))
+                        frames.append(encode_crc_frame(b"p\x00" + bytes([pg]) + _st.pack("<HH", rnd.randrange(64), rnd.randrange(1, 64))))
+                    else:
+                        frames.append(encode_crc_frame(b"M\x00\x02" + _st.pack("<HH", rnd.randrange(200), 8) + rnd.randbytes(8)))
+                expect = b"".join(twin.exchange_frame(f) for f in frames)
+                reader, writer = await _w12_connect(proxy)
+                for pc in pieces(b"".join(frames)):
+                    writer.write(pc)
+                    await writer.drain()
+                    if rnd.random() < 0.3:
+                        await asyncio.sleep(0)
+                expect += twin.exchange_frame(encode_crc_frame(b"C"))          # end marker: nothing may sit in front of it
+                writer.write(encode_crc_frame(b"C"))
+                await writer.drain()
+                got = await asyncio.wait_for(reader.readexactly(len(expect)), 5.0)
+                assert got == expect
+                await _w12_close(proxy, writer)
+            assert bytes(ecu.page2_ram) == bytes(twin.page2_ram) and ecu.ram_write_count == twin.ram_write_count
+        finally:
+            await proxy.stop()
+
+    asyncio.run(run_serial())
+    asyncio.run(run_simulator())
+    print("[PASS] W12-T1: 200 fuzzed sessions (frames + garbage, 1..5000 B, random fragmentation both ways, sniffer on): byte-exact both directions; simulator path too")
+
+
+def test_w12_proxy_exclusive_client_and_stale_bytes() -> None:
+    import socket as _socket
+    import struct as _st
+
+    q_frame = encode_crc_frame(b"Q")
+    q_reply = encode_crc_frame(b"\x00speeduino 202501")
+    burn = encode_crc_frame(b"b\x00\x02")
+    write = encode_crc_frame(b"M\x00\x02" + _st.pack("<HH", 0, 8) + b"\x99" * 8)
+
+    async def run_serial() -> None:
+        with _W12SerialPatch() as sp:
+            proxy = SerialTCPProxy(port="fake://w12-ecu", tcp_port=0)
+            await proxy.start()
+            fake = sp.fakes[0]
+            try:
+                assert all(s.getsockname()[0] in ("127.0.0.1", "::1") for s in proxy._server.sockets)
+                # W12-T3 (first session): bytes that reached the port before anybody connected
+                fake.inject(b"STALE-BEFORE-THE-FIRST-CLIENT")
+                r1, w1 = await _w12_connect(proxy)
+                assert fake.resets == 1 and fake.pending() == 0
+                sock = proxy._client_writer.get_extra_info("socket")
+                assert sock.getsockopt(_socket.IPPROTO_TCP, _socket.TCP_NODELAY) != 0, "TCP_NODELAY not set (X7)"
+                w1.write(b"first-1")
+                await w1.drain()
+                fake.inject(b"ecu-1")
+                assert await asyncio.wait_for(r1.readexactly(5), 2.0) == b"ecu-1"
+                assert await _w12_wait(lambda: bytes(fake.written) == b"first-1")
+
+                # W12-T2: a second client while the first one is being served
+                resets0 = fake.resets
+
+                def proxy_tasks():
+                    return [t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()]
+
+                assert len(proxy_tasks()) == 2, f"expected one client handler + one serial pump, found {proxy_tasks()}"
+                for n in range(1, 4):
+                    r2, w2 = await asyncio.open_connection("127.0.0.1", proxy.tcp_port)
+                    try:
+                        w2.write(write + burn)                    # the worst it could try: RAM write + EEPROM burn
+                        await w2.drain()
+                    except (ConnectionError, OSError):
+                        pass
+                    fake.inject(b"ecu-%d!" % n)                  # ECU bytes while the intruder is (briefly) connected
+                    assert await _w12_read_eof(r2, 2.0) == b"", "second client was served / received ECU bytes"
+                    assert await _w12_wait(lambda: proxy.rejected_clients == n)
+                    w2.close()
+                    assert await asyncio.wait_for(r1.readexactly(6), 2.0) == b"ecu-%d!" % n     # all of it went to client 1
+                    assert proxy.active_clients == 1
+                w1.write(b"first-2")
+                await w1.drain()
+                assert await _w12_wait(lambda: bytes(fake.written) == b"first-1first-2")
+                await asyncio.sleep(0.05)
+                assert bytes(fake.written) == b"first-1first-2", "bytes of a rejected client reached the serial port"
+                assert len(proxy_tasks()) == 2, f"a rejected client left a task / a second serial reader behind: {proxy_tasks()}"
+                assert fake.resets == resets0 and fake.overlaps == 0, "a rejected client touched the serial port"
+
+                # W12-T3: late ECU bytes between two sessions
+                await _w12_close(proxy, w1)
+                await asyncio.sleep(0.03)                         # let a read that was already in flight finish
+                reads0 = fake.read_calls
+                stale = encode_crc_frame(bytes([0x00]) + bytes(range(64))) + b"\xaa\xbb late bytes"
+                fake.inject(stale)
+                await asyncio.sleep(0.06)
+                assert fake.pending() == len(stale) and fake.read_calls == reads0, "the port is being read with no client connected"
+                r3, w3 = await _w12_connect(proxy)
+                assert fake.resets == resets0 + 1 and fake.pending() == 0
+                fake.on_write = lambda d: q_reply if d == q_frame else b""
+                w3.write(q_frame)
+                await w3.drain()
+                first = await asyncio.wait_for(r3.readexactly(len(q_reply)), 2.0)
+                assert first == q_reply, "bytes received from the ECU before the session were handed to the new client"
+                fake.inject(b"<mark>")
+                assert await asyncio.wait_for(r3.readexactly(6), 2.0) == b"<mark>"
+                await _w12_close(proxy, w3)
+                assert proxy.rejected_clients == 3
+            finally:
+                await proxy.stop()
+
+    async def run_simulator() -> None:
+        ecu = SimulatedSpeeduinoECU()
+        proxy = SerialTCPProxy(port="sim://m52", tcp_port=0, sim_ecu=ecu)
+        await proxy.start()
+        try:
+            r1, w1 = await _w12_connect(proxy)
+            w1.write(q_frame)
+            await w1.drain()
+            assert await asyncio.wait_for(r1.readexactly(len(q_reply)), 2.0) == q_reply
+            ram0 = bytes(ecu.page2_ram)
+            r2, w2 = await asyncio.open_connection("127.0.0.1", proxy.tcp_port)
+            try:
+                w2.write(write + burn)
+                await w2.drain()
+            except (ConnectionError, OSError):
+                pass
+            assert await _w12_read_eof(r2, 2.0) == b""
+            w2.close()
+            assert await _w12_wait(lambda: proxy.rejected_clients == 1)
+            await asyncio.sleep(0.03)
+            assert ecu.ram_write_count == 0 and ecu.burn_count == 0 and bytes(ecu.page2_ram) == ram0, "rejected client wrote to the ECU"
+            # half a frame left behind by client 1 must not be glued to the first frame of the next client
+            w1.write(write[:9])
+            await w1.drain()
+            await asyncio.sleep(0.02)
+            await _w12_close(proxy, w1)
+            r3, w3 = await _w12_connect(proxy)
+            w3.write(q_frame)
+            await w3.drain()
+            assert await asyncio.wait_for(r3.readexactly(len(q_reply)), 2.0) == q_reply
+            assert ecu.ram_write_count == 0
+            await _w12_close(proxy, w3)
+        finally:
+            await proxy.stop()
+
+    asyncio.run(run_serial())
+    asyncio.run(run_simulator())
+    print("[PASS] W12-T2/T3: one client at a time (intruders closed, not a byte to/from the port), stale ECU bytes flushed at session start, no reader without a client")
+
+
+def test_w12_proxy_stop_is_bounded() -> None:
+    import socket as _socket
+    import threading as _th
+    import time as _time
+
+    import serial as _serial
+
+    async def scenario(kind: str) -> float:
+        with _W12SerialPatch() as sp:
+            proxy = SerialTCPProxy(port="fake://w12-ecu", tcp_port=0)
+            await proxy.start()
+            fake = sp.fakes[0]
+            port = proxy.tcp_port
+            helpers = []
+            reader = writer = None
+            if kind == "hung_serial":
+                fake.hang_read = _th.Event()
+            if kind != "no_client":
+                if kind == "client_not_reading":
+                    sock = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+                    sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_RCVBUF, 4096)
+                    sock.setblocking(False)
+                    await asyncio.get_running_loop().sock_connect(sock, ("127.0.0.1", port))
+                    reader, writer = await asyncio.open_connection(sock=sock)
+                    assert await _w12_wait(lambda: proxy.active_clients == 1)
+                else:
+                    reader, writer = await _w12_connect(proxy)
+            client_task = proxy._client_task
+
+            if kind == "active":
+                async def chatter():
+                    try:
+                        while True:
+                            writer.write(b"\x55" * 256)
+                            await writer.drain()
+                            fake.inject(b"\xaa" * 256)
+                            await asyncio.sleep(0.001)
+                    except (ConnectionError, OSError):
+                        pass
+
+                async def drainer():
+                    try:
+                        while await reader.read(65536):
+                            pass
+                    except (ConnectionError, OSError):
+                        pass
+
+                helpers = [asyncio.create_task(chatter()), asyncio.create_task(drainer())]
+                assert await _w12_wait(lambda: len(fake.written) > 4096 and proxy.bytes_forwarded > 16384)
+            elif kind == "client_not_reading":
+                fake.inject(bytes(32 * 1024 * 1024))             # the client never reads: TCP buffers fill up
+                assert await _w12_wait(lambda: fake.pending() == 0, 10.0)
+                await asyncio.sleep(0.1)
+                assert proxy._client_writer.transport.get_write_buffer_size() > 0, "scenario not reached: nothing is stuck"
+            elif kind == "dead_serial":
+                fake.fail_read = _serial.SerialException("device disconnected")
+                assert await _w12_wait(lambda: proxy.last_error is not None)
+            elif kind == "hung_serial":
+                assert await _w12_wait(lambda: fake.read_calls >= 1)     # the pump is stuck inside read(), holding the port
+                writer.write(b"queued behind the hung read")
+                await writer.drain()
+                await asyncio.sleep(0.05)
+
+            t0 = _time.monotonic()
+            await asyncio.wait_for(proxy.stop(), 8.0)                # the wait_for is only a safety net for the suite
+            took = _time.monotonic() - t0
+            assert took <= 5.0, f"stop() took {took:.2f} s with {kind}"
+            snapshot = (len(fake.written), fake.write_calls)
+            assert fake.is_open is False and proxy.is_running is False and proxy.active_clients == 0, kind
+            assert client_task is None or client_task.done(), f"{kind}: client task still alive after stop()"
+            if writer is not None:
+                for _ in range(20):                                  # the client keeps pushing after the stop
+                    try:
+                        writer.write(b"after-stop")
+                        await writer.drain()
+                    except (ConnectionError, OSError):
+                        break
+                    await asyncio.sleep(0.005)
+            await asyncio.sleep(0.15)
+            assert (len(fake.written), fake.write_calls) == snapshot, f"{kind}: serial written after stop()"
+            assert fake.io_after_close == 0, f"{kind}: closed port used again"
+            if kind == "hung_serial":
+                assert b"queued behind the hung read" not in bytes(fake.written)
+            try:
+                _r, _w = await asyncio.open_connection("127.0.0.1", port)
+                _w.close()
+                refused = False
+            except ConnectionRefusedError:
+                refused = True
+            assert refused, f"{kind}: the proxy port still accepts connections after stop()"
+            for h in helpers:
+                h.cancel()
+            await asyncio.gather(*helpers, return_exceptions=True)
+            if writer is not None:
+                writer.close()
+            await asyncio.sleep(0.02)
+            orphans = [t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()]
+            assert orphans == [], f"{kind}: tasks left behind by stop(): {orphans}"
+            t0 = _time.monotonic()
+            await asyncio.wait_for(proxy.stop(), 8.0)                # idempotent
+            assert _time.monotonic() - t0 < 5.0
+            if kind == "active":                                     # start() after stop() gives a working proxy again
+                await proxy.start()
+                fake2 = sp.fakes[1]
+                r, w = await _w12_connect(proxy)
+                w.write(b"again")
+                await w.drain()
+                fake2.inject(b"alive")
+                assert await asyncio.wait_for(r.readexactly(5), 2.0) == b"alive"
+                assert await _w12_wait(lambda: bytes(fake2.written) == b"again")
+                await asyncio.wait_for(proxy.stop(), 8.0)
+                assert fake2.is_open is False and await _w12_read_eof(r, 2.0) == b""
+                w.close()
+            return took
+
+    times = {}
+    for kind in ("no_client", "idle", "active", "client_not_reading", "dead_serial", "hung_serial"):
+        times[kind] = asyncio.run(scenario(kind))
+    print("[PASS] W12-T4: stop() bounded (<= 5 s) with no client / idle / active / client not reading / dead serial / hung read: "
+          + ", ".join(f"{k} {v:.2f}s" for k, v in times.items()) + "; no write, task or accept afterwards")
+
+
+def test_w12_proxy_serial_fault_handling() -> None:
+    import socket as _socket
+    import time as _time
+
+    import serial as _serial
+
+    async def driver_case(where: str, exc: BaseException) -> None:
+        with _W12SerialPatch() as sp:
+            errs = []
+            proxy = SerialTCPProxy(port="fake://w12-ecu", tcp_port=0, on_error=errs.append)
+            await proxy.start()
+            fake = sp.fakes[0]
+            try:
+                if where == "session_start":
+                    fake.fail_reset = exc
+                    reader, writer = await asyncio.open_connection("127.0.0.1", proxy.tcp_port)
+                else:
+                    reader, writer = await _w12_connect(proxy)
+                    writer.write(b"ping")
+                    await writer.drain()
+                    fake.inject(b"pong")
+                    assert await asyncio.wait_for(reader.readexactly(4), 2.0) == b"pong"
+                    assert await _w12_wait(lambda: bytes(fake.written) == b"ping")
+                    assert proxy.last_error is None and proxy.is_running and errs == []
+                    if where in ("read", "both"):
+                        fake.fail_read = exc
+                    if where in ("write", "both"):
+                        fake.fail_write = exc
+                        writer.write(b"lost")
+                        await writer.drain()
+                assert await _w12_read_eof(reader, 3.0) == b"", f"{where}: client session not closed"
+                assert await _w12_wait(lambda: proxy.active_clients == 0 and proxy.last_error is not None), where
+                assert proxy.last_error == f"ECU serial lost: {type(exc).__name__}: {exc}", proxy.last_error
+                assert errs == [proxy.last_error], f"{where}: on_error called {len(errs)}x"
+                assert proxy.is_running is False
+                writer.close()
+                # Nothing touches the port any more, later clients are refused, nothing is reopened.
+                await asyncio.sleep(0.05)
+                io0 = (fake.read_calls, fake.write_calls, fake.resets, bytes(fake.written))
+                r2, w2 = await asyncio.open_connection("127.0.0.1", proxy.tcp_port)
+                try:
+                    w2.write(b"anybody there?")
+                    await w2.drain()
+                except (ConnectionError, OSError):
+                    pass
+                assert await _w12_read_eof(r2, 2.0) == b""
+                w2.close()
+                assert await _w12_wait(lambda: proxy.rejected_clients == 1)
+                await asyncio.sleep(0.05)
+                assert (fake.read_calls, fake.write_calls, fake.resets, bytes(fake.written)) == io0, f"{where}: port used after the fault"
+                assert len(errs) == 1 and len(sp.calls) == 1, "fault reported twice / serial port reopened automatically"
+            finally:
+                t0 = _time.monotonic()
+                await asyncio.wait_for(proxy.stop(), 8.0)
+                assert _time.monotonic() - t0 <= 5.0
+            assert fake.is_open is False and fake.io_after_close == 0
+
+    async def not_a_fault() -> None:
+        with _W12SerialPatch() as sp:
+            errs = []
+            proxy = SerialTCPProxy(port="fake://w12-ecu", tcp_port=0, on_error=errs.append)
+            await proxy.start()
+            fake = sp.fakes[0]
+            try:
+                reader, writer = await _w12_connect(proxy)
+                fake.fail_read_once = TimeoutError("timed out")     # a timeout is not a lost port
+                fake.inject(b"still-here")
+                assert await asyncio.wait_for(reader.readexactly(10), 2.0) == b"still-here"
+                assert proxy.last_error is None and errs == [] and proxy.is_running and proxy.active_clients == 1
+                await _w12_close(proxy, writer)
+            finally:
+                await proxy.stop()
+        # a callback that blows up does not take the proxy down with it
+        with _W12SerialPatch() as sp:
+            def boom(_msg):
+                raise RuntimeError("callback bug")
+
+            proxy = SerialTCPProxy(port="fake://w12-ecu", tcp_port=0, on_error=boom)
+            await proxy.start()
+            fake = sp.fakes[0]
+            try:
+                reader, writer = await _w12_connect(proxy)
+                fake.fail_read = _serial.SerialException("gone")
+                assert await _w12_read_eof(reader, 3.0) == b""
+                assert await _w12_wait(lambda: proxy.active_clients == 0)
+                assert proxy.last_error == "ECU serial lost: SerialException: gone"
+                writer.close()
+            finally:
+                await asyncio.wait_for(proxy.stop(), 8.0)
+            assert fake.is_open is False
+
+    for where, exc in (
+        ("read", _serial.SerialException("device reports readiness to read but returned no data")),
+        ("read", OSError(5, "Input/output error")),
+        ("write", _serial.SerialException("write failed: [Errno 6] Device not configured")),
+        ("write", OSError(19, "No such device")),
+        ("both", _serial.SerialException("device disconnected")),
+        ("session_start", _serial.SerialException("could not flush")),
+    ):
+        asyncio.run(driver_case(where, exc))
+    asyncio.run(not_a_fault())
+
+    # --- web_app in Mode 1 ---
+    def recv_all(sock, timeout=3.0) -> bytes:
+        sock.settimeout(timeout)
+        out = bytearray()
+        while True:
+            try:
+                chunk = sock.recv(65536)
+            except _socket.timeout:                         # NB: a subclass of OSError - must not pass for "closed"
+                raise AssertionError(f"proxy did not close the connection within {timeout} s") from None
+            except (ConnectionError, OSError):
+                break
+            if not chunk:
+                break
+            out.extend(chunk)
+        return bytes(out)
+
+    def recv_exact(sock, n, timeout=3.0) -> bytes:
+        sock.settimeout(timeout)
+        out = bytearray()
+        while len(out) < n:                                 # the proxy forwards as bytes arrive: 1 + 4 is as good as 5
+            chunk = sock.recv(n - len(out))
+            if not chunk:
+                break
+            out.extend(chunk)
+        return bytes(out)
+
+    old_port = controller.tcp_proxy_port
+    with _W12SerialPatch() as sp, TestClient(app) as tc:
+        controller.tcp_proxy_port = 0
+        try:
+            assert tc.post("/api/mode", json={"mode": 1}).status_code == 200
+            r = tc.post("/api/connect", json={"port": "fake://w12-web"})
+            assert r.status_code == 200, r.text
+            assert len(sp.fakes) == 1, "the web app did not open the port through the proxy module"
+            fake = sp.fakes[0]
+            st = tc.get("/api/status").json()
+            assert st["connected"] is True and st["mode"] == 1 and st["auto_burn"] is False
+            assert st["tcp_proxy"]["running"] is True and st["tcp_proxy"]["rejected_clients"] == 0 and st["tcp_proxy"]["last_error"] is None
+            assert controller.client is None, "Mode 1 must not create a Co-Pilot protocol client"
+            port = controller.proxy.tcp_port
+            ts = _socket.create_connection(("127.0.0.1", port), timeout=2.0)
+            assert _wait_until(lambda: tc.get("/api/status").json()["tcp_proxy"]["active_clients"] == 1)
+            ts.sendall(b"hello")
+            fake.inject(b"world")
+            assert recv_exact(ts, 5) == b"world" and _wait_until(lambda: bytes(fake.written) == b"hello")
+            intruder = _socket.create_connection(("127.0.0.1", port), timeout=2.0)
+            assert recv_all(intruder, 2.0) == b""
+            intruder.close()
+            assert tc.get("/api/status").json()["tcp_proxy"]["rejected_clients"] == 1
+            # USB cable pulled
+            fake.fail_read = _serial.SerialException("device disconnected")
+            assert _wait_until(lambda: controller.connected is False, timeout=3.0), "web app still 'connected' after the serial fault"
+            st = tc.get("/api/status").json()
+            assert st["connected"] is False and st["last_error"] == "ECU serial lost: SerialException: device disconnected", st["last_error"]
+            assert st["tcp_proxy"]["last_error"] == st["last_error"] and st["tcp_proxy"]["running"] is False
+            assert st["tcp_proxy"]["active_clients"] == 0 or _wait_until(lambda: tc.get("/api/status").json()["tcp_proxy"]["active_clients"] == 0)
+            assert recv_all(ts, 2.0) == b""
+            ts.close()
+            _time.sleep(0.3)
+            assert len(sp.calls) == 1 and bytes(fake.written) == b"hello", "port reopened / written by the Co-Pilot after the fault"
+            t0 = _time.monotonic()
+            assert tc.post("/api/disconnect").status_code == 200
+            assert _time.monotonic() - t0 < 5.0 and fake.is_open is False and controller.proxy is None
+
+            # X3: leaving Mode 1 with TunerStudio still connected does not hang (disconnect, mode switch, reconnect)
+            for how in ("disconnect", "mode", "reconnect"):
+                assert tc.post("/api/mode", json={"mode": 1}).status_code == 200
+                assert tc.post("/api/connect", json={"port": "fake://w12-web"}).status_code == 200
+                fk = sp.fakes[-1]
+                ts = _socket.create_connection(("127.0.0.1", controller.proxy.tcp_port), timeout=2.0)
+                assert _wait_until(lambda: controller.proxy.active_clients == 1)
+                ts.sendall(b"abc")
+                assert _wait_until(lambda: bytes(fk.written) == b"abc")
+                t0 = _time.monotonic()
+                if how == "disconnect":
+                    assert tc.post("/api/disconnect").status_code == 200
+                elif how == "mode":
+                    assert tc.post("/api/mode", json={"mode": 2}).status_code == 200
+                else:
+                    assert tc.post("/api/connect", json={"port": "fake://w12-web"}).status_code == 200
+                took = _time.monotonic() - t0
+                assert took < 5.0, f"{how} took {took:.2f} s with a TunerStudio client connected"
+                assert fk.is_open is False and recv_all(ts, 2.0) == b"" and bytes(fk.written) == b"abc"
+                ts.close()
+                assert tc.post("/api/disconnect").status_code == 200
+            assert all(f.is_open is False and f.io_after_close == 0 for f in sp.fakes)
+        finally:
+            tc.post("/api/disconnect")
+            controller.tcp_proxy_port = old_port
+            tc.post("/api/mode", json={"mode": 2})
+    print("[PASS] W12-T5: serial fault (read / write / flush) ends the session, last_error + on_error exactly once, no reopen; "
+          "web Mode 1 goes disconnected; disconnect / mode switch never hang with a client attached")
+
+
+def test_w12_sniffer_resync_and_pairing() -> None:
+    import random
+    import struct as _st
+    import time as _time
+
+    from copilot.serial_tcp_proxy import MAX_SNIFF_BUF, _CRCSniffer
+    from copilot.speeduino_protocol import decode_live_data
+
+    assert MAX_SNIFF_BUF == 16384
+    live134 = _w12_live_reply(134)
+    live130 = _w12_live_reply(130)
+    truth = decode_live_data(live134[1:], t_sec=0.0)
+    assert truth.rpm > 0
+    req_a = encode_crc_frame(b"A")
+
+    def req_r(offset=0, length=134, sub=0x30) -> bytes:
+        return encode_crc_frame(b"r\x00" + bytes([sub]) + _st.pack("<HH", offset, length))
+
+    def req_p(length: int) -> bytes:
+        return encode_crc_frame(b"p\x00\x02" + _st.pack("<HH", 0, length))
+
+    def resp(payload: bytes) -> bytes:
+        return encode_crc_frame(payload)
+
+    def sniff():
+        out = []
+        return _CRCSniffer(on_sample=out.append), out
+
+    def same(sample) -> bool:
+        return (sample.rpm, sample.map_kpa, sample.tps, sample.afr, sample.clt, sample.free_ram_bytes) == (
+            truth.rpm, truth.map_kpa, truth.tps, truth.afr, truth.clt, truth.free_ram_bytes)
+
+    # legitimate liveData, whatever the fragmentation
+    for request, reply in ((req_a, live134), (req_a, live130), (req_r(0, 134), live134), (req_r(0, 130), live130)):
+        for step in (1, 3, 4096):
+            sn, out = sniff()
+            wire_q, wire_a = request, resp(reply)
+            for i in range(0, len(wire_q), step):
+                sn.feed_client_tx(wire_q[i:i + step])
+            for i in range(0, len(wire_a), step):
+                sn.feed_ecu_rx(wire_a[i:i + step])
+            assert len(out) == 1, (len(reply), step)
+            if len(reply) == 135:
+                assert same(out[0])
+
+    # X5: garbage, then a frame with a bad CRC that contains a valid frame; the valid one is not swallowed.
+    # The noise bytes are >= 0x11 so that no two of them look like a frame header (length <= 4096) the parser would
+    # have to wait for; that case is exercised right below.
+    rnd = random.Random(12)
+
+    def noise(n: int) -> bytes:
+        return bytes(rnd.randrange(0x11, 256) for _ in range(n))
+
+    for side in ("ecu", "client", "both"):
+        sn, out = sniff()
+        good_resp = resp(live134)
+        good_req = req_a
+        bad_wrapper_resp = _st.pack(">H", 20 + len(good_resp)) + noise(20) + good_resp + b"\xde\xad\xbe\xef"
+        bad_wrapper_req = _st.pack(">H", 9 + len(good_req)) + noise(9) + good_req + b"\xde\xad\xbe\xef"
+        sn.feed_client_tx((noise(37) + bad_wrapper_req) if side in ("client", "both") else good_req)
+        sn.feed_ecu_rx((noise(53) + bad_wrapper_resp) if side in ("ecu", "both") else good_resp)
+        assert len(out) == 1 and same(out[0]), f"{side}: valid frame inside a corrupted one was lost"
+        sn.feed_client_tx(req_r())
+        sn.feed_ecu_rx(resp(live134))
+        assert len(out) == 2, f"{side}: sniffer did not stay in sync"
+    # A bogus header announcing up to 4096 bytes delays the frames behind it, it does not lose them.
+    for bogus in (b"\x0f\xff", b"\x10\x00", b"\x00\x09", b"\x07" + noise(1)):
+        sn, out = sniff()
+        for _ in range(31):
+            sn.feed_client_tx(req_r())
+        sn.feed_ecu_rx(bogus)
+        for _ in range(31):                                 # 31 x 141 B = 4371 B > the 4102 B the bogus frame can claim
+            sn.feed_ecu_rx(resp(live134))
+        assert len(out) == 31 and all(same(x) for x in out), f"frames behind bogus header {bogus.hex()} lost: {len(out)}/31"
+
+    # X6: nothing but a liveData reply of the right length to a liveData request is decoded
+    def run(pairs) -> int:
+        sn, out = sniff()
+        for q, a in pairs:
+            if q is not None:
+                sn.feed_client_tx(q)
+            if a is not None:
+                sn.feed_ecu_rx(a)
+        assert all(same(s) for s in out), "a sample that is not the liveData block was emitted"
+        return len(out)
+
+    big_ok = bytes([0x00]) + bytes(range(256)) * 2
+    assert run([(None, resp(live134))]) == 0                                      # reply with no request pending
+    assert run([(None, resp(live134)), (req_a, resp(live134))]) == 1
+    for n in (131, 132, 135, 200, 201, 252, 257):                                 # page data after a request that got no reply
+        for lost in (req_a, req_r(0, 134), req_r(0, 130)):
+            # Not asserted (design limit of FIFO pairing without sequence numbers, spec 3.2 item 2): a page reply whose
+            # length is EXACTLY that of the liveData block the unanswered request asked for cannot be told apart.
+            same_length = (lost == req_a and n in (131, 135)) or (lost == req_r(0, 134) and n == 135) or (lost == req_r(0, 130) and n == 131)
+            if same_length:
+                continue
+            got = run([(lost, None), (req_p(n - 1), resp(big_ok[:n]))])
+            assert got == 0, f"{n}-byte page reply paired with an unanswered liveData request was decoded as telemetry"
+    assert run([(req_a, None), (req_p(200), resp(big_ok[:201])), (req_r(), resp(live134)), (req_r(), resp(live134))]) == 1
+    for q, a in (
+        (req_r(4, 130), resp(live130)),                 # offset != 0
+        (req_r(1, 133), resp(live134[:134])),
+        (req_r(0, 100), resp(live134[:101])),           # partial block
+        (req_r(0, 133), resp(live134[:134])),
+        (req_r(0, 135), resp(live134 + b"\x00")),
+        (req_r(0, 131), resp(live134[:132])),
+        (req_r(0, 134), resp(live130)),                 # length asked != length answered
+        (req_r(0, 130), resp(live134)),
+        (req_r(0, 134, sub=0x31), resp(live134)),       # not the output-channels sub command
+        (req_r(0, 134), resp(bytes([0x84]) + live134[1:])),   # error return code
+        (req_r(0, 134), resp(bytes([0x84]))),
+        (req_a, resp(live134[:132])),
+        (req_a, resp(live134 + b"\x00\x00")),
+        (req_a, resp(bytes([0x80]) + live134[1:])),
+        (req_p(134), resp(live134)),                    # a page read that happens to be 135 bytes long
+        (req_p(130), resp(live130)),
+        (encode_crc_frame(b"p\x00\x30" + _st.pack("<HH", 0, 134)), resp(live134)),    # 7-byte commands that only look like it
+        (encode_crc_frame(b"M\x00\x30" + _st.pack("<HH", 0, 134)), resp(live134)),
+        (encode_crc_frame(b"d\x00\x30" + _st.pack("<HH", 0, 130)), resp(live130)),
+        (encode_crc_frame(b"Q"), resp(live134)),
+        (encode_crc_frame(b"AA"), resp(live134)),
+        (encode_crc_frame(b"r\x00\x30\x00\x00"), resp(live134)),
+    ):
+        assert run([(q, a)]) == 0, (q[:12], len(a))
+    # a consumer that raises never stops the sniffer (nor, in the proxy, the forwarding)
+    calls = []
+
+    def bad_consumer(sample):
+        calls.append(sample)
+        raise RuntimeError("consumer bug")
+
+    sn = _CRCSniffer(on_sample=bad_consumer)
+    for _ in range(3):
+        sn.feed_client_tx(req_a)
+        sn.feed_ecu_rx(resp(live134))
+    assert len(calls) == 3
+    sn = _CRCSniffer(on_sample=None)
+    sn.feed_client_tx(req_a)
+    sn.feed_ecu_rx(resp(live134))
+
+    # buffers stay <= 16 KiB under 10 MB of garbage (5 MB each way; small chunks, big chunks, pathological patterns)
+    sn, out = sniff()
+    append_bounded = sn._append_bounded
+    peak = [0]
+
+    def watched_append(buf, data):                           # size of the buffer the parser is handed after each chunk
+        append_bounded(buf, data)
+        peak[0] = max(peak[0], len(buf))
+
+    sn._append_bounded = watched_append
+    t0 = _time.monotonic()
+    fed = 0
+    worst = 0
+    patterns = (b"\x0f\xff", b"\x00\x01", b"\x10\x00", b"\x00", b"\xff")
+    while fed < 10 * 1024 * 1024:
+        k = rnd.random()
+        if k < 0.88:
+            chunk = rnd.randbytes(rnd.randint(1, 4096))
+        elif k < 0.93:
+            chunk = b"\x0f\xff" + rnd.randbytes(rnd.randint(12000, 16384))   # lands on top of a pending bogus frame
+        elif k < 0.97:
+            chunk = rnd.randbytes(rnd.randint(16385, 70000))
+        else:
+            chunk = rnd.choice(patterns) * rnd.randint(1, 600)
+        (sn.feed_client_tx if (fed // 4096) % 2 == 0 else sn.feed_ecu_rx)(chunk)
+        fed += len(chunk)
+        worst = max(worst, len(sn._req_buf), len(sn._resp_buf), peak[0])
+        assert worst <= MAX_SNIFF_BUF, f"sniffer buffer grew to {worst} B"
+        assert len(sn._pending_cmds) <= 64
+    garbage_s = _time.monotonic() - t0
+    assert out == [], "garbage produced telemetry samples"
+    # ... and it finds the frames again afterwards: each side may still hold one bogus "frame" of up to 4102 bytes, so
+    # give both sides more than that (350 requests = 4550 B), then every further exchange must yield its sample.
+    for _ in range(350):
+        sn.feed_client_tx(req_r())
+        sn.feed_ecu_rx(resp(live134))
+    n_before = len(out)
+    for _ in range(100):
+        sn.feed_client_tx(req_r())
+        sn.feed_ecu_rx(resp(live134))
+    assert len(out) - n_before == 100, f"sniffer did not resynchronise after garbage ({len(out) - n_before} samples of 100)"
+    assert all(same(s) for s in out[n_before:])
+    print(f"[PASS] W12-T6: sniffer slides over bad CRC / garbage, decodes only length-matched liveData replies to liveData requests, "
+          f"buffers <= {worst} B over 10 MB of garbage ({garbage_s:.1f} s)")
+
+
+def test_w12_loopback_only_and_mode1_is_passive() -> None:
+    import socket as _socket
+    import time as _time
+
+    # --- W12-T7: loopback only ---
+    with _W12SerialPatch() as sp:
+        for host in ("0.0.0.0", "", "::", "192.168.0.10", "10.0.0.1", "example.org", "127.0.0.2", " 127.0.0.1", None):
+            _expect_raises(ValueError, SerialTCPProxy, port="fake://w12-ecu", tcp_port=0, host=host)
+        for host in ("127.0.0.1", "localhost"):
+            assert SerialTCPProxy(port="fake://w12-ecu", tcp_port=0, host=host).host == host
+        proxy = SerialTCPProxy(port="fake://w12-ecu", tcp_port=0)
+        proxy.host = "0.0.0.0"                                 # changed after construction: start() checks again ...
+        _expect_raises(ValueError, asyncio.run, proxy.start())
+        assert sp.calls == [], "... before the serial port is opened"
+
+    # --- W12-T8: with Mode 1 connected the Co-Pilot cannot write or burn anything ---
+    def hit_write_endpoints(tc):
+        refused = [
+            ("/api/ve/apply-ram", None),
+            ("/api/ve/burn", {"confirm": True}),
+            ("/api/tables/burn", {"confirm": True, "pages": [2, 3, 7, 15]}),
+            ("/api/tables/burn", {"confirm": True}),
+            ("/api/tables/edit-cell", {"table_id": "ve", "li": 3, "ri": 3, "value": 77}),
+            ("/api/tables/edit-cell", {"table_id": "ign", "li": 3, "ri": 3, "value": 20}),
+            ("/api/tables/edit-cell", {"table_id": "vvt", "li": 3, "ri": 3, "value": 40}),
+            ("/api/tables/edit-cell", {"table_id": "page15", "field": "itb_baro_switch_pct", "value": 88}),
+        ] + [("/api/tables/apply-ram", {"table_id": t}) for t in ("itb_switch", "nl_tps", "charge_temp", "xtau", "ego_delay", "ign", "vvt", "all_m52")]
+        for path, body in refused:
+            r = tc.post(path, json=body) if body is not None else tc.post(path)
+            assert r.status_code in (400, 409), f"Mode 1: {path} {body} -> HTTP {r.status_code} {r.text[:100]}"
+        # These do not write to the ECU in Mode 1 whatever they answer (local undo / a flag that only acts in Mode 2).
+        others = {}
+        for path, body in (("/api/ve/undo", None), ("/api/tables/undo", None),
+                           ("/api/live-auto-apply", {"enabled": True, "tables": ["ve", "ign", "vvt", "all_m52"], "interval_sec": 1.5})):
+            r = tc.post(path, json=body) if body is not None else tc.post(path)
+            assert r.status_code < 500, (path, r.status_code)
+            others[path] = r.status_code
+        return others
+
+    old_port = controller.tcp_proxy_port
+    with TestClient(app) as tc:
+        controller.tcp_proxy_port = 0
+        try:
+            assert tc.post("/api/mode", json={"mode": 1}).status_code == 200
+            assert tc.post("/api/connect", json={"port": "sim://m52"}).status_code == 200
+            ecu = controller.proxy.sim_ecu
+            st0 = tc.get("/api/status").json()
+            assert controller.client is None and st0["mode"] == 1
+
+            def image():
+                return (bytes(ecu.page2_ram), bytes(ecu.page3_ram), bytes(ecu.page7_ram), bytes(ecu.page15_ram),
+                        bytes(ecu.page2_eeprom), bytes(ecu.page3_eeprom), bytes(ecu.page7_eeprom), bytes(ecu.page15_eeprom))
+
+            before = image()
+            # a TunerStudio session reading liveData through the proxy, so that the Co-Pilot has samples to act on
+            ts = _socket.create_connection(("127.0.0.1", controller.proxy.tcp_port), timeout=2.0)
+            ts.settimeout(2.0)
+            for _ in range(30):
+                ts.sendall(encode_crc_frame(b"A"))
+                got = bytearray()
+                while len(got) < 141:
+                    got.extend(ts.recv(141 - len(got)))
+            assert _wait_until(lambda: controller.copilot.last_sample is not None), "the sniffer delivered no sample to the Co-Pilot"
+            others = hit_write_endpoints(tc)
+            _time.sleep(0.4)                                    # long enough for an (inert) auto-apply interval
+            assert ecu.ram_write_count == 0 and ecu.burn_count == 0 and image() == before, "Mode 1 changed the ECU"
+            st = tc.get("/api/status").json()
+            assert st["auto_burn"] is False
+            assert (st["burn_count"], st["ram_write_count"]) == (st0["burn_count"], st0["ram_write_count"]), "Mode 1 counted a write / burn"
+            ts.close()
+            assert tc.post("/api/disconnect").status_code == 200
+        finally:
+            tc.post("/api/disconnect")
+            controller.tcp_proxy_port = old_port
+
+    # Same on a (fake) serial port: every byte the port ever sees is a byte the TunerStudio client sent.
+    with _W12SerialPatch() as sp, TestClient(app) as tc:
+        controller.tcp_proxy_port = 0
+        try:
+            assert tc.post("/api/mode", json={"mode": 1}).status_code == 200
+            assert tc.post("/api/connect", json={"port": "fake://w12-web"}).status_code == 200
+            fake = sp.fakes[0]
+            hit_write_endpoints(tc)
+            _time.sleep(0.3)
+            assert bytes(fake.written) == b"" and fake.write_calls == 0, "the Co-Pilot wrote to the ECU in Mode 1"
+            assert fake.read_calls == 0 and fake.resets == 0, "the port is read / flushed without a TunerStudio client"
+            ts = _socket.create_connection(("127.0.0.1", controller.proxy.tcp_port), timeout=2.0)
+            assert _wait_until(lambda: controller.proxy.active_clients == 1)
+            ts.sendall(b"\x00\x01Q")
+            assert _wait_until(lambda: bytes(fake.written) == b"\x00\x01Q")
+            hit_write_endpoints(tc)
+            _time.sleep(0.3)
+            assert bytes(fake.written) == b"\x00\x01Q", "bytes other than the TunerStudio stream reached the ECU"
+            ts.close()
+            assert tc.post("/api/disconnect").status_code == 200 and fake.is_open is False
+        finally:
+            tc.post("/api/disconnect")
+            controller.tcp_proxy_port = old_port
+            tc.post("/api/mode", json={"mode": 2})
+    print(f"[PASS] W12-T7/T8: loopback bind only; Mode 1 write / burn endpoints -> 400/409 and the ECU never sees a Co-Pilot byte "
+          f"(undo / auto-apply flag answer {sorted(set(others.values()))} without touching the ECU)")
+
+
+def test_w12_r2_regression_fixes() -> None:
+    """Regression assertions for the 3 W12 red-team fixes (board #156):
+    1) Pre-session reset_input_buffer() runs off the asyncio event loop with a bounded lock/call timeout.
+    2) _CRCSniffer shares a proxy-scoped monotonic t0 so t_sec and safety alerts survive TS reconnects.
+    3) writer.drain() / writer.is_closing() failures in pump_serial_to_tcp abort the session (no client slot leak).
+    """
+    import socket as _socket
+    import struct as _st
+    import threading as _th
+    import time as _time
+
+    from copilot.serial_tcp_proxy import _CRCSniffer
+
+    # --- 1) Pre-session RX flush must not freeze the event loop when _ser_lock or reset_input_buffer() hangs ---
+    async def flush_lock_timeout_and_stop(call_stop_early: bool) -> None:
+        with _W12SerialPatch() as sp:
+            errs = []
+            proxy = SerialTCPProxy(port="fake://w12-hang", tcp_port=0, on_error=errs.append)
+            await proxy.start()
+            fake = sp.fakes[0]
+            try:
+                fake.hang_read = _th.Event()
+                r1, w1 = await _w12_connect(proxy)
+                assert await _w12_wait(lambda: fake.read_calls >= 1)
+                w1.close()
+                try:
+                    await w1.wait_closed()
+                except (ConnectionError, OSError):
+                    pass
+                # Session 1 times out waiting on its hung pump (1 s) and releases the slot while the thread still holds _ser_lock.
+                assert await _w12_wait(lambda: proxy.active_clients == 0 and proxy._client_writer is None, timeout=3.0)
+                assert fake.resets == 1
+
+                r2, w2 = await asyncio.open_connection("127.0.0.1", proxy.tcp_port)
+                assert await _w12_wait(lambda: proxy._client_writer is not None, timeout=1.0)
+                assert proxy.active_clients == 0
+
+                # The asyncio event loop must stay responsive while _flush_rx waits for _ser_lock.
+                t0 = _time.monotonic()
+                await asyncio.sleep(0.05)
+                loop_dt = _time.monotonic() - t0
+                assert loop_dt < 0.35, f"event loop froze for {loop_dt:.2f} s during pre-session RX flush"
+
+                # A third client arriving during the pending flush is still rejected without touching the port.
+                r3, w3 = await asyncio.open_connection("127.0.0.1", proxy.tcp_port)
+                assert await _w12_read_eof(r3, 2.0) == b""
+                w3.close()
+                assert await _w12_wait(lambda: proxy.rejected_clients == 1)
+
+                if call_stop_early:
+                    t0 = _time.monotonic()
+                    await asyncio.wait_for(proxy.stop(), 5.0)
+                    took = _time.monotonic() - t0
+                    assert took <= 2.5, f"stop() took {took:.2f} s while reconnect flush waited on hung read"
+                    assert await _w12_read_eof(r2, 2.0) == b""
+                else:
+                    assert await _w12_read_eof(r2, 3.0) == b""
+                    assert await _w12_wait(
+                        lambda: proxy.active_clients == 0 and proxy._client_writer is None and proxy.last_error is not None,
+                        timeout=2.0,
+                    )
+                    assert proxy.is_running is False
+                    assert "TimeoutError" in proxy.last_error and "serial lock busy" in proxy.last_error and len(errs) == 1, (
+                        proxy.last_error, errs
+                    )
+                    assert fake.resets == 1, "reset_input_buffer() ran without holding _ser_lock"
+                    await asyncio.wait_for(proxy.stop(), 5.0)
+                w2.close()
+            finally:
+                if fake.hang_read is not None:
+                    fake.hang_read.set()
+                await asyncio.wait_for(proxy.stop(), 5.0)
+            assert fake.is_open is False and fake.io_after_close == 0
+
+    async def flush_hang_and_closed() -> None:
+        # 1c) reset_input_buffer() itself hangs -> event loop stays responsive and 1.5 s wait_for raises a serial fault.
+        with _W12SerialPatch() as sp:
+            errs = []
+            proxy = SerialTCPProxy(port="fake://w12-hreset", tcp_port=0, on_error=errs.append)
+            await proxy.start()
+            fake = sp.fakes[0]
+            try:
+                fake.hang_reset = _th.Event()
+                r1, w1 = await asyncio.open_connection("127.0.0.1", proxy.tcp_port)
+                assert await _w12_wait(lambda: proxy._client_writer is not None, timeout=1.0)
+                t0 = _time.monotonic()
+                await asyncio.sleep(0.05)
+                assert _time.monotonic() - t0 < 0.35, "event loop froze while reset_input_buffer() hung"
+                assert await _w12_read_eof(r1, 4.0) == b""
+                assert await _w12_wait(lambda: proxy.last_error is not None and proxy.active_clients == 0, timeout=2.0)
+                assert proxy.is_running is False and len(errs) == 1
+                w1.close()
+            finally:
+                if fake.hang_reset is not None:
+                    fake.hang_reset.set()
+                await asyncio.wait_for(proxy.stop(), 5.0)
+            assert fake.is_open is False and fake.io_after_close == 0
+
+        # 1d) Port already closed before _flush_rx runs -> session exits cleanly without reporting a bogus fault.
+        with _W12SerialPatch() as sp:
+            errs = []
+            proxy = SerialTCPProxy(port="fake://w12-closed", tcp_port=0, on_error=errs.append)
+            await proxy.start()
+            fake = sp.fakes[0]
+            try:
+                fake.is_open = False
+                r1, w1 = await asyncio.open_connection("127.0.0.1", proxy.tcp_port)
+                assert await _w12_read_eof(r1, 2.0) == b""
+                assert await _w12_wait(lambda: proxy.active_clients == 0 and proxy._client_writer is None)
+                assert errs == [] and proxy.last_error is None
+                w1.close()
+            finally:
+                await asyncio.wait_for(proxy.stop(), 5.0)
+            assert fake.io_after_close == 0
+
+    asyncio.run(flush_lock_timeout_and_stop(call_stop_early=False))
+    asyncio.run(flush_lock_timeout_and_stop(call_stop_early=True))
+    asyncio.run(flush_hang_and_closed())
+
+    # --- 2) Proxy-scoped monotonic t0 across TS reconnects (safety alerts and cutoff suppression stay active) ---
+    assert _CRCSniffer(on_sample=None, t0=0.0)._t0 == 0.0
+    req_a = encode_crc_frame(b"A")
+    req_r = encode_crc_frame(b"r\x00\x30" + _st.pack("<HH", 0, 134))
+
+    def alert_live_frame(dfco: bool) -> bytes:
+        buf = bytearray(SimulatedSpeeduinoECU()._build_live_bytes())[:134]
+        buf[1] = (buf[1] | (1 << 4)) if dfco else (buf[1] & ~(1 << 4))
+        _st.pack_into("<H", buf, 4, 60)          # map_kpa = 60
+        buf[7] = 148                             # clt = 108 C (> max_clt_alert_c)
+        buf[9] = 115                             # battery_v = 11.5 V (< min_battery_v)
+        buf[10] = 147                            # afr = 14.7
+        _st.pack_into("<H", buf, 14, 3000)       # rpm = 3000
+        buf[21] = 147                            # afr_target = 14.7
+        buf[25] = 40                             # tps = 20.0 %
+        _st.pack_into("<H", buf, 28, 180)        # free_ram_bytes = 180 (< 250)
+        buf[32] = 0x80                           # has_sync = True, no rev limits
+        _st.pack_into("<H", buf, 76, 3500)       # pw1_ms = 3.5 ms
+        buf[130] = 60                            # load = 60
+        buf[131] = 80                            # charge_temp = 40 C
+        return encode_crc_frame(bytes([0x00]) + bytes(buf))
+
+    async def monotonic_t0_checks() -> None:
+        # 2a) Real wall-clock t_sec across reconnects and stop/start on sim://
+        seen = []
+        proxy = SerialTCPProxy(port="sim://m52", tcp_port=0, on_sample=lambda s: seen.append(s.t_sec))
+        await proxy.start()
+        try:
+            r, w = await _w12_connect(proxy)
+            w.write(req_a)
+            await w.drain()
+            await asyncio.wait_for(r.readexactly(141), 2.0)
+            await _w12_close(proxy, w)
+            await asyncio.sleep(0.03)
+            r, w = await _w12_connect(proxy)
+            w.write(req_a)
+            await w.drain()
+            await asyncio.wait_for(r.readexactly(141), 2.0)
+            await _w12_close(proxy, w)
+        finally:
+            await proxy.stop()
+        await asyncio.sleep(0.02)
+        await proxy.start()
+        try:
+            r, w = await _w12_connect(proxy)
+            w.write(req_a)
+            await w.drain()
+            await asyncio.wait_for(r.readexactly(141), 2.0)
+            await _w12_close(proxy, w)
+        finally:
+            await proxy.stop()
+        assert len(seen) == 3 and seen[1] > seen[0] and seen[2] > seen[1], f"sim t_sec jumped backward: {seen}"
+
+        # 2b) Serial path: monotonic wall-clock t_sec across reconnects
+        seen.clear()
+        with _W12SerialPatch() as sp:
+            proxy = SerialTCPProxy(port="fake://w12-t0-wall", tcp_port=0, on_sample=lambda s: seen.append(s.t_sec))
+            await proxy.start()
+            fake = sp.fakes[0]
+            try:
+                live = encode_crc_frame(_w12_live_reply(134))
+                for _ in range(2):
+                    r, w = await _w12_connect(proxy)
+                    w.write(req_r)
+                    await w.drain()
+                    assert await _w12_wait(lambda: len(fake.written) >= len(req_r))
+                    fake.written.clear()
+                    fake.inject(live)
+                    await asyncio.wait_for(r.readexactly(141), 2.0)
+                    await _w12_close(proxy, w)
+                    await asyncio.sleep(0.03)
+            finally:
+                await proxy.stop()
+        assert len(seen) == 2 and seen[1] > seen[0], f"serial t_sec jumped backward: {seen}"
+
+        # 2c) End-to-end with M52TunerCoPilot: overheat / lowbatt / low_ram re-fire and cutoff suppression clears after reconnect
+        cp = M52TunerCoPilot()
+        with _W12SerialPatch() as sp:
+            proxy = SerialTCPProxy(port="fake://w12-t0-alerts", tcp_port=0, on_sample=cp.process_sample)
+            proxy._t0 -= 600.0
+            await proxy.start()
+            fake = sp.fakes[0]
+            try:
+                r, w = await _w12_connect(proxy)
+                w.write(req_a)
+                await w.drain()
+                assert await _w12_wait(lambda: len(fake.written) == len(req_a))
+                fake.inject(alert_live_frame(dfco=True))
+                await asyncio.wait_for(r.readexactly(141), 2.0)
+                await _w12_close(proxy, w)
+                assert cp.last_sample is not None and cp.last_sample.t_sec >= 599.0
+                for key in ("overheat", "lowbatt", "low_ram"):
+                    assert cp.voice.alert_keys.count(key) == 1, (key, cp.voice.alert_keys)
+                assert cp.in_cutoff_suppression is True
+
+                # Advance elapsed session time past all alert cooldowns (15/20/30 s) and cutoff holdoff, then reconnect.
+                proxy._t0 -= 35.0
+                r, w = await _w12_connect(proxy)
+                w.write(req_a)
+                await w.drain()
+                assert await _w12_wait(lambda: len(fake.written) == 2 * len(req_a))
+                fake.inject(alert_live_frame(dfco=False))
+                await asyncio.wait_for(r.readexactly(141), 2.0)
+                await _w12_close(proxy, w)
+                assert cp.last_sample.t_sec >= 634.0, f"t_sec reset on reconnect: {cp.last_sample.t_sec}"
+                for key in ("overheat", "lowbatt", "low_ram"):
+                    assert cp.voice.alert_keys.count(key) == 2, f"{key} stayed muted after reconnect: {cp.voice.alert_keys}"
+                assert cp.in_cutoff_suppression is False, "cutoff suppression stayed locked after reconnect"
+            finally:
+                await proxy.stop()
+
+    asyncio.run(monotonic_t0_checks())
+
+    # 2d) web_app Mode 1: t_sec remains monotonic across two TCP client reconnects on one connection
+    old_port = controller.tcp_proxy_port
+    with TestClient(app) as tc:
+        controller.tcp_proxy_port = 0
+        try:
+            assert tc.post("/api/mode", json={"mode": 1}).status_code == 200
+            assert tc.post("/api/connect", json={"port": "sim://m52"}).status_code == 200
+            times = []
+            for _ in range(2):
+                ts = _socket.create_connection(("127.0.0.1", controller.proxy.tcp_port), timeout=2.0)
+                ts.settimeout(2.0)
+                ts.sendall(req_a)
+                got = bytearray()
+                while len(got) < 141:
+                    got.extend(ts.recv(141 - len(got)))
+                ts.close()
+                assert _wait_until(lambda: controller.proxy.active_clients == 0 and controller.copilot.last_sample is not None)
+                times.append(controller.copilot.last_sample.t_sec)
+                _time.sleep(0.03)
+            assert times[1] > times[0], f"web Mode 1 t_sec jumped backward: {times}"
+        finally:
+            tc.post("/api/disconnect")
+            controller.tcp_proxy_port = old_port
+            tc.post("/api/mode", json={"mode": 2})
+
+    # --- 3) writer.drain() / writer.write() / writer.is_closing() failure in pump aborts the parked session ---
+    async def pump_write_failure_releases_slot(mode: str) -> None:
+        with _W12SerialPatch() as sp:
+            errs = []
+            proxy = SerialTCPProxy(port="fake://w12-drain", tcp_port=0, on_error=errs.append)
+            await proxy.start()
+            fake = sp.fakes[0]
+            try:
+                r1, w1 = await _w12_connect(proxy)
+                srv_writer = proxy._client_writer
+                client_task = proxy._client_task
+                if mode == "drain_conn_err":
+                    async def _bad_drain():
+                        raise ConnectionResetError("simulated half-open RST")
+                    srv_writer.drain = _bad_drain
+                elif mode == "drain_os_err":
+                    async def _bad_drain():
+                        raise OSError(5, "Input/output error")   # non-ConnectionError OSError (errno 32 instantiates BrokenPipeError)
+                    srv_writer.drain = _bad_drain
+                elif mode == "write_os_err":
+                    def _bad_write(_data):
+                        raise OSError(5, "Input/output error")
+                    srv_writer.write = _bad_write
+                else:  # is_closing
+                    srv_writer.is_closing = lambda: True
+
+                # Keep w1 open so _handle_client stays parked in reader.read(4096) unless _abort_session() cancels it.
+                fake.inject(b"ECU-PING")
+                assert await _w12_wait(
+                    lambda: client_task.done()
+                    and proxy.active_clients == 0
+                    and proxy._client_writer is None
+                    and proxy._client_task is None,
+                    timeout=2.0,
+                ), f"{mode}: client slot leaked with _handle_client parked in reader.read()"
+                assert proxy.is_running is True and proxy.last_error is None and errs == [], (mode, proxy.last_error)
+                await _w12_read_eof(r1, 2.0)
+                w1.close()
+
+                # A fresh TS client reconnects immediately and works without being rejected.
+                r2, w2 = await _w12_connect(proxy)
+                assert proxy.rejected_clients == 0 and proxy.active_clients == 1
+                w2.write(b"TS2")
+                await w2.drain()
+                assert await _w12_wait(lambda: bytes(fake.written) == b"TS2")
+                fake.inject(b"OK2")
+                assert await asyncio.wait_for(r2.readexactly(3), 2.0) == b"OK2"
+                await _w12_close(proxy, w2)
+                orphans = [t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()]
+                assert orphans == [], f"{mode}: orphan tasks {orphans}"
+            finally:
+                await asyncio.wait_for(proxy.stop(), 5.0)
+            assert fake.is_open is False and fake.io_after_close == 0
+
+    for mode in ("drain_conn_err", "drain_os_err", "write_os_err", "is_closing"):
+        asyncio.run(pump_write_failure_releases_slot(mode))
+
+    print("[PASS] W12-R2: off-loop bounded pre-session RX flush, monotonic proxy t0 (alerts + cutoff across reconnects), and pump write-failure slot release")
+
+
 if __name__ == "__main__":
     test_safety_alerts_and_cutoff_suppression()
     test_crc32_ram_clamp_snapshot_undo_and_manual_burn()
@@ -1546,4 +2910,11 @@ if __name__ == "__main__":
     test_w11_disconnect_detection_driver_and_web()
     test_w11_web_burn_endpoints_fail_closed()
     test_w11_verified_writes_keep_local_state_consistent()
+    test_w12_proxy_transparency_fuzz()
+    test_w12_proxy_exclusive_client_and_stale_bytes()
+    test_w12_proxy_stop_is_bounded()
+    test_w12_proxy_serial_fault_handling()
+    test_w12_sniffer_resync_and_pairing()
+    test_w12_loopback_only_and_mode1_is_passive()
+    test_w12_r2_regression_fixes()
     print("\nALL PHASE 2+ MULTI-TABLE CO-PILOT SUITE TESTS PASSED!")
