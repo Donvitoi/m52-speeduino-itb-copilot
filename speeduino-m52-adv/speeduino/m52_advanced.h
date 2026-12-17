@@ -42,6 +42,8 @@
 
 #define M52_TPS_LIMP_PCT2      6U         // 3.0 % limp TPS on latched fault in auto mode (> DFCO thr, << flood clear)
 #define M52_ITB_MIN_BAND       2U         // min blend half-band (1.0 % TPS): no hard SD<->AN step
+#define M52_CT_CLT_MAX_C       130        // CLT plausibility ceiling used by the charge-temp blend (deg C)
+#define M52_CT_MAX_RISE_C      30         // max charge-temp rise above IAT (deg C) at load <= 70 %
 
 /**
  * Exact 94-byte parameter block placed at offset 106 inside struct config15.
@@ -124,6 +126,8 @@ bool m52UseItbForIgnAndVvt(const struct m52_adv_config_t *cfg);
 bool m52RevHystEnabled(const struct m52_adv_config_t *cfg);
 int16_t m52CalcChargeTemp(const struct m52_adv_config_t *cfg, int16_t iatC, int16_t cltC,
                           uint16_t rpm, uint8_t loadPct);
+// Load proxy (0..100 %) for the charge-temp blend: ITB load when ITB fuel is active, else MAP/baro.
+uint8_t m52ChargeTempLoadPct(bool itbFuelActive, int16_t fuelLoad, uint16_t mapKpa, uint8_t baroKpa);
 uint16_t m52ApplyXTau(const struct m52_adv_config_t *cfg, uint16_t basePw_us,
                       int16_t cltC, uint16_t rpm, uint32_t nowMs);
 // X-Tau hook for PW(): feeds the wall-film model with the fuel ACTUALLY delivered this loop.

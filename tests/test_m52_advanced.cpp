@@ -2791,6 +2791,421 @@ static void runW04ItbLoadSuite() {
   testW4AvrParityPoints();
 }
 
+// =============================================================================================
+// w05_charge_temp_airden suite -- docs/specs/w05_charge_temp_airden.md section 7.1 (W5-T1..T11)
+// =============================================================================================
+
+// m52CalcChargeTemp() as on HEAD 92b6487 (pre-w05), regression oracle (valid for sensor-range inputs).
+static int headChargeTemp(const struct m52_adv_config_t *cfg, int iat, int clt, uint16_t rpm, int load) {
+  if (cfgErasedOrNull(cfg) || ((cfg->m52AdvFlags & M52_FLAG_CHARGE_TEMP) == 0U) ||
+      (cfg->ctRpmBins[5] <= cfg->ctRpmBins[0])) {
+    return iat;
+  }
+  const uint8_t rpm100 = (rpm >= 25500U) ? (uint8_t)255U : (uint8_t)(rpm / 100U);
+  int wLow  = m52InterpU8(rpm100, cfg->ctRpmBins, cfg->ctCltWeightLow, 6U);
+  int wHigh = m52InterpU8(rpm100, cfg->ctRpmBins, cfg->ctCltWeightHigh, 6U);
+  if (wLow > 100)  { wLow = 100; }
+  if (wHigh > 100) { wHigh = 100; }
+  if (load > 100)  { load = 100; }
+  int w;
+  if (load <= 25)      { w = wLow; }
+  else if (load >= 85) { w = wHigh; }
+  else                 { w = wLow + (((wHigh - wLow) * (load - 25)) / 60); }
+  int ct = iat + (((clt - iat) * w) / 100);
+  if (ct < -40) { ct = -40; }
+  if (ct > 150) { ct = 150; }
+  return ct;
+}
+
+// Independent model of the w05 SPEC (3.2b) in 64-bit maths, exposing the intermediate terms.
+struct M52CtSpec {
+  bool    bypass;
+  int     weight;
+  int     maxRise;
+  int64_t rise;        // after the cap
+  int     ct;
+};
+
+static M52CtSpec specChargeTemp(const struct m52_adv_config_t *cfg, int iat, int clt, uint32_t rpm, int load) {
+  M52CtSpec r;
+  std::memset(&r, 0, sizeof(r));
+  bool ok = !cfgErasedOrNull(cfg) && ((cfg->m52AdvFlags & M52_FLAG_CHARGE_TEMP) != 0U);
+  for (int i = 0; ok && (i < 5); i++) {
+    if (cfg->ctRpmBins[i + 1] <= cfg->ctRpmBins[i]) { ok = false; }
+  }
+  if (!ok) { r.bypass = true; r.ct = iat; return r; }
+  const uint8_t rpm100 = (rpm >= 25500U) ? (uint8_t)255U : (uint8_t)(rpm / 100U);
+  int wLow  = m52InterpU8(rpm100, cfg->ctRpmBins, cfg->ctCltWeightLow, 6U);
+  int wHigh = m52InterpU8(rpm100, cfg->ctRpmBins, cfg->ctCltWeightHigh, 6U);
+  if (wLow > 100)  { wLow = 100; }
+  if (wHigh > 100) { wHigh = 100; }
+  if (load > 100)  { load = 100; }
+  if (load <= 25)      { r.weight = wLow; }
+  else if (load >= 85) { r.weight = wHigh; }
+  else                 { r.weight = wLow + (((wHigh - wLow) * (load - 25)) / 60); }
+  int cltB = clt;
+  if (cltB > 130) { cltB = 130; }
+  if (cltB < -40) { cltB = -40; }
+  r.rise = (((int64_t)cltB - (int64_t)iat) * (int64_t)r.weight) / 100;
+  r.maxRise = (load >= 85) ? 0 : ((load > 70) ? (2 * (85 - load)) : 30);
+  if (r.rise > (int64_t)r.maxRise) { r.rise = (int64_t)r.maxRise; }
+  int64_t ct = (int64_t)iat + r.rise;
+  if (ct < -40) { ct = -40; }
+  if (ct > 150) { ct = 150; }
+  r.ct = (int)ct;
+  return r;
+}
+
+static int ctStep(const struct m52_adv_config_t *cfg, int16_t iat, int16_t clt, uint16_t rpm, uint8_t load) {
+  const struct m52_adv_state_t before = m52State;
+  const int16_t ct = m52CalcChargeTemp(cfg, iat, clt, rpm, load);
+  M52_REQUIRE(ct == m52State.chargeTempC);
+  M52_REQUIRE(before.statusFlags == m52State.statusFlags && before.itbLoad == m52State.itbLoad &&
+              before.nlTpsPct2 == m52State.nlTpsPct2 && before.tpsFaultCounter == m52State.tpsFaultCounter &&
+              before.xtauPuddle_us == m52State.xtauPuddle_us && before.xtauLastMs == m52State.xtauLastMs &&
+              before.xtauRemNum == m52State.xtauRemNum && before.revHardLatched == m52State.revHardLatched &&
+              before.egoLastStepMs == m52State.egoLastStepMs);
+  return (int)ct;
+}
+
+// One grid point: w05 vs HEAD vs spec model, with the W5 invariants.
+static void ctCheckPoint(const struct m52_adv_config_t &cfg, int iat, int clt, uint16_t rpm, int load,
+                         uint32_t &identical, uint32_t &richer) {
+  const int ct = (int)m52CalcChargeTemp(&cfg, (int16_t)iat, (int16_t)clt, rpm, (uint8_t)load);
+  const int head = headChargeTemp(&cfg, iat, clt, rpm, load);
+  const M52CtSpec r = specChargeTemp(&cfg, iat, clt, rpm, load);
+  bool ok = (ct == r.ct) && (ct >= -40) && (ct <= 150);
+  ok = ok && (ct <= head);                                                   // only ever on the rich side of HEAD
+  if ((load <= 70) && (clt <= 130) && ((head - iat) <= 30)) { ok = ok && (ct == head); }    // W5-T1: unaffected regime
+  if (load >= 85) { ok = ok && (ct <= ((iat < -40) ? -40 : iat)); }                          // W5-I1 (WOT)
+  ok = ok && (ct <= (iat + r.maxRise));                                      // W5-I2 (iat >= -40 on the grid)
+  if (!ok) {
+    std::fprintf(stderr, "W5 grid mismatch iat=%d clt=%d rpm=%u load=%d: w05=%d head=%d spec=%d\n",
+                 iat, clt, (unsigned)rpm, load, ct, head, r.ct);
+    M52_REQUIRE(false);
+  }
+  if (ct == head) { identical++; } else { richer++; }
+}
+
+static uint16_t ctGridRpm(int i) {     // {0, 800..7000 step 100, 25500, 65535}
+  if (i == 0) { return 0U; }
+  if (i == 64) { return 25500U; }
+  if (i == 65) { return 65535U; }
+  return (uint16_t)(800 + (100 * (i - 1)));
+}
+
+// --- W5-T1 / W5-T2 / W5-T3: grid vs HEAD and vs the spec formula -----------------------------------
+// The literal grid of the spec (IAT -40..150 x CLT -40..215 x 66 RPM x load 0..100 = 326 M points)
+// takes ~1 min under UBSan, so by default it is covered in two exhaustive slices; set M52_FULL_GRID=1
+// to run the literal grid (done once for this wave, see the swarm result).
+static void testW5GridVsHeadAndSpec() {
+  const struct m52_adv_config_t cfg = makeDefaultM52Cfg();
+  m52AdvInit();
+  uint32_t identical = 0U;
+  uint32_t richer = 0U;
+  const char *full = std::getenv("M52_FULL_GRID");
+  if ((full != NULL) && (full[0] == '1')) {
+    for (int ri = 0; ri < 66; ri++) {
+      for (int load = 0; load <= 100; load++) {
+        for (int iat = -40; iat <= 150; iat++) {
+          for (int clt = -40; clt <= 215; clt++) { ctCheckPoint(cfg, iat, clt, ctGridRpm(ri), load, identical, richer); }
+        }
+      }
+    }
+  } else {
+    // Slice A: every (RPM, load) pair of the grid x a coarse IAT / CLT lattice that includes all edges.
+    for (int ri = 0; ri < 66; ri++) {
+      for (int load = 0; load <= 100; load++) {
+        for (int iat = -40; iat <= 150; iat += ((iat < 143) ? 7 : 1)) {
+          for (int clt = -40; clt <= 215; clt += ((clt < 206) ? 9 : 1)) { ctCheckPoint(cfg, iat, clt, ctGridRpm(ri), load, identical, richer); }
+        }
+      }
+    }
+    // Slice B: the full IAT x CLT plane for every distinct (weight, rise cap) the grid can produce
+    // (the result depends on RPM / load only through these two terms).
+    static bool seen[101][31];
+    std::memset(seen, 0, sizeof(seen));
+    uint32_t planes = 0U;
+    for (int ri = 0; ri < 66; ri++) {
+      for (int load = 0; load <= 100; load++) {
+        const M52CtSpec r = specChargeTemp(&cfg, 20, 90, ctGridRpm(ri), load);
+        if (seen[r.weight][r.maxRise]) { continue; }
+        seen[r.weight][r.maxRise] = true;
+        planes++;
+        for (int iat = -40; iat <= 150; iat++) {
+          for (int clt = -40; clt <= 215; clt++) { ctCheckPoint(cfg, iat, clt, ctGridRpm(ri), load, identical, richer); }
+        }
+      }
+    }
+    M52_REQUIRE(planes >= 40U);
+  }
+  M52_REQUIRE(identical > 1000000UL && richer > 100000UL);
+
+  // W5-T3 / W5-I3: continuity along the load axis (incl. the 70..85 % taper) over the sensor range.
+  int worst = 0;
+  static const uint16_t rpms[6] = { 0U, 800U, 1500U, 3200U, 6500U, 65535U };
+  for (int ri = 0; ri < 6; ri++) {
+    const int wLow  = specChargeTemp(&cfg, 0, 0, rpms[ri], 0).weight;
+    const int wHigh = specChargeTemp(&cfg, 0, 0, rpms[ri], 100).weight;
+    for (int iat = -40; iat <= 215; iat += 3) {
+      for (int clt = -40; clt <= 215; clt += 3) {
+        const int bound = (((absInt(clt - iat) * absInt(wHigh - wLow)) + 5999) / 6000) + 3;
+        int prev = (int)m52CalcChargeTemp(&cfg, (int16_t)iat, (int16_t)clt, rpms[ri], 0U);
+        for (int load = 1; load <= 100; load++) {
+          const int ct = (int)m52CalcChargeTemp(&cfg, (int16_t)iat, (int16_t)clt, rpms[ri], (uint8_t)load);
+          M52_REQUIRE(absInt(ct - prev) <= bound);
+          if (absInt(ct - prev) > worst) { worst = absInt(ct - prev); }
+          prev = ct;
+        }
+      }
+    }
+  }
+  std::cout << "[PASS] w05 W5-T1/T2/T3: " << (identical + richer) << " grid points -- " << identical
+            << " identical to HEAD 92b6487, " << richer << " cooler (richer) only; WOT never above IAT; max load step "
+            << worst << " C (W5-I3).\n";
+}
+
+// --- W5-T4 / W5-T5 / W5-T7 / W5-T8: heat-soak table, CLT ceiling, bins, bypass ----------------------
+static void testW5HeatSoakAndGuards() {
+  const struct m52_adv_config_t cfg = makeDefaultM52Cfg();
+  m52AdvInit();
+  // W5-T4: measured heat-soak CLT 108 / IAT 66 (values from the spec formula; 800 rpm / 20 % = 82).
+  static const uint16_t rpms[4] = { 800U, 1500U, 3200U, 6500U };
+  static const uint8_t loads[5] = { 20U, 50U, 84U, 90U, 100U };
+  static const int expect[4][5] = { { 82, 78, 68, 66, 66 }, { 79, 75, 68, 66, 66 }, { 72, 70, 67, 66, 66 }, { 67, 67, 66, 66, 66 } };
+  for (int r = 0; r < 4; r++) {
+    for (int l = 0; l < 5; l++) {
+      M52_REQUIRE(ctStep(&cfg, 66, 108, rpms[r], loads[l]) == expect[r][l]);
+      M52_REQUIRE(specChargeTemp(&cfg, 66, 108, rpms[r], loads[l]).ct == expect[r][l]);
+    }
+  }
+  M52_REQUIRE(headChargeTemp(&cfg, 66, 108, 1500U, 90) > 66);       // C1 on HEAD: leaner than plain IAT at WOT
+
+  // W5-T5 (C3): CLT above the 130 C ceiling behaves exactly as 130 C; the rise is capped at 30 C.
+  static const int16_t hotClt[5] = { 215, 150, 131, 130, 32767 };
+  for (int i = 0; i < 5; i++) {
+    for (int iat = -40; iat <= 150; iat += 5) {
+      for (int load = 0; load <= 100; load += 5) {
+        const int ct = ctStep(&cfg, (int16_t)iat, hotClt[i], 800U, (uint8_t)load);
+        M52_REQUIRE(ct == ctStep(&cfg, (int16_t)iat, 130, 800U, (uint8_t)load));
+        M52_REQUIRE((ct - iat) <= 30);
+      }
+    }
+  }
+  M52_REQUIRE(ctStep(&cfg, 30, 215, 800U, 20U) == 60);                // spec example (HEAD: 104 C = -17 % fuel)
+  M52_REQUIRE(headChargeTemp(&cfg, 30, 215, 800U, 20) == 104);
+  // Engine colder than the air: negative rise is NOT limited (rich side).
+  M52_REQUIRE(ctStep(&cfg, 60, 20, 800U, 20U) == 44);
+  M52_REQUIRE(ctStep(&cfg, 60, -40, 800U, 20U) == 20 && ctStep(&cfg, 60, -32768, 800U, 20U) == 20);
+
+  // W5-T7 (C5) + W5-T8: non-strictly-increasing RPM axis and bypass -> plain IAT (upstream behaviour).
+  static const uint8_t badBins[5][6] = {
+    { 8U, 14U, 14U, 32U, 45U, 65U }, { 8U, 14U, 12U, 32U, 45U, 65U }, { 65U, 14U, 22U, 32U, 45U, 8U },
+    { 20U, 20U, 20U, 20U, 20U, 20U }, { 0U, 0U, 0U, 0U, 0U, 0U } };
+  struct m52_adv_config_t zeroCfg;
+  std::memset(&zeroCfg, 0x00, sizeof(zeroCfg));
+  struct m52_adv_config_t ffCfg;
+  std::memset(&ffCfg, 0xFF, sizeof(ffCfg));
+  struct m52_adv_config_t flagOff = cfg;
+  flagOff.m52AdvFlags = (uint8_t)(flagOff.m52AdvFlags & (uint8_t)(~M52_FLAG_CHARGE_TEMP));
+  struct m52_adv_config_t bad[5];
+  const struct m52_adv_config_t *plain[9] = { &zeroCfg, &ffCfg, NULL, &flagOff, &bad[0], &bad[1], &bad[2], &bad[3], &bad[4] };
+  for (int k = 0; k < 5; k++) {
+    bad[k] = cfg;
+    for (int i = 0; i < 6; i++) { bad[k].ctRpmBins[i] = badBins[k][i]; }
+  }
+  static const int16_t iats[7] = { -32768, -41, -40, 35, 150, 151, 32767 };
+  for (int c = 0; c < 9; c++) {
+    for (int i = 0; i < 7; i++) {
+      for (int load = 0; load <= 255; load += 51) {
+        M52_REQUIRE(ctStep(plain[c], iats[i], 108, 2500U, (uint8_t)load) == (int)iats[i]);      // W5-I5
+      }
+    }
+  }
+  M52_REQUIRE(headChargeTemp(&bad[1], 66, 108, 1300U, 20) != 66);     // HEAD accepted the internal inversion
+  std::cout << "[PASS] w05 W5-T4/T5/T7/T8: heat-soak table (800 rpm / 20 % = 82 C, WOT = IAT), CLT ceiling 130 C + 30 C rise cap, bad bins / bypass = IAT.\n";
+}
+
+// --- W5-T6: fuzz over the complete int16 / uint16 input space with random configs -------------------
+static void testW5ChargeTempFuzz() {
+  struct m52_adv_config_t cfg = makeDefaultM52Cfg();
+  m52AdvInit();
+  uint32_t rng = 0xC7A1D05EUL;
+  uint32_t active = 0U;
+  uint32_t capped = 0U;
+  for (uint32_t iter = 0; iter < 500000UL; iter++) {
+    rng = rng * 1664525UL + 1013904223UL;
+    if ((iter % 61U) == 0U) {
+      const uint32_t kind = (rng >> 29) % 4U;
+      cfg = makeDefaultM52Cfg();
+      uint32_t r = rng;
+      if (kind == 1U) {                                    // random weights on a valid axis
+        for (int i = 0; i < 6; i++) {
+          r = r * 1664525UL + 1013904223UL; cfg.ctCltWeightLow[i] = (uint8_t)(r >> 24);
+          r = r * 1664525UL + 1013904223UL; cfg.ctCltWeightHigh[i] = (uint8_t)(r >> 24);
+        }
+      } else if (kind == 2U) {                             // fully random 94 bytes
+        uint8_t *raw = (uint8_t *)&cfg;
+        for (size_t i = 0; i < sizeof(cfg); i++) { r = r * 1664525UL + 1013904223UL; raw[i] = (uint8_t)(r >> 24); }
+      } else if (kind == 3U) {                             // random weights, random strictly increasing axis
+        uint8_t bin = (uint8_t)((r >> 8) % 20U);
+        for (int i = 0; i < 6; i++) {
+          r = r * 1664525UL + 1013904223UL;
+          cfg.ctRpmBins[i] = bin;
+          bin = (uint8_t)(bin + 1U + ((r >> 24) % 40U));
+          cfg.ctCltWeightLow[i] = (uint8_t)(r >> 8);
+          cfg.ctCltWeightHigh[i] = (uint8_t)(r >> 16);
+        }
+      }
+    }
+    rng = rng * 1664525UL + 1013904223UL;
+    const uint32_t a = rng;
+    rng = rng * 1664525UL + 1013904223UL;
+    const uint32_t b = rng;
+    int16_t iat;
+    int16_t clt;
+    if (((a >> 30) & 0x3U) == 0U) {                        // sensor range
+      iat = (int16_t)(-40 + (int16_t)((a >> 8) % 256U));
+      clt = (int16_t)(-40 + (int16_t)((b >> 8) % 256U));
+    } else {                                               // complete int16 space incl. the extremes
+      iat = (int16_t)(uint16_t)(a >> 8);
+      clt = (int16_t)(uint16_t)(b >> 8);
+      if (((a >> 26) & 0xFU) == 0U) { iat = (int16_t)(((b >> 31) != 0U) ? 32767 : -32768); }
+      if (((b >> 26) & 0xFU) == 0U) { clt = (int16_t)(((a >> 31) != 0U) ? 32767 : -32768); }
+    }
+    const uint16_t rpm = (uint16_t)(b >> 4);
+    const uint8_t load = (uint8_t)(a >> 2);
+
+    const int ct = ctStep(&cfg, iat, clt, rpm, load);
+    const M52CtSpec r = specChargeTemp(&cfg, (int)iat, (int)clt, rpm, (int)load);
+    M52_REQUIRE(ct == r.ct);
+    if (r.bypass) {
+      M52_REQUIRE(ct == (int)iat);                                         // W5-I5
+    } else {
+      active++;
+      M52_REQUIRE(ct >= -40 && ct <= 150);                                 // W5-I4
+      const int eff = (load > 100U) ? 100 : (int)load;
+      const int cap = (eff >= 85) ? 0 : ((eff > 70) ? (2 * (85 - eff)) : 30);
+      int64_t top = (int64_t)iat + (int64_t)cap;                           // W5-I2 before the final clamp
+      if (top < -40) { top = -40; }
+      if (top > 150) { top = 150; }
+      M52_REQUIRE((int64_t)ct <= top);
+      if (eff >= 85) { M52_REQUIRE(ct <= (((int)iat < -40) ? -40 : (int)iat)); }      // W5-I1
+      if (r.rise == (int64_t)r.maxRise) { capped++; }
+    }
+  }
+  M52_REQUIRE(active > 300000UL && capped > 20000UL);
+  std::cout << "[PASS] w05 W5-T6 fuzz: 500,000 calls (full int16 IAT / CLT, uint16 RPM, random configs; " << active
+            << " active, " << capped << " at the rise cap) match the spec model; W5-I1/I2/I4, 0 UBSan issues.\n";
+}
+
+// --- W5-T9: load proxy for the charge-temp blend (C2) ---------------------------------------------
+static void testW5LoadProxy() {
+  // ITB fuel active: fuelLoad is already the ITB load in % -> clamp to 0..100.
+  M52_REQUIRE(m52ChargeTempLoadPct(true, -1, 0U, 92U) == 0U && m52ChargeTempLoadPct(true, 0, 255U, 92U) == 0U);
+  M52_REQUIRE(m52ChargeTempLoadPct(true, 50, 10U, 92U) == 50U && m52ChargeTempLoadPct(true, 100, 10U, 92U) == 100U);
+  M52_REQUIRE(m52ChargeTempLoadPct(true, 150, 10U, 92U) == 100U && m52ChargeTempLoadPct(true, 32767, 10U, 0U) == 100U);
+  M52_REQUIRE(m52ChargeTempLoadPct(true, -32768, 10U, 92U) == 0U);
+  // ITB off: fuelLoad is MAP in kPa (or TPS x 2) -> use MAP / baro instead (fuelLoad ignored).
+  M52_REQUIRE(m52ChargeTempLoadPct(false, 0, 78U, 80U) == 97U);                  // spec: altitude WOT (was "78" -> leaner)
+  M52_REQUIRE(m52ChargeTempLoadPct(false, 200, 78U, 80U) == 97U && m52ChargeTempLoadPct(false, -5, 78U, 80U) == 97U);
+  M52_REQUIRE(m52ChargeTempLoadPct(false, 0, 92U, 92U) == 100U && m52ChargeTempLoadPct(false, 0, 0U, 92U) == 0U);
+  M52_REQUIRE(m52ChargeTempLoadPct(false, 0, 78U, 0U) == 78U && m52ChargeTempLoadPct(false, 0, 78U, 49U) == 78U);   // baro < 50 -> 100
+  M52_REQUIRE(m52ChargeTempLoadPct(false, 0, 78U, 50U) == 100U && m52ChargeTempLoadPct(false, 0, 24U, 50U) == 48U);
+  M52_REQUIRE(m52ChargeTempLoadPct(false, 0, 255U, 255U) == 100U && m52ChargeTempLoadPct(false, 0, 1000U, 255U) == 100U);
+  M52_REQUIRE(m52ChargeTempLoadPct(false, 0, 1000U, 108U) == 100U && m52ChargeTempLoadPct(false, 0, 92U, 108U) == 85U);
+  const struct m52_adv_state_t before = m52State;
+  for (int fuelLoad = -32768; fuelLoad <= 32767; fuelLoad += 13) {
+    const int expect = (fuelLoad <= 0) ? 0 : ((fuelLoad >= 100) ? 100 : fuelLoad);
+    M52_REQUIRE((int)m52ChargeTempLoadPct(true, (int16_t)fuelLoad, (uint16_t)(fuelLoad & 0x3FF), (uint8_t)(fuelLoad & 0xFF)) == expect);
+  }
+  static const uint16_t maps[8] = { 0U, 1U, 78U, 92U, 255U, 256U, 1000U, 65535U };
+  for (int baro = 0; baro <= 255; baro++) {
+    for (int m = 0; m < 8; m++) {
+      for (uint16_t extra = 0U; extra <= 300U; extra = (uint16_t)(extra + 7U)) {
+        const uint32_t map = (m == 0) ? (uint32_t)extra : (uint32_t)maps[m];
+        const uint32_t mapC = (map > 255U) ? 255U : map;
+        const uint32_t baroC = (baro < 50) ? 100U : (uint32_t)baro;
+        const uint32_t pct = (mapC * 100U) / baroC;
+        M52_REQUIRE((uint32_t)m52ChargeTempLoadPct(false, (int16_t)extra, (uint16_t)map, (uint8_t)baro) == ((pct > 100U) ? 100U : pct));   // W5-I6
+      }
+    }
+  }
+  // Whole 16-bit MAP range: the 255 kPa clamp must come BEFORE the x100 (a 16-bit product on the AVR).
+  for (uint32_t map = 0U; map <= 65535U; map += ((map < 1100U) ? 1U : 61U)) {
+    for (int baro = 0; baro <= 255; baro += ((baro < 60) ? 1 : 5)) {
+      const uint32_t mapC = (map > 255U) ? 255U : map;
+      const uint32_t baroC = (baro < 50) ? 100U : (uint32_t)baro;
+      const uint32_t pct = (mapC * 100U) / baroC;
+      M52_REQUIRE((uint32_t)m52ChargeTempLoadPct(false, 0, (uint16_t)map, (uint8_t)baro) == ((pct > 100U) ? 100U : pct));
+    }
+  }
+  M52_REQUIRE(m52ChargeTempLoadPct(false, 0, 32768U, 50U) == 100U && m52ChargeTempLoadPct(false, 0, 700U, 100U) == 100U);
+  M52_REQUIRE(std::memcmp(&before.xtauPuddle_us, &m52State.xtauPuddle_us, sizeof(before.xtauPuddle_us)) == 0 &&
+              before.statusFlags == m52State.statusFlags && before.chargeTempC == m52State.chargeTempC);    // pure
+
+  // End-to-end C2: StageA (ITB off) at altitude, WOT in heat-soak -> charge temp = IAT (never leaner).
+  const struct m52_adv_config_t cfg = makeDefaultM52Cfg();
+  const uint8_t proxy = m52ChargeTempLoadPct(false, 78, 78U, 80U);
+  M52_REQUIRE(ctStep(&cfg, 66, 108, 1500U, proxy) == 66);
+  M52_REQUIRE(headChargeTemp(&cfg, 66, 108, 1500U, 78) > 66);                    // HEAD: MAP kPa used as "load 78 %"
+  std::cout << "[PASS] w05 W5-T9 (C2): charge-temp load proxy = ITB % when ITB fuel is active, else MAP*100/baro (78 kPa @ baro 80 -> 97 %).\n";
+}
+
+// --- W5-T10: source guard for the hook in corrections.cpp -------------------------------------------
+static void testW5CorrectionsSourceGuard() {
+  std::string root;
+  const std::string self(__FILE__);
+  const size_t tail = self.rfind("tests/test_m52_advanced.cpp");
+  if (tail != std::string::npos) { root = self.substr(0, tail); }
+  const std::string roots[3] = { root, std::string("./"), std::string("../") };
+  std::string raw;
+  bool found = false;
+  for (int i = 0; (i < 3) && !found; i++) {
+    found = readTextFile(roots[i] + "speeduino-m52-adv/speeduino/corrections.cpp", raw);
+  }
+  M52_REQUIRE(found);                                   // fail closed
+  const std::string s = stripCommentsAndWhitespace(raw);
+  M52_REQUIRE(countOccurrences(s,
+      "bytecorrectionIATDensity(void){byteIATValue=100;"
+      "#ifdefined(M52_ADV_FORK)"
+      "uint8_tm52LoadPct=m52ChargeTempLoadPct(m52UseItbForFuel(M52_CFG),currentStatus.fuelLoad,currentStatus.MAP,currentStatus.baro);"
+      "int16_teffChargeTemp=m52CalcChargeTemp(M52_CFG,currentStatus.IAT,currentStatus.coolant,currentStatus.RPM,m52LoadPct);"
+      "IATValue=table2D_getValue(&IATDensityCorrectionTable,effChargeTemp+CALIBRATION_TEMPERATURE_OFFSET);"
+      "#else"
+      "IATValue=table2D_getValue(&IATDensityCorrectionTable,currentStatus.IAT+CALIBRATION_TEMPERATURE_OFFSET);"
+      "#endif"
+      "returnIATValue;}") == 1U);
+  M52_REQUIRE(countOccurrences(s, "m52CalcChargeTemp(") == 1U && countOccurrences(s, "m52ChargeTempLoadPct(") == 1U);
+  std::cout << "[PASS] w05 W5-T10 source guard: correctionIATDensity() feeds m52CalcChargeTemp with the unit-consistent load proxy; upstream #else intact.\n";
+}
+
+// W5-T13 parity: the exact points asserted on the ATmega2560 in test_m52_perf.cpp (simavr, Gate 4).
+static void testW5AvrParityPoints() {
+  const struct m52_adv_config_t cfg = makeDefaultM52Cfg();
+  m52AdvInit();
+  M52_REQUIRE(ctStep(&cfg, 55, 90, 800U, 22U) == 69);
+  M52_REQUIRE(ctStep(&cfg, 66, 108, 800U, 20U) == 82);
+  M52_REQUIRE(ctStep(&cfg, 66, 108, 1500U, 90U) == 66);
+  M52_REQUIRE(ctStep(&cfg, 66, 108, 1500U, 84U) == 68);
+  M52_REQUIRE(ctStep(&cfg, 30, 215, 800U, 20U) == 60);
+  M52_REQUIRE(ctStep(&cfg, 60, 20, 800U, 20U) == 44);
+  M52_REQUIRE(ctStep(&cfg, 32767, -32768, 800U, 20U) == 150 && ctStep(&cfg, -32768, 32767, 800U, 20U) == -40);
+  M52_REQUIRE(m52ChargeTempLoadPct(false, 0, 78U, 80U) == 97U);
+  M52_REQUIRE(m52ChargeTempLoadPct(true, 150, 78U, 80U) == 100U);
+  M52_REQUIRE(m52ChargeTempLoadPct(false, 0, 700U, 100U) == 100U && m52ChargeTempLoadPct(false, 0, 1000U, 255U) == 100U);
+  std::cout << "[PASS] w05 W5-T13 parity: host reproduces the simavr charge-temp points.\n";
+}
+
+static void runW05ChargeTempSuite() {
+  testW5GridVsHeadAndSpec();
+  testW5HeatSoakAndGuards();
+  testW5ChargeTempFuzz();
+  testW5LoadProxy();
+  testW5CorrectionsSourceGuard();
+  testW5AvrParityPoints();
+}
+
 int main() {
   assert(sizeof(struct m52_adv_config_t) == 94);
   std::cout << "[PASS] sizeof(m52_adv_config_t) == " << sizeof(struct m52_adv_config_t)
@@ -2966,6 +3381,9 @@ int main() {
 
   // 11) w04_itb_load_axis: ITB blended load axis (fault -> MAP load, strict bins, effective band)
   runW04ItbLoadSuite();
+
+  // 12) w05_charge_temp_airden: charge-temp blend (WOT never leaner than IAT, CLT ceiling, load proxy)
+  runW05ChargeTempSuite();
 
   std::cout << "\nALL v3 TESTS PASSED SUCCESSFULLY!\n";
   return 0;

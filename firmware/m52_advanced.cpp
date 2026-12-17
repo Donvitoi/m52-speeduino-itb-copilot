@@ -235,11 +235,27 @@ uint8_t m52CalcITBLoad(const struct m52_adv_config_t *cfg, uint16_t mapKpa, uint
   return finalLoad;
 }
 
+uint8_t m52ChargeTempLoadPct(bool itbFuelActive, int16_t fuelLoad, uint16_t mapKpa, uint8_t baroKpa) {
+  if (itbFuelActive) {
+    if (fuelLoad <= 0)  { return 0U; }
+    if (fuelLoad >= 100) { return 100U; }
+    return (uint8_t)fuelLoad;
+  }
+  if (baroKpa < 50U)  { baroKpa = 100U; }
+  if (mapKpa > 255U)  { mapKpa = 255U; }
+  uint16_t pct = (uint16_t)(((uint16_t)mapKpa * 100U) / (uint16_t)baroKpa);   // <= 25500 / 50
+  return (pct > 100U) ? 100U : (uint8_t)pct;
+}
+
 int16_t m52CalcChargeTemp(const struct m52_adv_config_t *cfg, int16_t iatC, int16_t cltC,
                           uint16_t rpm, uint8_t loadPct) {
-  if (m52CfgInvalidOrErased(cfg) ||
-      ((cfg->m52AdvFlags & M52_FLAG_CHARGE_TEMP) == 0U) ||
-      (cfg->ctRpmBins[5] <= cfg->ctRpmBins[0])) {
+  bool binsOk = !m52CfgInvalidOrErased(cfg) && ((cfg->m52AdvFlags & M52_FLAG_CHARGE_TEMP) != 0U);
+  if (binsOk) {                                                    // C5: strictly increasing RPM axis
+    for (uint8_t i = 0U; i < 5U; i++) {
+      if (cfg->ctRpmBins[i + 1U] <= cfg->ctRpmBins[i]) { binsOk = false; break; }
+    }
+  }
+  if (!binsOk) {
     m52State.chargeTempC = iatC;
     return iatC;
   }
@@ -262,13 +278,27 @@ int16_t m52CalcChargeTemp(const struct m52_adv_config_t *cfg, int16_t iatC, int1
     cltWeight = (int16_t)wLow + (int16_t)((diff * (int32_t)(loadPct - 25U)) / 60L);
   }
 
-  int32_t delta = (int32_t)(cltC - iatC) * (int32_t)cltWeight;
-  int16_t ct = iatC + (int16_t)(delta / 100L);
+  // C3: CLT plausibility ceiling for the blend only (upstream CLT consumers untouched).
+  int32_t cltB = (int32_t)cltC;
+  if (cltB > (int32_t)M52_CT_CLT_MAX_C) { cltB = (int32_t)M52_CT_CLT_MAX_C; }
+  if (cltB < -40L) { cltB = -40L; }
 
-  if (ct < -40) { ct = -40; }
-  if (ct > 150) { ct = 150; }
-  m52State.chargeTempC = ct;
-  return ct;
+  // C4: all arithmetic in int32 before any narrowing.
+  int32_t iat32 = (int32_t)iatC;
+  int32_t rise  = ((cltB - iat32) * (int32_t)cltWeight) / 100L;   // <0 when engine colder than air (richer)
+
+  // C1/C3: cap the enleaning rise; taper the cap to 0 between 70 % and 85 % load (never leaner than IAT at WOT).
+  int32_t maxRise;
+  if (loadPct >= 85U)      { maxRise = 0L; }
+  else if (loadPct > 70U)  { maxRise = 2L * (int32_t)(85U - loadPct); }   // 70 -> 30, 84 -> 2
+  else                     { maxRise = (int32_t)M52_CT_MAX_RISE_C; }
+  if (rise > maxRise) { rise = maxRise; }
+
+  int32_t ct = iat32 + rise;
+  if (ct < -40L) { ct = -40L; }
+  if (ct > 150L) { ct = 150L; }
+  m52State.chargeTempC = (int16_t)ct;
+  return (int16_t)ct;
 }
 
 uint16_t m52ApplyXTau(const struct m52_adv_config_t *cfg, uint16_t basePw_us,
