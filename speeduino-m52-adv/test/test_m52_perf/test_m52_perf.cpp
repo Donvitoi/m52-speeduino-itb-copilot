@@ -89,6 +89,29 @@ static void test_m52_avr_functional_sanity(void) {
   uint16_t p1 = m52ApplyXTau(&s_cfg, 6000, 80, 2500, 1020UL);
   TEST_ASSERT_GREATER_OR_EQUAL_UINT16(2950, p0);
   TEST_ASSERT_GREATER_THAN_UINT16(6600, p1);
+
+  // W3-T18 (docs/specs/w03_tps_baro_sensors.md 7.2): TPS failsafe hold -> limp -> recovery on the
+  // real 8-bit target; same numbers as the host test (testW3AvrParitySequence).
+  m52AdvInit();
+  for (uint8_t i = 0; i < 3U; i++) { TEST_ASSERT_EQUAL_UINT8(0, m52ProcessTPS(&s_cfg, 240, 0)); }
+  for (uint8_t i = 0; i < 4U; i++) {                       // short to GND on the inverted sensor: hold
+    TEST_ASSERT_EQUAL_UINT8(0, m52ProcessTPS(&s_cfg, 0, 200));
+    TEST_ASSERT_TRUE((m52State.statusFlags & M52_STAT_TPS_FAULT) == 0U);
+  }
+  TEST_ASSERT_EQUAL_UINT8(1, m52ProcessTPS(&s_cfg, 0, 200)); // 5th bad sample latches, 1 count/read slew
+  TEST_ASSERT_TRUE((m52State.statusFlags & M52_STAT_TPS_FAULT) != 0U);
+  for (uint8_t i = 0; i < 5U; i++) { TEST_ASSERT_EQUAL_UINT8((uint8_t)(2U + i), m52ProcessTPS(&s_cfg, 0, 200)); }
+  TEST_ASSERT_EQUAL_UINT8(M52_TPS_LIMP_PCT2, m52State.nlTpsPct2);
+  TEST_ASSERT_EQUAL_UINT8(10, m52State.tpsFaultCounter);
+  for (uint8_t i = 0; i < 9U; i++) {                       // sensor back: limp kept while the counter drains
+    TEST_ASSERT_EQUAL_UINT8(6, m52ProcessTPS(&s_cfg, 240, 0));
+    TEST_ASSERT_TRUE((m52State.statusFlags & M52_STAT_TPS_FAULT) != 0U);
+  }
+  TEST_ASSERT_EQUAL_UINT8(0, m52ProcessTPS(&s_cfg, 240, 0));
+  TEST_ASSERT_TRUE((m52State.statusFlags & M52_STAT_TPS_FAULT) == 0U);
+  TEST_ASSERT_EQUAL_UINT8(0, m52State.tpsFaultCounter);
+  TEST_ASSERT_TRUE(m52TpsRawPlausible(&s_cfg, 20) && m52TpsRawPlausible(&s_cfg, 250));
+  TEST_ASSERT_FALSE(m52TpsRawPlausible(&s_cfg, 19) || m52TpsRawPlausible(&s_cfg, 251));
 }
 
 static void test_m52_avr_perf_benchmarks(void) {

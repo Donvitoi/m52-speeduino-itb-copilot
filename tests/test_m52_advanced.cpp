@@ -1375,6 +1375,946 @@ static void runXTauDfcoHookSuite() {
   testHookFuzz();
 }
 
+// =============================================================================================
+// w03_tps_baro_sensors suite -- docs/specs/w03_tps_baro_sensors.md section 7.1 (W3-T1..T16)
+// =============================================================================================
+
+static bool tpsFaultFlag() { return (m52State.statusFlags & M52_STAT_TPS_FAULT) != 0U; }
+
+static uint8_t nlOf(const struct m52_adv_config_t &cfg, uint8_t lin) {
+  return m52InterpU8(lin, cfg.nlTpsRawBins, cfg.nlTpsOutVals, 8U);
+}
+
+static struct m52_adv_config_t makeTpsCfg(bool nlOn, uint8_t minAdc, uint8_t maxAdc, uint8_t fallback) {
+  struct m52_adv_config_t c = makeDefaultM52Cfg();     // failsafe ON
+  if (!nlOn) { c.m52AdvFlags = (uint8_t)(c.m52AdvFlags & (uint8_t)(~M52_FLAG_NL_TPS)); }
+  c.tpsFailMinAdc = minAdc;
+  c.tpsFailMaxAdc = maxAdc;
+  c.tpsFailFallbackPct = fallback;
+  return c;
+}
+
+// m52ProcessTPS() may only touch the TPS fields + the TPS_FAULT bit.
+static bool nonTpsStateEqual(const struct m52_adv_state_t &a, const struct m52_adv_state_t &b) {
+  const uint8_t otherBits = (uint8_t)(~M52_STAT_TPS_FAULT);
+  return (a.xtauPuddle_us == b.xtauPuddle_us) && (a.xtauLastMs == b.xtauLastMs) &&
+         (a.xtauRemNum == b.xtauRemNum) && (a.xtauLastCorrPct == b.xtauLastCorrPct) &&
+         (a.egoLastStepMs == b.egoLastStepMs) && (a.chargeTempC == b.chargeTempC) &&
+         (a.itbLoad == b.itbLoad) && (a.revHardLatched == b.revHardLatched) &&
+         ((a.statusFlags & otherBits) == (b.statusFlags & otherBits));
+}
+
+// One m52ProcessTPS() call with every always-true invariant checked (W3-I1, W3-I2, W3-T13).
+static uint8_t tpsStep(const struct m52_adv_config_t *cfg, uint8_t raw, uint8_t lin) {
+  const struct m52_adv_state_t before = m52State;
+  const uint8_t out = m52ProcessTPS(cfg, raw, lin);
+  M52_REQUIRE(out <= 200U);                                               // W3-I1
+  M52_REQUIRE(out == m52State.nlTpsPct2);
+  M52_REQUIRE(m52State.tpsFaultCounter <= 20U);
+  M52_REQUIRE(!tpsFaultFlag() || (m52State.tpsFaultCounter >= 1U));
+  M52_REQUIRE(nonTpsStateEqual(before, m52State));
+  if (!m52TpsRawPlausible(cfg, raw) || tpsFaultFlag()) {
+    const int delta = (int)out - (int)before.nlTpsPct2;
+    M52_REQUIRE(delta >= -1 && delta <= 1);                               // W3-I2
+    M52_REQUIRE(((30 * ((delta < 0) ? -delta : delta)) / 2) <= 15);       // W3-T13: tpsDOT <= 15 %/s < taeThresh
+  }
+  return out;
+}
+
+// Pre-w03 (HEAD 2abc3bd) m52ProcessTPS(), kept as regression oracle.
+struct M52LegacyTps {
+  uint8_t counter;
+  bool    fault;
+};
+
+static uint8_t legacyProcessTps(const struct m52_adv_config_t &cfg, M52LegacyTps &st, uint8_t adc, uint8_t lin) {
+  uint8_t out = lin;
+  if ((cfg.m52AdvFlags & M52_FLAG_TPS_FAILSAFE) != 0U) {
+    if (cfg.tpsFailMaxAdc > cfg.tpsFailMinAdc) {
+      if ((adc < cfg.tpsFailMinAdc) || (adc > cfg.tpsFailMaxAdc)) {
+        if (st.counter < 20U) { st.counter++; }
+        if (st.counter >= 5U) {
+          st.fault = true;
+          if (cfg.tpsFailFallbackPct > 0U) { out = cfg.tpsFailFallbackPct; }
+        }
+      } else {
+        if (st.counter > 0U) { st.counter--; }
+        if (st.counter == 0U) { st.fault = false; }
+      }
+    }
+  } else {
+    st.counter = 0U;
+    st.fault = false;
+  }
+  if (((cfg.m52AdvFlags & M52_FLAG_NL_TPS) != 0U) && !st.fault && (cfg.nlTpsRawBins[7] > cfg.nlTpsRawBins[0])) {
+    out = nlOf(cfg, out);
+  }
+  return (out > 200U) ? (uint8_t)200U : out;
+}
+
+// Independent model of the w03 algorithm written from the spec text (3.2c), for differential fuzzing.
+struct M52RefTps {
+  uint8_t counter;
+  bool    fault;
+  uint8_t out;
+};
+
+static uint8_t refTpsStep(const struct m52_adv_config_t *c, M52RefTps &s, uint8_t raw, uint8_t linIn) {
+  const uint8_t lin = (linIn > 200U) ? (uint8_t)200U : linIn;
+  const bool erased = (c == NULL) ||
+                      ((c->m52AdvFlags == 0xFFU) && (c->revSoftFine10Rpm == 0xFFU) && (c->revHardHyst10Rpm == 0xFFU));
+  if (erased) {
+    s.counter = 0U; s.fault = false; s.out = lin;
+    return lin;
+  }
+  const bool armed = ((c->m52AdvFlags & M52_FLAG_TPS_FAILSAFE) != 0U) && (c->tpsFailMaxAdc > c->tpsFailMinAdc);
+  const bool bad = armed && ((raw < c->tpsFailMinAdc) || (raw > c->tpsFailMaxAdc));
+  if (!armed) {
+    s.counter = 0U; s.fault = false;
+  } else if (bad) {
+    if (s.counter < 20U) { s.counter++; }
+    if (s.counter >= 5U) { s.fault = true; }
+  } else {
+    if (s.counter > 0U) { s.counter--; }
+    if (s.counter == 0U) { s.fault = false; }
+  }
+  int out;
+  if (s.fault) {
+    int target = (c->tpsFailFallbackPct > 0U) ? (int)c->tpsFailFallbackPct : 6;
+    if (target > 200) { target = 200; }
+    out = (int)s.out;
+    if (out < target) { out++; } else if (out > target) { out--; }
+  } else if (bad) {
+    out = (int)s.out;
+  } else if (((c->m52AdvFlags & M52_FLAG_NL_TPS) != 0U) && (c->nlTpsRawBins[7] > c->nlTpsRawBins[0])) {
+    out = (int)m52InterpU8(lin, c->nlTpsRawBins, c->nlTpsOutVals, 8U);     // no hysteresis (Rev. A1)
+  } else {
+    out = (int)lin;
+  }
+  if (out > 200) { out = 200; }
+  s.out = (uint8_t)out;
+  return s.out;
+}
+
+// --- W3-T1 / W3-T11 (W3-I6): plausible samples, no latched fault -> identical to HEAD; bypass ------
+static void testW3NormalSweepAndBypass() {
+  static const uint8_t windows[2][2] = { { 15U, 252U }, { 20U, 250U } };
+  for (int w = 0; w < 2; w++) {
+    for (int nl = 0; nl < 2; nl++) {
+      const struct m52_adv_config_t cfg = makeTpsCfg(nl != 0, windows[w][0], windows[w][1], 0U);
+      M52LegacyTps legacy = { 0U, false };
+      m52AdvInit();
+      // W3-T1: 0 -> 200 -> 0 in 1-count and 2-count steps (inverted sensor: ADC 240 .. 45, in window)
+      for (int stepSize = 1; stepSize <= 2; stepSize++) {
+        const int n = 200 / stepSize;
+        for (int i = 0; i <= (2 * n); i++) {
+          const uint8_t lin = (uint8_t)(stepSize * ((i <= n) ? i : ((2 * n) - i)));
+          const uint8_t raw = (uint8_t)(240U - (((uint16_t)lin * 195U) / 200U));
+          const uint8_t out = tpsStep(&cfg, raw, lin);
+          M52_REQUIRE(out == legacyProcessTps(cfg, legacy, raw, lin));
+          M52_REQUIRE(out == ((nl != 0) ? nlOf(cfg, lin) : lin));
+          M52_REQUIRE(m52State.tpsFaultCounter == 0U && !tpsFaultFlag());
+        }
+      }
+      // 1-count jitter 0/1, 1/2, 199/200: NO hysteresis (Rev. A1) -> every sample is published exactly
+      // as on HEAD, so a steady linear TPS can never carry a path-dependent offset.
+      static const uint8_t jitterLow[3] = { 0U, 1U, 199U };
+      for (int j = 0; j < 3; j++) {
+        for (int i = 0; i < 100; i++) {
+          const uint8_t lin = (uint8_t)(jitterLow[j] + (uint8_t)(i % 2));
+          const uint8_t out = tpsStep(&cfg, 150U, lin);
+          M52_REQUIRE(out == legacyProcessTps(cfg, legacy, 150U, lin));
+          M52_REQUIRE(out == ((nl != 0) ? nlOf(cfg, lin) : lin));
+        }
+      }
+      // Regression of the rev. 0 defect (board #37): closing 4 -> 3 -> 2 -> 1 and resting at 1 count must
+      // publish NL(1), not NL(2) (which doubled the idle ITB load for 78 s in the street-log replay).
+      static const uint8_t closing[4] = { 4U, 3U, 2U, 1U };
+      for (int i = 0; i < 4; i++) { (void)tpsStep(&cfg, 150U, closing[i]); (void)legacyProcessTps(cfg, legacy, 150U, closing[i]); }
+      for (int i = 0; i < 50; i++) {
+        M52_REQUIRE(tpsStep(&cfg, 150U, 1U) == ((nl != 0) ? nlOf(cfg, 1U) : 1U));
+      }
+      // Random walk incl. large jumps and lin > 200: still bit-identical to HEAD.
+      uint32_t rng = 0x4E4C7501UL + (uint32_t)(w * 2 + nl);
+      int lin = 0;
+      for (int i = 0; i < 20000; i++) {
+        rng = rng * 1664525UL + 1013904223UL;
+        const int step = (int)((rng >> 28) % 7U) - 3;
+        lin += (((rng >> 20) & 0x3FU) == 0U) ? (step * 30) : step;
+        if (lin < 0) { lin = 0; }
+        if (lin > 255) { lin = 255; }
+        const uint8_t raw = (uint8_t)(windows[w][0] + ((rng >> 8) % (uint32_t)(windows[w][1] - windows[w][0] + 1U)));
+        const uint8_t out = tpsStep(&cfg, raw, (uint8_t)lin);
+        M52_REQUIRE(out == legacyProcessTps(cfg, legacy, raw, (uint8_t)lin));
+        M52_REQUIRE(m52State.tpsFaultCounter == 0U && !tpsFaultFlag());
+      }
+    }
+  }
+  const struct m52_adv_config_t nlCfg = makeTpsCfg(true, 15U, 252U, 0U);
+  M52_REQUIRE(nlOf(nlCfg, 1U) == 4U && nlOf(nlCfg, 2U) == 8U);        // 4x NL gain near closed throttle
+
+  // W3-T11: EEPROM 0x00 / 0xFF / NULL -> out == min(lin, 200), counter 0, flag clear.
+  struct m52_adv_config_t zeroCfg;
+  std::memset(&zeroCfg, 0x00, sizeof(zeroCfg));
+  struct m52_adv_config_t ffCfg;
+  std::memset(&ffCfg, 0xFF, sizeof(ffCfg));
+  const struct m52_adv_config_t *bypass[3] = { &zeroCfg, &ffCfg, NULL };
+  for (int b = 0; b < 3; b++) {
+    for (int lin = 0; lin <= 255; lin++) {
+      for (int raw = 0; raw <= 255; raw += 51) {
+        struct m52_adv_state_t seed;
+        seedDirtyState(seed);
+        const uint8_t expect = (lin > 200) ? (uint8_t)200U : (uint8_t)lin;
+        M52_REQUIRE(m52TpsRawPlausible(bypass[b], (uint8_t)raw));
+        M52_REQUIRE(tpsStep(bypass[b], (uint8_t)raw, (uint8_t)lin) == expect);
+        M52_REQUIRE(m52State.tpsFaultCounter == 0U && !tpsFaultFlag());
+      }
+    }
+  }
+
+  // Failsafe OFF (NL on and off): identical to HEAD for ANY raw / lin input.
+  for (int nl = 0; nl < 2; nl++) {
+    struct m52_adv_config_t cfg = makeTpsCfg(nl != 0, 15U, 252U, 0U);
+    cfg.m52AdvFlags = (uint8_t)(cfg.m52AdvFlags & (uint8_t)(~M52_FLAG_TPS_FAILSAFE));
+    M52LegacyTps legacy = { 0U, false };
+    m52AdvInit();
+    uint32_t rng = 0x7B50FF01UL + (uint32_t)nl;
+    for (int i = 0; i < 5000; i++) {
+      rng = rng * 1664525UL + 1013904223UL;
+      const uint8_t lin = (uint8_t)(rng >> 24);
+      const uint8_t raw = (uint8_t)(rng >> 16);
+      const uint8_t out = tpsStep(&cfg, raw, lin);
+      M52_REQUIRE(out == legacyProcessTps(cfg, legacy, raw, lin));
+      M52_REQUIRE(m52State.tpsFaultCounter == 0U && !tpsFaultFlag());
+    }
+  }
+
+  // NL bins invalid (bins[7] <= bins[0]) -> NL bypassed, linear TPS published.
+  struct m52_adv_config_t flat = nlCfg;
+  flat.nlTpsRawBins[7] = flat.nlTpsRawBins[0];
+  m52AdvInit();
+  for (int l = 0; l <= 200; l++) { M52_REQUIRE(tpsStep(&flat, 150U, (uint8_t)l) == (uint8_t)l); }
+  std::cout << "[PASS] w03 W3-T1/T11 (W3-I6): plausible samples identical to HEAD 2abc3bd (1/2-count sweeps, jitter, random walk, NL on/off), bypass transparent.\n";
+}
+
+// --- W3-T2 / T3 / T4 / T7 / T8: hard faults -> hold, then 1 count/read slew to limp or fallback --
+static void runTpsHardFault(bool nlOn, uint8_t fallback, bool fromWot, uint8_t faultRaw, uint8_t faultLin) {
+  const struct m52_adv_config_t cfg = makeTpsCfg(nlOn, 15U, 252U, fallback);
+  const uint8_t goodRaw = fromWot ? (uint8_t)45U : (uint8_t)240U;
+  const uint8_t goodLin = fromWot ? (uint8_t)200U : (uint8_t)0U;
+  const uint8_t start = goodLin;                        // NL(0) == 0 and NL(200) == 200
+  int target = (fallback > 0U) ? (int)fallback : (int)M52_TPS_LIMP_PCT2;
+  if (target > 200) { target = 200; }
+
+  m52AdvInit();
+  for (int i = 0; i < 10; i++) { M52_REQUIRE(tpsStep(&cfg, goodRaw, goodLin) == start); }
+
+  // Pre-debounce: the 4 first bad samples never reach the TPS channel (S2).
+  for (int i = 1; i <= 4; i++) {
+    M52_REQUIRE(tpsStep(&cfg, faultRaw, faultLin) == start);
+    M52_REQUIRE(m52State.tpsFaultCounter == (uint8_t)i && !tpsFaultFlag());
+  }
+  // 5th bad sample latches the fault; from here exactly 1 count per read towards the target (S3).
+  int expect = (int)start;
+  for (int i = 5; i <= 260; i++) {
+    if (expect < target) { expect++; } else if (expect > target) { expect--; }
+    M52_REQUIRE((int)tpsStep(&cfg, faultRaw, faultLin) == expect);
+    M52_REQUIRE(tpsFaultFlag());
+    M52_REQUIRE(m52State.tpsFaultCounter == (uint8_t)((i < 20) ? i : 20));
+  }
+  M52_REQUIRE(expect == target);                         // W3-I4: converged exactly
+
+  // W3-T7: recovery. The flag clears exactly when the counter is back to 0 (20 good reads), and only
+  // then the real (NL-mapped) TPS is published again.
+  const uint8_t backRaw = 150U;
+  const uint8_t backLin = 92U;
+  for (int i = 1; i <= 19; i++) {
+    M52_REQUIRE((int)tpsStep(&cfg, backRaw, backLin) == target);
+    M52_REQUIRE(tpsFaultFlag() && m52State.tpsFaultCounter == (uint8_t)(20 - i));
+  }
+  M52_REQUIRE(tpsStep(&cfg, backRaw, backLin) == (nlOn ? nlOf(cfg, backLin) : backLin));
+  M52_REQUIRE(!tpsFaultFlag() && m52State.tpsFaultCounter == 0U);
+}
+
+static void testW3HardFaults() {
+  for (int nl = 0; nl < 2; nl++) {
+    // W3-T2 / T3: short to GND on the inverted sensor (raw 0 -> linear 200 = phantom WOT before w03)
+    runTpsHardFault(nl != 0, 0U, false, 0U, 200U);
+    runTpsHardFault(nl != 0, 0U, true, 0U, 200U);
+    // W3-T4: short to 5 V (raw 255 -> linear 0)
+    runTpsHardFault(nl != 0, 0U, false, 255U, 0U);
+    runTpsHardFault(nl != 0, 0U, true, 255U, 0U);
+    // Just outside the window on both sides (14 and 253 with window 15..252)
+    runTpsHardFault(nl != 0, 0U, true, 14U, 200U);
+    runTpsHardFault(nl != 0, 0U, false, 253U, 0U);
+    // W3-T8: fixed fallback 40 and 255 (clamped to 200)
+    runTpsHardFault(nl != 0, 40U, false, 0U, 200U);
+    runTpsHardFault(nl != 0, 40U, true, 255U, 0U);
+    runTpsHardFault(nl != 0, 255U, false, 0U, 200U);
+    runTpsHardFault(nl != 0, 255U, true, 255U, 0U);
+  }
+  // Limp value sits above the DFCO threshold (2 counts) and far below flood clear (160) / launch (140).
+  M52_REQUIRE(M52_TPS_LIMP_PCT2 == 6U);
+  std::cout << "[PASS] w03 W3-T2/T3/T4/T7/T8: hard TPS fault holds 4 reads, then slews 1 count/read to limp 3 % / fallback; clean recovery.\n";
+}
+
+// --- W3-T5 / W3-T6: spikes and intermittent contact ----------------------------------------------
+static void testW3SpikesAndIntermittent() {
+  for (int nl = 0; nl < 2; nl++) {
+    const struct m52_adv_config_t cfg = makeTpsCfg(nl != 0, 15U, 252U, 0U);
+    const uint8_t raw = 180U;
+    const uint8_t lin = 60U;                            // 30 % TPS
+    const uint8_t steady = (nl != 0) ? nlOf(cfg, lin) : lin;
+
+    // W3-T5: single-sample spike -> output untouched on the spike and after, no flag, counter back to 0.
+    m52AdvInit();
+    for (int i = 0; i < 10; i++) { M52_REQUIRE(tpsStep(&cfg, raw, lin) == steady); }
+    for (int spike = 0; spike < 2; spike++) {
+      M52_REQUIRE(tpsStep(&cfg, spike ? (uint8_t)255U : (uint8_t)0U, spike ? (uint8_t)0U : (uint8_t)200U) == steady);
+      M52_REQUIRE(m52State.tpsFaultCounter == 1U && !tpsFaultFlag());
+      M52_REQUIRE(tpsStep(&cfg, raw, lin) == steady);
+      M52_REQUIRE(m52State.tpsFaultCounter == 0U && !tpsFaultFlag());
+    }
+
+    // W3-T6a: strict 1:1 bad/good alternation -> up/down counter toggles 1/0, the flag never latches,
+    // bad samples are held and good samples are published (the channel never carries a bad value).
+    m52AdvInit();
+    for (int i = 0; i < 10; i++) { (void)tpsStep(&cfg, raw, lin); }
+    for (int i = 0; i < 200; i++) {
+      const bool bad = ((i % 2) == 0);
+      M52_REQUIRE(tpsStep(&cfg, bad ? (uint8_t)0U : raw, bad ? (uint8_t)200U : lin) == steady);
+      M52_REQUIRE(m52State.tpsFaultCounter == (bad ? 1U : 0U) && !tpsFaultFlag());
+    }
+
+    // W3-T6b: 50 % bad/good after a 5-sample dropout -> counter never returns to 0, fault stays latched
+    // for all 200 reads and the output walks to the limp value 1 count/read and stays there.
+    m52AdvInit();
+    for (int i = 0; i < 10; i++) { (void)tpsStep(&cfg, raw, lin); }
+    for (int i = 0; i < 4; i++) { M52_REQUIRE(tpsStep(&cfg, 0U, 200U) == steady); }
+    int expect = (int)steady;
+    for (int i = 0; i < 200; i++) {
+      const bool bad = ((i % 2) == 0);
+      if (expect > (int)M52_TPS_LIMP_PCT2) { expect--; } else if (expect < (int)M52_TPS_LIMP_PCT2) { expect++; }
+      M52_REQUIRE((int)tpsStep(&cfg, bad ? (uint8_t)0U : raw, bad ? (uint8_t)200U : lin) == expect);
+      M52_REQUIRE(tpsFaultFlag() && m52State.tpsFaultCounter == (bad ? 5U : 4U));
+    }
+    M52_REQUIRE(expect == (int)M52_TPS_LIMP_PCT2);
+
+    // W3-T6c: bursts of 10 bad / 10 good -> fault set on the 5th bad, cleared on the 10th good; while
+    // bad or latched the output never moves more than 1 count per read (checked inside tpsStep()).
+    m52AdvInit();
+    for (int i = 0; i < 10; i++) { (void)tpsStep(&cfg, raw, lin); }
+    for (int i = 0; i < 200; i++) {
+      const int phase = i % 20;
+      const bool bad = (phase < 10);
+      const uint8_t out = tpsStep(&cfg, bad ? (uint8_t)255U : raw, bad ? (uint8_t)0U : lin);
+      M52_REQUIRE(tpsFaultFlag() == ((phase >= 4) && (phase <= 18)));
+      if (phase == 19) { M52_REQUIRE(out == steady); }
+      M52_REQUIRE(out <= steady && out + 15U >= steady);
+    }
+  }
+  std::cout << "[PASS] w03 W3-T5/T6: single spikes invisible; intermittent contact held or latched, never > 1 count/read while bad.\n";
+}
+
+// --- W3-T9: live edit invalidating the window (or disabling the failsafe) with the fault latched --
+static void testW3WindowInvalidated() {
+  for (int mode = 0; mode < 3; mode++) {
+    struct m52_adv_config_t cfg = makeTpsCfg(true, 15U, 252U, 0U);
+    m52AdvInit();
+    for (int i = 0; i < 10; i++) { (void)tpsStep(&cfg, 240U, 0U); }
+    for (int i = 0; i < 30; i++) { (void)tpsStep(&cfg, 0U, 200U); }
+    M52_REQUIRE(tpsFaultFlag() && m52State.tpsFaultCounter == 20U && m52State.nlTpsPct2 == M52_TPS_LIMP_PCT2);
+    if (mode == 0) { cfg.tpsFailMaxAdc = cfg.tpsFailMinAdc; }                // max == min
+    if (mode == 1) { cfg.tpsFailMinAdc = 200U; cfg.tpsFailMaxAdc = 100U; }   // max < min
+    if (mode == 2) { cfg.m52AdvFlags = (uint8_t)(cfg.m52AdvFlags & (uint8_t)(~M52_FLAG_TPS_FAILSAFE)); }
+    M52_REQUIRE(m52TpsRawPlausible(&cfg, 0U) && m52TpsRawPlausible(&cfg, 255U));
+    M52_REQUIRE(tpsStep(&cfg, 0U, 60U) == nlOf(cfg, 60U));
+    M52_REQUIRE(m52State.tpsFaultCounter == 0U && !tpsFaultFlag());            // S6 / W3-I5
+  }
+  std::cout << "[PASS] w03 W3-T9: invalid window / failsafe off clears a latched TPS fault (S6).\n";
+}
+
+// --- W3-T12: truth table of m52TpsRawPlausible() -------------------------------------------------
+static void testW3RawPlausibleTruthTable() {
+  struct m52_adv_config_t zeroCfg;
+  std::memset(&zeroCfg, 0x00, sizeof(zeroCfg));
+  struct m52_adv_config_t ffCfg;
+  std::memset(&ffCfg, 0xFF, sizeof(ffCfg));
+  struct m52_adv_config_t offCfg = makeTpsCfg(true, 15U, 252U, 0U);
+  offCfg.m52AdvFlags = (uint8_t)(offCfg.m52AdvFlags & (uint8_t)(~M52_FLAG_TPS_FAILSAFE));
+  const struct m52_adv_config_t eqCfg = makeTpsCfg(true, 100U, 100U, 0U);
+  const struct m52_adv_config_t invCfg = makeTpsCfg(true, 200U, 100U, 0U);
+  const struct m52_adv_config_t *alwaysTrue[6] = { NULL, &zeroCfg, &ffCfg, &offCfg, &eqCfg, &invCfg };
+  static const uint8_t windows[4][2] = { { 15U, 252U }, { 20U, 250U }, { 0U, 255U }, { 100U, 101U } };
+
+  for (int raw = 0; raw <= 255; raw++) {
+    for (int i = 0; i < 6; i++) { M52_REQUIRE(m52TpsRawPlausible(alwaysTrue[i], (uint8_t)raw)); }
+    for (int w = 0; w < 4; w++) {
+      const struct m52_adv_config_t cfg = makeTpsCfg((raw & 1) != 0, windows[w][0], windows[w][1], (uint8_t)raw);
+      const bool inside = (raw >= (int)windows[w][0]) && (raw <= (int)windows[w][1]);    // inclusive limits
+      const struct m52_adv_state_t before = m52State;
+      M52_REQUIRE(m52TpsRawPlausible(&cfg, (uint8_t)raw) == inside);
+      M52_REQUIRE(nonTpsStateEqual(before, m52State) && (before.nlTpsPct2 == m52State.nlTpsPct2) &&
+                  (before.tpsFaultCounter == m52State.tpsFaultCounter) &&
+                  (before.statusFlags == m52State.statusFlags));                        // pure, no state
+    }
+  }
+  std::cout << "[PASS] w03 W3-T12: m52TpsRawPlausible truth table (bypass / flag off / invalid window / inclusive limits).\n";
+}
+
+// --- readTPS() front end: host mirror of the M52 branch of sensors.cpp (W3-I3, S2, S3, S4) -------
+struct M52TpsFrontEnd {
+  uint8_t tpsADC;     // currentStatus.tpsADC
+  uint8_t tps;        // currentStatus.TPS
+};
+
+static uint8_t lowPass8(uint8_t input, uint8_t alpha, uint8_t prior) {
+  return (uint8_t)((((uint32_t)input * (256U - (uint32_t)alpha)) + ((uint32_t)prior * (uint32_t)alpha)) / 256U);
+}
+
+// Linear mapping of readTPS() for the real tune: tpsMin 240 / tpsMax 45 (reversed branch).
+static uint8_t linFromInvertedAdc(uint8_t adc) {
+  int v = 255 - (int)adc;
+  if (v < 15) { v = 15; }
+  if (v > 210) { v = 210; }
+  return (uint8_t)(((v - 15) * 200) / 195);
+}
+
+static uint8_t readTpsMirror(const struct m52_adv_config_t *cfg, M52TpsFrontEnd &fe, uint8_t raw,
+                             bool useFilter, uint8_t alpha) {
+  if (m52TpsRawPlausible(cfg, raw)) {
+    if (useFilter && (m52State.tpsFaultCounter == 0U)) { fe.tpsADC = lowPass8(raw, alpha, fe.tpsADC); }
+    else { fe.tpsADC = raw; }
+  }
+  fe.tps = tpsStep(cfg, raw, linFromInvertedAdc(fe.tpsADC));
+  return fe.tps;
+}
+
+// HEAD 2abc3bd front end: every sample enters the filter, the FILTERED ADC feeds the old failsafe.
+static uint8_t readTpsLegacy(const struct m52_adv_config_t &cfg, M52LegacyTps &st, M52TpsFrontEnd &fe,
+                             uint8_t raw, uint8_t alpha) {
+  fe.tpsADC = lowPass8(raw, alpha, fe.tpsADC);
+  fe.tps = legacyProcessTps(cfg, st, fe.tpsADC, linFromInvertedAdc(fe.tpsADC));
+  return fe.tps;
+}
+
+static void testW3ReadTpsFrontEnd() {
+  static const uint8_t alphas[5] = { 0U, 8U, 50U, 128U, 240U };
+  const struct m52_adv_config_t cfg = makeTpsCfg(true, 15U, 252U, 0U);
+  uint8_t legacyWorst = 0U;
+
+  for (int a = 0; a < 5; a++) {
+    const uint8_t alpha = alphas[a];
+
+    // S2 / S3: idle, then TPS signal shorted to GND on the inverted sensor.
+    m52AdvInit();
+    M52TpsFrontEnd fe = { 240U, 0U };
+    M52TpsFrontEnd feOld = { 240U, 0U };
+    M52LegacyTps old = { 0U, false };
+    for (int i = 0; i < 300; i++) {
+      M52_REQUIRE(readTpsMirror(&cfg, fe, 240U, true, alpha) == 0U);
+      (void)readTpsLegacy(cfg, old, feOld, 240U, alpha);
+    }
+    uint8_t newMax = 0U;
+    uint8_t oldMax = 0U;
+    for (int i = 0; i < 300; i++) {
+      const uint8_t t = readTpsMirror(&cfg, fe, 0U, true, alpha);
+      M52_REQUIRE(fe.tpsADC == 240U);                                    // W3-I3: filter never fed
+      if (t > newMax) { newMax = t; }
+      const uint8_t tOld = readTpsLegacy(cfg, old, feOld, 0U, alpha);
+      if (tOld > oldMax) { oldMax = tOld; }
+    }
+    M52_REQUIRE(newMax == M52_TPS_LIMP_PCT2 && fe.tps == M52_TPS_LIMP_PCT2);   // never a phantom WOT
+    M52_REQUIRE(oldMax >= 160U);                                         // pre-w03: flood-clear territory
+    if (oldMax > legacyWorst) { legacyWorst = oldMax; }
+
+    // Sensor reconnected at part throttle (ADC 150): the filter is re-seeded with the first good raw
+    // sample (no filter-memory ghost), the limp value is kept until the counter is back to 0, and only
+    // then the real TPS is published again.
+    for (int i = 1; i <= 19; i++) {
+      M52_REQUIRE(readTpsMirror(&cfg, fe, 150U, true, alpha) == M52_TPS_LIMP_PCT2);
+      M52_REQUIRE(fe.tpsADC == 150U);
+    }
+    M52_REQUIRE(readTpsMirror(&cfg, fe, 150U, true, alpha) == nlOf(cfg, linFromInvertedAdc(150U)));
+    M52_REQUIRE(fe.tpsADC == 150U && !tpsFaultFlag());
+
+    // S4: single 0 V / 5 V spike at part throttle -> no ghost on the spike nor on any later sample.
+    m52AdvInit();
+    fe.tpsADC = 150U;
+    fe.tps = 0U;
+    feOld = fe;
+    old.counter = 0U;
+    old.fault = false;
+    uint8_t steady = 0U;
+    uint8_t steadyOld = 0U;
+    for (int i = 0; i < 300; i++) {
+      steady = readTpsMirror(&cfg, fe, 150U, true, alpha);
+      steadyOld = readTpsLegacy(cfg, old, feOld, 150U, alpha);
+    }
+    M52_REQUIRE(steady == steadyOld && steady > 60U);
+    for (int spike = 0; spike < 2; spike++) {
+      bool oldGhost = false;
+      M52_REQUIRE(readTpsMirror(&cfg, fe, spike ? (uint8_t)255U : (uint8_t)0U, true, alpha) == steady);
+      if (readTpsLegacy(cfg, old, feOld, spike ? (uint8_t)255U : (uint8_t)0U, alpha) != steady) { oldGhost = true; }
+      for (int i = 0; i < 100; i++) {
+        M52_REQUIRE(readTpsMirror(&cfg, fe, 150U, true, alpha) == steady);
+        M52_REQUIRE(fe.tpsADC == 150U);
+        if (readTpsLegacy(cfg, old, feOld, 150U, alpha) != steady) { oldGhost = true; }
+      }
+      M52_REQUIRE(oldGhost);                                             // documents S4 on HEAD 2abc3bd
+    }
+
+    // Key-on with a dead sensor: readTPS(false) must not report WOT (flood clear) at priming.
+    m52AdvInit();
+    M52TpsFrontEnd boot = { 0U, 0U };
+    M52_REQUIRE(readTpsMirror(&cfg, boot, 0U, false, alpha) == 0U);
+    M52_REQUIRE(readTpsMirror(&cfg, boot, 255U, false, alpha) == 0U);
+
+    // Bypass (EEPROM 0x00): bit-identical to the upstream front end (always filtered, no gating).
+    struct m52_adv_config_t zeroCfg;
+    std::memset(&zeroCfg, 0x00, sizeof(zeroCfg));
+    m52AdvInit();
+    M52TpsFrontEnd feByp = { 0U, 0U };
+    uint8_t upstreamAdc = 0U;
+    uint32_t rng = 0xB1A55ED0UL + alpha;
+    for (int i = 0; i < 3000; i++) {
+      rng = rng * 1664525UL + 1013904223UL;
+      const uint8_t raw = (uint8_t)(rng >> 24);
+      upstreamAdc = lowPass8(raw, alpha, upstreamAdc);
+      M52_REQUIRE(readTpsMirror(&zeroCfg, feByp, raw, true, alpha) == linFromInvertedAdc(upstreamAdc));
+      M52_REQUIRE(feByp.tpsADC == upstreamAdc);
+    }
+  }
+  std::cout << "[PASS] w03 readTPS() mirror (S2/S3/S4, W3-I3): GND short peaks at " << (int)M52_TPS_LIMP_PCT2
+            << " counts (HEAD 2abc3bd: " << (int)legacyWorst << "), no filter ghosts for ADCFILTER 0..240.\n";
+}
+
+// --- W3-T14: differential fuzz against the independent model --------------------------------------
+static void testW3TpsFuzz() {
+  struct m52_adv_config_t cfg = makeDefaultM52Cfg();
+  const struct m52_adv_config_t *cfgPtr = &cfg;
+  M52RefTps ref = { 0U, false, 0U };
+  m52AdvInit();
+  uint32_t rng = 0x7B5F0221UL;
+  uint32_t badSteps = 0U;
+  uint32_t faultSteps = 0U;
+  uint32_t nlSteps = 0U;
+  uint8_t stickyRaw = 128U;
+  uint8_t stickyLin = 0U;
+
+  for (uint32_t iter = 0; iter < 120000UL; iter++) {
+    rng = rng * 1664525UL + 1013904223UL;
+    if ((iter % 97U) == 0U) {
+      const uint32_t kind = (rng >> 28) % 6U;
+      cfg = makeDefaultM52Cfg();
+      cfgPtr = &cfg;
+      uint32_t r = rng;
+      if (kind == 1U) {                               // fully random 94 bytes
+        uint8_t *rawCfg = (uint8_t *)&cfg;
+        for (size_t i = 0; i < sizeof(cfg); i++) { r = r * 1664525UL + 1013904223UL; rawCfg[i] = (uint8_t)(r >> 24); }
+      } else if (kind == 2U) {                        // random window / fallback / flags
+        r = r * 1664525UL + 1013904223UL; cfg.tpsFailMinAdc = (uint8_t)(r >> 24);
+        r = r * 1664525UL + 1013904223UL; cfg.tpsFailMaxAdc = (uint8_t)(r >> 24);
+        r = r * 1664525UL + 1013904223UL; cfg.tpsFailFallbackPct = (uint8_t)(r >> 24);
+        r = r * 1664525UL + 1013904223UL; cfg.m52AdvFlags = (uint8_t)(r >> 24);
+      } else if (kind == 3U) {
+        std::memset(&cfg, ((r >> 8) & 1U) ? 0xFF : 0x00, sizeof(cfg));
+      } else if (kind == 4U) {
+        cfgPtr = NULL;
+      } else {
+        cfg.tpsFailMinAdc = 15U; cfg.tpsFailMaxAdc = 252U;   // real tune
+        r = r * 1664525UL + 1013904223UL; cfg.tpsFailFallbackPct = ((r >> 30) == 0U) ? (uint8_t)(r >> 16) : (uint8_t)0U;
+      }
+    }
+
+    rng = rng * 1664525UL + 1013904223UL;
+    const uint32_t a = rng;
+    // Mostly slow moving signals with dropouts, sometimes pure noise.
+    switch ((a >> 28) & 0x7U) {
+      case 0U: stickyRaw = 0U; break;
+      case 1U: stickyRaw = 255U; break;
+      case 2U: stickyRaw = (uint8_t)(a >> 8); break;
+      case 3U: stickyRaw = (uint8_t)(45U + ((a >> 8) % 196U)); break;
+      default: break;
+    }
+    switch ((a >> 24) & 0xFU) {
+      case 0U: stickyLin = (uint8_t)(a >> 16); break;                 // may exceed 200
+      case 1U: stickyLin = 0U; break;
+      case 2U: stickyLin = 200U; break;
+      case 3U: case 4U: case 5U: case 6U:
+        stickyLin = (uint8_t)((stickyLin < 200U) ? (stickyLin + 1U) : 200U); break;
+      case 7U: case 8U: case 9U: case 10U:
+        stickyLin = (uint8_t)((stickyLin > 0U) ? (stickyLin - 1U) : 0U); break;
+      default: break;
+    }
+
+    const bool plausible = m52TpsRawPlausible(cfgPtr, stickyRaw);
+    const uint8_t out = tpsStep(cfgPtr, stickyRaw, stickyLin);       // W3-I1 / W3-I2 / counter / isolation inside
+    const uint8_t expect = refTpsStep(cfgPtr, ref, stickyRaw, stickyLin);
+    M52_REQUIRE(out == expect);
+    M52_REQUIRE(m52State.tpsFaultCounter == ref.counter && tpsFaultFlag() == ref.fault);
+    if (!plausible) { badSteps++; }
+    if (tpsFaultFlag()) { faultSteps++; }
+    if (plausible && !tpsFaultFlag() && (cfgPtr != NULL) && ((cfg.m52AdvFlags & M52_FLAG_NL_TPS) != 0U)) { nlSteps++; }
+  }
+  M52_REQUIRE(badSteps > 10000U && faultSteps > 10000U && nlSteps > 10000U);    // fuzz is not vacuous
+  std::cout << "[PASS] w03 W3-T14 fuzz: 120,000 steps (" << badSteps << " bad samples, " << faultSteps
+            << " latched) match the independent model; W3-I1/I2 hold, 0 UBSan issues.\n";
+}
+
+// --- W3-T15: source guards for the parts that only exist in sensors.cpp ---------------------------
+static std::string stripCommentsAndWhitespace(const std::string &in) {
+  std::string out;
+  out.reserve(in.size());
+  size_t i = 0;
+  while (i < in.size()) {
+    if ((in[i] == '/') && ((i + 1U) < in.size()) && (in[i + 1U] == '/')) {
+      while ((i < in.size()) && (in[i] != '\n')) { i++; }
+    } else if ((in[i] == '/') && ((i + 1U) < in.size()) && (in[i + 1U] == '*')) {
+      i += 2U;
+      while (((i + 1U) < in.size()) && !((in[i] == '*') && (in[i + 1U] == '/'))) { i++; }
+      i += 2U;
+    } else {
+      const char c = in[i];
+      if ((c != ' ') && (c != '\t') && (c != '\r') && (c != '\n')) { out.push_back(c); }
+      i++;
+    }
+  }
+  return out;
+}
+
+static std::string sliceBetween(const std::string &s, const std::string &from, const std::string &to) {
+  const size_t a = s.find(from);
+  M52_REQUIRE(a != std::string::npos);
+  const size_t b = s.find(to, a + from.size());
+  M52_REQUIRE(b != std::string::npos);
+  return s.substr(a, b - a);
+}
+
+static size_t countOccurrences(const std::string &s, const std::string &needle) {
+  size_t n = 0;
+  size_t pos = 0;
+  while ((pos = s.find(needle, pos)) != std::string::npos) { n++; pos += needle.size(); }
+  return n;
+}
+
+static void testW3SensorSourceGuards() {
+  std::string root;
+  const std::string self(__FILE__);
+  const size_t tail = self.rfind("tests/test_m52_advanced.cpp");
+  if (tail != std::string::npos) { root = self.substr(0, tail); }
+  const std::string roots[3] = { root, std::string("./"), std::string("../") };
+  std::string raw;
+  bool found = false;
+  for (int i = 0; (i < 3) && !found; i++) {
+    found = readTextFile(roots[i] + "speeduino-m52-adv/speeduino/sensors.cpp", raw);
+  }
+  M52_REQUIRE(found);                                   // fail closed
+  const std::string s = stripCommentsAndWhitespace(raw);
+
+  // readTPS(): raw sample gated by the plausibility check BEFORE the filter; the raw (unfiltered) ADC
+  // goes to m52ProcessTPS(); upstream path preserved under #else.
+  const std::string tps = sliceBetween(s, "voidreadTPS(booluseFilter){", "voidreadCLT(booluseFilter)");
+  const size_t rawRead = tps.find("uint8_ttempTPS=(uint8_t)fastMap10Bit(readAnalogSensor(pinTPS),0U,255U);");
+  const size_t gate = tps.find(
+      "#ifdefined(M52_ADV_FORK)if(m52TpsRawPlausible(M52_CFG,tempTPS)){"
+      "if((useFilter==true)&&(m52State.tpsFaultCounter==0U)){"
+      "currentStatus.tpsADC=(uint8_t)LOW_PASS_FILTER((uint16_t)tempTPS,configPage4.ADCFILTER_TPS,(uint16_t)currentStatus.tpsADC);}"
+      "else{currentStatus.tpsADC=tempTPS;}}"
+      "#else"
+      "if(useFilter==true){currentStatus.tpsADC=(uint8_t)LOW_PASS_FILTER((uint16_t)tempTPS,configPage4.ADCFILTER_TPS,(uint16_t)currentStatus.tpsADC);}"
+      "else{currentStatus.tpsADC=tempTPS;}"
+      "#endif");
+  const size_t linMap = tps.find("uint8_ttempADC=currentStatus.tpsADC;");
+  const size_t process = tps.find("#ifdefined(M52_ADV_FORK)currentStatus.TPS=m52ProcessTPS(M52_CFG,tempTPS,currentStatus.TPS);#endif");
+  M52_REQUIRE(rawRead != std::string::npos && gate != std::string::npos);
+  M52_REQUIRE(linMap != std::string::npos && process != std::string::npos);
+  M52_REQUIRE(rawRead < gate && gate < linMap && linMap < process);
+  M52_REQUIRE(countOccurrences(tps, "currentStatus.tpsADC=") == 4U);       // 2 gated (M52) + 2 upstream (#else)
+  M52_REQUIRE(countOccurrences(s, "m52ProcessTPS(") == 1U);
+  M52_REQUIRE(countOccurrences(s, "m52TpsRawPlausible(") == 1U);
+  M52_REQUIRE(tps.find("currentStatus.TPSlast=currentStatus.TPS;") < rawRead);
+
+  // Baro limits untouched and single-sourced.
+  M52_REQUIRE(countOccurrences(s, "staticconstexpruint16_tBARO_MIN=65U;") == 1U);
+  M52_REQUIRE(countOccurrences(s, "staticconstexpruint16_tBARO_MAX=108U;") == 1U);
+  M52_REQUIRE(s.find("return(baro>=BARO_MIN)&&(baro<=BARO_MAX);") != std::string::npos);
+
+  // Rev. A2 (red-team #44): the external-baro plausibility is evaluated on the RAW 10-bit ADC, before
+  // the low-pass filter. These three blocks must match the spec text exactly, because the behaviour
+  // is verified on the host model below (testW3BaroRawGateModel) which mirrors them line by line.
+  M52_REQUIRE(countOccurrences(s,
+      "#ifdefined(M52_ADV_FORK)"
+      "staticinlineboolm52BaroAdcPlausible(uint16_tadc){"
+      "int16_tkpa=fastMap10Bit(adc,configPage2.baroMin,configPage2.baroMax);"
+      "return(kpa>=0)&&(kpa<=(int16_t)UINT8_MAX)&&isValidBaro((uint8_t)kpa);}"
+      "#endif") == 1U);
+  M52_REQUIRE(countOccurrences(s,
+      "staticinlinevoidsetBaroFromSensorReading(uint16_tsensorReading){"
+      "#ifdefined(M52_ADV_FORK)"
+      "if(m52BaroAdcPlausible(sensorReading)){"
+      "currentStatus.baroADC=sensorReading;"
+      "currentStatus.baro=(uint8_t)fastMap10Bit(sensorReading,configPage2.baroMin,configPage2.baroMax);}"
+      "#else"
+      "currentStatus.baroADC=sensorReading;"
+      "int16_ttempValue=fastMap10Bit(currentStatus.baroADC,configPage2.baroMin,configPage2.baroMax);"
+      "currentStatus.baro=(uint8_t)max((int16_t)0,tempValue);"
+      "#endif}") == 1U);
+  M52_REQUIRE(countOccurrences(s,
+      "voidreadBaro(void){if(configPage6.useExtBaro!=0U){"
+      "#ifdefined(M52_ADV_FORK)"
+      "uint16_trawBaro=readMAPSensor(pinBaro);"
+      "if(m52BaroAdcPlausible(rawBaro)){"
+      "uint16_tnextBaro=m52BaroAdcPlausible(currentStatus.baroADC)"
+      "?LOW_PASS_FILTER(rawBaro,configPage4.ADCFILTER_BARO,currentStatus.baroADC)"
+      ":rawBaro;"
+      "setBaroFromSensorReading(nextBaro);}"
+      "#else"
+      "setBaroFromSensorReading(LOW_PASS_FILTER(readMAPSensor(pinBaro),configPage4.ADCFILTER_BARO,currentStatus.baroADC));"
+      "#endif"
+      "}elseif((currentStatus.RPM==0U)&&!engineIsRunning(micros()-MICROS_PER_SEC)){setBaroFromMAP();}else{}}") == 1U);
+  M52_REQUIRE(countOccurrences(s, "m52BaroAdcPlausible(") == 4U);        // definition + setter + 2 in readBaro()
+
+  // No other writer of baro / baroADC may appear in sensors.cpp (each one would bypass the guard):
+  // setter (M52 + upstream #else), setBaroFromMAP (validated), 2 EEPROM/100 kPa seeds.
+  M52_REQUIRE(countOccurrences(s, "currentStatus.baro=") == 5U);
+  M52_REQUIRE(countOccurrences(s, "currentStatus.baroADC=") == 2U);
+
+  // initialiseMAPBaro(): plausible seed (EEPROM / 100 kPa, then MAP) BEFORE the first external reading.
+  const std::string baroInit = sliceBetween(s, "voidinitialiseMAPBaro(void){", "voidresetMAPcycleAndEvent(void)");
+  const size_t ext = baroInit.find("if(configPage6.useExtBaro!=0U){");
+  const size_t seed = baroInit.find(
+      "#ifdefined(M52_ADV_FORK)uint8_tlastBaro=readLastBaro();"
+      "currentStatus.baro=isValidBaro(lastBaro)?lastBaro:100U;setBaroFromMAP();#endif");
+  const size_t firstExt = baroInit.find("setBaroFromSensorReading(readMAPSensor(pinBaro));");
+  M52_REQUIRE(ext != std::string::npos && seed != std::string::npos && firstExt != std::string::npos);
+  M52_REQUIRE(ext < seed && seed < firstExt);
+  M52_REQUIRE(firstExt == seed + std::string("#ifdefined(M52_ADV_FORK)uint8_tlastBaro=readLastBaro();"
+                                              "currentStatus.baro=isValidBaro(lastBaro)?lastBaro:100U;setBaroFromMAP();#endif").size());
+
+  // MAP-derived baro still validated before use / EEPROM store.
+  M52_REQUIRE(s.find("if(isValidBaro(tempReading)){currentStatus.baro=tempReading;storeLastBaro(currentStatus.baro);}")
+              != std::string::npos);
+  std::cout << "[PASS] w03 W3-T15 source guards: raw-gated TPS filter + raw ADC into m52ProcessTPS; external baro validated on the RAW ADC before the filter, seeded at boot.\n";
+}
+
+// --- W3-T15b (Rev. A2): host model of the external-baro path, identical to spec 3.3(c)/(e) ---------
+// Same formulas as sensors.cpp (fastMap10Bit, LOW_PASS_FILTER_8BIT<uint16_t,uint32_t>, isValidBaro);
+// the source guard above pins the production text to this model.
+static int16_t fastMap10BitMirror(uint16_t value, int16_t rangeMin, int16_t rangeMax) {
+  const uint16_t range = (uint16_t)(rangeMax - rangeMin);
+  const uint16_t fromStart = (uint16_t)(((uint32_t)value * range) >> 10);
+  return (int16_t)(rangeMin + (int16_t)fromStart);
+}
+
+static bool isValidBaroMirror(uint8_t baro) { return (baro >= 65U) && (baro <= 108U); }
+
+static uint16_t lowPass16(uint16_t input, uint8_t alpha, uint16_t prior) {
+  return (uint16_t)((((uint32_t)input * (256U - (uint32_t)alpha)) + ((uint32_t)prior * (uint32_t)alpha)) / 256U);
+}
+
+struct M52BaroModel {
+  uint16_t baroADC;    // currentStatus.baroADC
+  uint8_t  baro;       // currentStatus.baro
+  int16_t  baroMin;    // configPage2.baroMin
+  int16_t  baroMax;    // configPage2.baroMax
+  uint8_t  alpha;      // configPage4.ADCFILTER_BARO
+};
+
+static bool baroAdcPlausibleModel(const M52BaroModel &m, uint16_t adc) {
+  const int16_t kpa = fastMap10BitMirror(adc, m.baroMin, m.baroMax);
+  return (kpa >= 0) && (kpa <= (int16_t)UINT8_MAX) && isValidBaroMirror((uint8_t)kpa);
+}
+
+static void setBaroModel(M52BaroModel &m, uint16_t reading) {
+  if (baroAdcPlausibleModel(m, reading)) {
+    m.baroADC = reading;
+    m.baro = (uint8_t)fastMap10BitMirror(reading, m.baroMin, m.baroMax);
+  }
+}
+
+static void readBaroModel(M52BaroModel &m, uint16_t raw) {
+  if (baroAdcPlausibleModel(m, raw)) {
+    const uint16_t next = baroAdcPlausibleModel(m, m.baroADC) ? lowPass16(raw, m.alpha, m.baroADC) : raw;
+    setBaroModel(m, next);
+  }
+}
+
+// Rev. 0 / A1 path rejected by the red-team (#44): filter first, store the ADC, validate afterwards.
+static void readBaroRev0(M52BaroModel &m, uint16_t raw) {
+  m.baroADC = lowPass16(raw, m.alpha, m.baroADC);
+  const int16_t kpa = fastMap10BitMirror(m.baroADC, m.baroMin, m.baroMax);
+  if ((kpa >= 0) && (kpa <= (int16_t)UINT8_MAX) && isValidBaroMirror((uint8_t)kpa)) { m.baro = (uint8_t)kpa; }
+}
+
+static uint16_t baroAdcForKpa(int16_t kpa) {          // real tune: baroMin 10 / baroMax 121
+  for (uint16_t adc = 0U; adc <= 1023U; adc++) {
+    if (fastMap10BitMirror(adc, 10, 121) == kpa) { return adc; }
+  }
+  M52_REQUIRE(false);
+  return 0U;
+}
+
+static void testW3BaroRawGateModel() {
+  M52_REQUIRE(fastMap10BitMirror(554U, 10, 121) == 70 && fastMap10BitMirror(757U, 10, 121) == 92);
+
+  // The 5 red-team scenarios (#44). `rev0` documents the rejected behaviour with the red-team's own
+  // numbers (validates the fidelity of this model); `fix` is the Rev. A2 path.
+  struct Scenario { uint8_t alpha; uint16_t goodAdc; uint8_t goodKpa; uint16_t faultAdc; int faultReads; uint8_t rev0Kpa; };
+  static const Scenario sc[4] = {
+    {  64U, 554U, 70U, 1023U, 30, 108U },     // 5 V short at 70 kPa: rev. 0 latched 108 kPa (-35 % fuel at WOT)
+    { 128U, 757U, 92U, 1023U, 30, 106U },     // 5 V short at 92 kPa: rev. 0 latched 106 kPa
+    { 180U, 757U, 92U,    0U, 30,  67U },     // GND short at 92 kPa: rev. 0 latched 67 kPa (+37 % fuel)
+    {  64U, 757U, 92U,    0U,  1,  76U },     // single GND spike: rev. 0 read 76 kPa on the NEXT good sample
+  };
+  for (int i = 0; i < 4; i++) {
+    M52BaroModel fix = { sc[i].goodAdc, sc[i].goodKpa, 10, 121, sc[i].alpha };
+    M52BaroModel rev0 = fix;
+    for (int k = 0; k < sc[i].faultReads; k++) {
+      readBaroModel(fix, sc[i].faultAdc);
+      readBaroRev0(rev0, sc[i].faultAdc);
+      M52_REQUIRE(fix.baro == sc[i].goodKpa && fix.baroADC == sc[i].goodAdc);        // frozen at last valid
+    }
+    if (sc[i].faultReads > 1) { M52_REQUIRE(rev0.baro == sc[i].rev0Kpa); }           // rev. 0 latch
+    readBaroModel(fix, sc[i].goodAdc);                                               // sensor back
+    readBaroRev0(rev0, sc[i].goodAdc);
+    M52_REQUIRE(fix.baro == sc[i].goodKpa && fix.baroADC == sc[i].goodAdc);          // no recovery spike
+    if (sc[i].faultReads == 1) { M52_REQUIRE(rev0.baro == sc[i].rev0Kpa); }          // rev. 0 spike
+  }
+  // 5th scenario: key-on with a dead sensor (baroADC still 0, baro seeded from EEPROM / MAP), then the
+  // sensor reconnects while running: first good sample re-seeds the filter (rev. 0: 71 kPa, +29.6 %).
+  {
+    M52BaroModel fix = { 0U, 100U, 10, 121, 64U };
+    M52BaroModel rev0 = fix;
+    setBaroModel(fix, 0U);                                 // initialiseMAPBaro(): first raw reading
+    for (int k = 0; k < 10; k++) { readBaroModel(fix, 0U); M52_REQUIRE(fix.baro == 100U && fix.baroADC == 0U); }
+    readBaroModel(fix, 757U);
+    readBaroRev0(rev0, 757U);
+    M52_REQUIRE(fix.baro == 92U && fix.baroADC == 757U);
+    M52_REQUIRE(rev0.baro == 71U);
+  }
+
+  // Sweep: filter strength x every plausible pressure x GND / 5 V / spike / just-outside values.
+  static const uint8_t alphas[6] = { 0U, 8U, 64U, 128U, 180U, 240U };
+  for (int a = 0; a < 6; a++) {
+    for (int16_t kpa = 65; kpa <= 108; kpa++) {
+      const uint16_t adc = baroAdcForKpa(kpa);
+      const uint16_t faults[4] = { 0U, 1023U, (uint16_t)(baroAdcForKpa(65) - 1U), baroAdcForKpa(109) };
+      for (int f = 0; f < 4; f++) {
+        for (int reads = 1; reads <= 40; reads += 13) {
+          M52BaroModel m = { adc, (uint8_t)kpa, 10, 121, alphas[a] };
+          M52_REQUIRE(!baroAdcPlausibleModel(m, faults[f]));
+          for (int k = 0; k < reads; k++) {
+            readBaroModel(m, faults[f]);
+            M52_REQUIRE(m.baro == (uint8_t)kpa && m.baroADC == adc);                 // W3-I9
+          }
+          readBaroModel(m, adc);
+          M52_REQUIRE(m.baro == (uint8_t)kpa && m.baroADC == adc);                   // first read = real value
+          // Real pressure changed while the sensor was away: converge monotonically, never overshoot.
+          const int16_t other = (kpa <= 86) ? (int16_t)(kpa + 4) : (int16_t)(kpa - 4);
+          const uint16_t otherAdc = baroAdcForKpa(other);
+          uint8_t prev = m.baro;
+          for (int k = 0; k < 400; k++) {
+            readBaroModel(m, otherAdc);
+            M52_REQUIRE((other > kpa) ? (m.baro >= prev && m.baro <= (uint8_t)other)
+                                      : (m.baro <= prev && m.baro >= (uint8_t)other));
+            prev = m.baro;
+          }
+          // Upstream integer filter floors, so an upward step may settle up to 256/(256-alpha) ADC
+          // counts short (< 1 kPa for alpha <= 180); a downward step settles exactly.
+          if (alphas[a] <= 200U) {
+            M52_REQUIRE((m.baro == (uint8_t)other) || ((other > kpa) && ((uint8_t)(m.baro + 1U) == (uint8_t)other)));
+          }
+          if (alphas[a] == 0U) { M52_REQUIRE(m.baro == (uint8_t)other && m.baroADC == otherAdc); }
+        }
+      }
+    }
+  }
+
+  // Fuzz incl. hostile calibrations (baroMin <= 0 -> 0 kPa / div-by-0 in PW(), U16 baroMax aliasing,
+  // baroMax < baroMin): baro never leaves 65..108, baroADC only ever holds plausible values (W3-I7/I9).
+  uint32_t rng = 0xBA50A2A2UL;
+  uint32_t accepted = 0U;
+  uint32_t rejected = 0U;
+  M52BaroModel m = { 0U, 100U, 10, 121, 64U };
+  for (uint32_t iter = 0; iter < 200000UL; iter++) {
+    rng = rng * 1664525UL + 1013904223UL;
+    if ((iter % 499U) == 0U) {
+      const uint32_t kind = (rng >> 28) % 4U;
+      m.baroMin = (kind == 1U) ? (int16_t)(-100 + (int16_t)((rng >> 8) % 130U)) : (int16_t)10;
+      m.baroMax = (kind == 2U) ? (int16_t)(100 + (int16_t)((rng >> 8) % 400U))
+                               : ((kind == 3U) ? (int16_t)((rng >> 8) % 60U) : (int16_t)121);
+      m.alpha = (uint8_t)(rng >> 20);
+      if (!baroAdcPlausibleModel(m, m.baroADC)) { m.baroADC = 0U; }      // as after a calibration edit
+    }
+    rng = rng * 1664525UL + 1013904223UL;
+    uint16_t raw;
+    switch ((rng >> 29) & 0x7U) {
+      case 0U: raw = 0U; break;
+      case 1U: raw = 1023U; break;
+      case 2U: raw = (uint16_t)((rng >> 8) % 1024U); break;
+      default: raw = (uint16_t)((m.baroADC + ((rng >> 8) % 41U) + 1004U) % 1024U); break;   // near the last value
+    }
+    const M52BaroModel before = m;
+    const bool rawOk = baroAdcPlausibleModel(m, raw);
+    const bool priorOk = baroAdcPlausibleModel(m, before.baroADC);
+    readBaroModel(m, raw);
+    M52_REQUIRE(m.baro >= 65U && m.baro <= 108U);                                      // W3-I7
+    if (!rawOk) {
+      rejected++;
+      M52_REQUIRE(m.baro == before.baro && m.baroADC == before.baroADC);               // W3-I9
+    } else {
+      accepted++;
+      M52_REQUIRE(baroAdcPlausibleModel(m, m.baroADC));
+      M52_REQUIRE((int16_t)m.baro == fastMap10BitMirror(m.baroADC, m.baroMin, m.baroMax));
+      if (priorOk) {
+        const uint16_t lo = (raw < before.baroADC) ? raw : before.baroADC;
+        const uint16_t hi = (raw < before.baroADC) ? before.baroADC : raw;
+        M52_REQUIRE(m.baroADC >= lo && m.baroADC <= hi);                               // convex, no overshoot
+      } else {
+        M52_REQUIRE(m.baroADC == raw);                                                 // re-seed
+      }
+    }
+  }
+  M52_REQUIRE(accepted > 20000U && rejected > 20000U);
+  // Narrowing guard: 356 kPa (U16 baroMax) must not alias to (uint8_t)100 and pass.
+  M52BaroModel wide = { 0U, 96U, 10, 357, 0U };
+  M52_REQUIRE(fastMap10BitMirror(1023U, 10, 357) == 356 && (uint8_t)356 == 100U);
+  readBaroModel(wide, 1023U);
+  M52_REQUIRE(wide.baro == 96U && wide.baroADC == 0U);
+  std::cout << "[PASS] w03 W3-T15b baro model (A2): 5 red-team #44 scenarios frozen at last valid value, no latch / spike; "
+               "alpha x 65..108 kPa sweep + 200k fuzz hold W3-I7 / W3-I9.\n";
+}
+
+// W3-T18 parity: exactly the sequence asserted on the ATmega2560 in test_m52_perf.cpp (simavr, Gate 4).
+static void testW3AvrParitySequence() {
+  const struct m52_adv_config_t cfg = makeDefaultM52Cfg();          // failsafe 20/250, NL ON, fallback auto
+  m52AdvInit();
+  for (int i = 0; i < 3; i++) { M52_REQUIRE(tpsStep(&cfg, 240U, 0U) == 0U); }
+  for (int i = 0; i < 4; i++) { M52_REQUIRE(tpsStep(&cfg, 0U, 200U) == 0U && !tpsFaultFlag()); }
+  M52_REQUIRE(tpsStep(&cfg, 0U, 200U) == 1U && tpsFaultFlag());
+  for (int i = 0; i < 5; i++) { M52_REQUIRE(tpsStep(&cfg, 0U, 200U) == (uint8_t)(2 + i)); }
+  M52_REQUIRE(m52State.nlTpsPct2 == M52_TPS_LIMP_PCT2 && m52State.tpsFaultCounter == 10U);
+  for (int i = 0; i < 9; i++) { M52_REQUIRE(tpsStep(&cfg, 240U, 0U) == 6U && tpsFaultFlag()); }
+  M52_REQUIRE(tpsStep(&cfg, 240U, 0U) == 0U && !tpsFaultFlag() && m52State.tpsFaultCounter == 0U);
+  M52_REQUIRE(m52TpsRawPlausible(&cfg, 20U) && m52TpsRawPlausible(&cfg, 250U));
+  M52_REQUIRE(!m52TpsRawPlausible(&cfg, 19U) && !m52TpsRawPlausible(&cfg, 251U));
+  std::cout << "[PASS] w03 W3-T18 parity: host reproduces the simavr TPS failsafe sequence (0,0,0,0,1..6 | 6 x9 | 0).\n";
+}
+
+static void runW03TpsBaroSuite() {
+  testW3NormalSweepAndBypass();
+  testW3HardFaults();
+  testW3SpikesAndIntermittent();
+  testW3WindowInvalidated();
+  testW3RawPlausibleTruthTable();
+  testW3ReadTpsFrontEnd();
+  testW3TpsFuzz();
+  testW3SensorSourceGuards();
+  testW3BaroRawGateModel();
+  testW3AvrParitySequence();
+}
+
 int main() {
   assert(sizeof(struct m52_adv_config_t) == 94);
   std::cout << "[PASS] sizeof(m52_adv_config_t) == " << sizeof(struct m52_adv_config_t)
@@ -1544,6 +2484,9 @@ int main() {
 
   // 9) w02_xtau_deadband_perf: integrator remainder (F5) + corrected PW on dt == 0 (F1)
   runW02DeadbandSuite();
+
+  // 10) w03_tps_baro_sensors: TPS failsafe hold/limp, raw-gated filter, guarded external baro
+  runW03TpsBaroSuite();
 
   std::cout << "\nALL v3 TESTS PASSED SUCCESSFULLY!\n";
   return 0;

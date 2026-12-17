@@ -40,6 +40,8 @@
 #define M52_STAT_ITB_IGN_ON    (1U << 4)  // ITB Load active on Ignition/VANOS
 #define M52_STAT_REV_HARD_LATCH (1U << 5) // Hard Rev Cut currently latched inside hysteresis band
 
+#define M52_TPS_LIMP_PCT2      6U         // 3.0 % limp TPS on latched fault in auto mode (> DFCO thr, << flood clear)
+
 /**
  * Exact 94-byte parameter block placed at offset 106 inside struct config15.
  * Uses strictly 8-bit fields -> identical packing on 8-bit AVR and 32-bit ARM STM32.
@@ -80,7 +82,7 @@ struct m52_adv_config_t {
   // Offset 195..197 (3 bytes) - TPS ADC Plausibility Failsafe
   uint8_t tpsFailMinAdc;       // Valid lower raw 8-bit ADC bound (e.g., 20)
   uint8_t tpsFailMaxAdc;       // Valid upper raw 8-bit ADC bound (e.g., 250)
-  uint8_t tpsFailFallbackPct;  // 0 = auto MAP-derived load; >0 = fixed TPS fallback (0.5% steps)
+  uint8_t tpsFailFallbackPct;  // 0 = auto (ITB load from MAP; TPS channel -> M52_TPS_LIMP_PCT2); >0 = fixed TPS fallback (0.5% steps)
 
   // Offset 198..199 (2 bytes) - Catalyst-Safe Rev Limiter Fine Offset & Hysteresis
   uint8_t revSoftFine10Rpm;    // Fine offset added to SoftRevLim in 10 RPM units (5 => +50 RPM -> 6650 RPM)
@@ -111,6 +113,9 @@ extern struct m52_adv_state_t m52State;
 void m52AdvInit(void);
 uint8_t m52InterpU8(uint8_t x, const uint8_t *xBins, const uint8_t *yVals, uint8_t len);
 uint8_t m52ProcessTPS(const struct m52_adv_config_t *cfg, uint8_t rawTpsAdc8, uint8_t linearTpsPct2);
+// true when the raw 8-bit TPS ADC may enter the filter: cfg invalid/erased, failsafe off,
+// window invalid (max <= min) or min <= raw <= max (inclusive). Pure, no state.
+bool m52TpsRawPlausible(const struct m52_adv_config_t *cfg, uint8_t rawTpsAdc8);
 uint8_t m52CalcITBLoad(const struct m52_adv_config_t *cfg, uint16_t mapKpa, uint16_t baroKpa,
                        uint16_t rpm, uint8_t tpsPct2);
 bool m52UseItbForFuel(const struct m52_adv_config_t *cfg);

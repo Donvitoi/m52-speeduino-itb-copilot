@@ -546,9 +546,19 @@ void readTPS(bool useFilter)
   currentStatus.TPSlast = currentStatus.TPS;
   uint8_t tempTPS = (uint8_t)fastMap10Bit(readAnalogSensor(pinTPS), 0U, 255U); //Get the current raw TPS ADC value and map it into a uint8_t
 
+#if defined(M52_ADV_FORK)
+  // M52: an implausible raw sample (0V/5V short, open wire) never enters the filter; after any implausible
+  // sample (fault counter > 0) the filter restarts from the first plausible raw value (no filter-memory ghosts).
+  if (m52TpsRawPlausible(M52_CFG, tempTPS))
+  {
+    if ((useFilter == true) && (m52State.tpsFaultCounter == 0U)) { currentStatus.tpsADC = (uint8_t)LOW_PASS_FILTER((uint16_t)tempTPS, configPage4.ADCFILTER_TPS, (uint16_t)currentStatus.tpsADC); }
+    else { currentStatus.tpsADC = tempTPS; }
+  }
+#else
   //The use of the filter can be overridden if required. This is used on startup to disable priming pulse if flood clear is wanted
   if(useFilter == true) { currentStatus.tpsADC = (uint8_t)LOW_PASS_FILTER((uint16_t)tempTPS, configPage4.ADCFILTER_TPS, (uint16_t)currentStatus.tpsADC); }
   else { currentStatus.tpsADC = tempTPS; }
+#endif
   uint8_t tempADC = currentStatus.tpsADC; //The tempADC value is used in order to allow TunerStudio to recover and redo the TPS calibration if this somehow gets corrupted
 
   if(configPage2.tpsMax > configPage2.tpsMin)
@@ -572,7 +582,7 @@ void readTPS(bool useFilter)
   }
 
 #if defined(M52_ADV_FORK)
-  currentStatus.TPS = m52ProcessTPS(M52_CFG, (uint8_t)currentStatus.tpsADC, currentStatus.TPS);
+  currentStatus.TPS = m52ProcessTPS(M52_CFG, tempTPS, currentStatus.TPS);
 #endif
 
   //Check whether the closed throttle position sensor is active
@@ -615,11 +625,28 @@ static inline bool isValidBaro(uint8_t baro)
   return (baro >= BARO_MIN) && (baro <= BARO_MAX);
 }
 
+#if defined(M52_ADV_FORK)
+// M52: true when a 10-bit external-baro ADC value maps to a physically plausible pressure (65..108 kPa).
+static inline bool m52BaroAdcPlausible(uint16_t adc)
+{
+  int16_t kpa = fastMap10Bit(adc, configPage2.baroMin, configPage2.baroMax);
+  return (kpa >= 0) && (kpa <= (int16_t)UINT8_MAX) && isValidBaro((uint8_t)kpa);
+}
+#endif
+
 static inline void setBaroFromSensorReading(uint16_t sensorReading) 
 {
+#if defined(M52_ADV_FORK)
+  // M52: only plausible readings may update baroADC/baro (implausible -> keep last valid values).
+  if (m52BaroAdcPlausible(sensorReading)) {
+    currentStatus.baroADC = sensorReading;
+    currentStatus.baro = (uint8_t)fastMap10Bit(sensorReading, configPage2.baroMin, configPage2.baroMax);
+  }
+#else
   currentStatus.baroADC = sensorReading;
   int16_t tempValue = fastMap10Bit(currentStatus.baroADC, configPage2.baroMin, configPage2.baroMax);
   currentStatus.baro = (uint8_t)max((int16_t)0, tempValue);
+#endif
 }
 
 // Should only be called when the engine isn't running.
@@ -637,8 +664,20 @@ void readBaro(void)
 {
   if ( configPage6.useExtBaro != 0U  ) 
   {
+#if defined(M52_ADV_FORK)
+    // M52: validate the RAW sample before filtering; never filter/store implausible samples;
+    // re-seed the filter when the previous baroADC was implausible (e.g. dead sensor at boot).
+    uint16_t rawBaro = readMAPSensor(pinBaro);
+    if (m52BaroAdcPlausible(rawBaro)) {
+      uint16_t nextBaro = m52BaroAdcPlausible(currentStatus.baroADC)
+                          ? LOW_PASS_FILTER(rawBaro, configPage4.ADCFILTER_BARO, currentStatus.baroADC)
+                          : rawBaro;
+      setBaroFromSensorReading(nextBaro);
+    }
+#else
     // readings
     setBaroFromSensorReading(LOW_PASS_FILTER(readMAPSensor(pinBaro), configPage4.ADCFILTER_BARO, currentStatus.baroADC)); //Very weak filter
+#endif
   // If no dedicated baro sensor is available, attempt to get a reading from the MAP sensor. This can only be done if the engine is not running. 
   } else if ((currentStatus.RPM == 0U) && !engineIsRunning(micros()-MICROS_PER_SEC)) {
     setBaroFromMAP();
@@ -655,6 +694,13 @@ void initialiseMAPBaro(void)
   //Initialise baro
   if ( configPage6.useExtBaro != 0U  )
   {
+#if defined(M52_ADV_FORK)
+    // M52: seed a plausible baro first (EEPROM last good / 100 kPa, then MAP at key-on) so a dead external
+    // sensor at boot can never leave baro implausible (or 0 -> div/0 in PW() multiplyMAP=Baro).
+    uint8_t lastBaro = readLastBaro();
+    currentStatus.baro = isValidBaro(lastBaro) ? lastBaro : 100U;
+    setBaroFromMAP();
+#endif
     // Use raw unfiltered value initially
     setBaroFromSensorReading(readMAPSensor(pinBaro));
   }
