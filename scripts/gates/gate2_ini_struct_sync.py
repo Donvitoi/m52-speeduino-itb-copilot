@@ -8,6 +8,7 @@ Verifica offset por offset, tamanho e tipo de dado entre:
   3. dist/speeduino_m52_adv.ini e speeduino-m52-adv/reference/speeduino_m52_adv.ini (Page 15 + OutputChannels)
   4. speeduino-m52-adv/speeduino/logger.h e logger.cpp (LOG_ENTRY_SIZE == 134 + canais 130..133)
   5. copilot/m52_multitable_optimizer.py (M52Page15Config.to_bytes / from_bytes)
+  6. tunerstudio/m52_advanced_ini_snippet.ini (toda linha não-comentário presente verbatim no .ini distribuído)
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ LOGGER_H = ROOT / "speeduino-m52-adv" / "speeduino" / "logger.h"
 LOGGER_CPP = ROOT / "speeduino-m52-adv" / "speeduino" / "logger.cpp"
 DIST_INI = ROOT / "dist" / "speeduino_m52_adv.ini"
 REF_INI = ROOT / "speeduino-m52-adv" / "reference" / "speeduino_m52_adv.ini"
+SNIPPET_INI = ROOT / "tunerstudio" / "m52_advanced_ini_snippet.ini"
 
 # Mapeamento canônico entre nome do campo na struct C++ e nome no .ini (quando diferem)
 CPP_TO_INI_NAME = {
@@ -170,6 +172,42 @@ def validate_output_channels(ini_path: Path, errors: List[str]) -> None:
             errors.append(f".ini [OutputChannels] sem entrada exata: {name} = scalar, {dtype}, {off}")
 
 
+def _norm_ws(line: str) -> str:
+    """Colapsa sequências de espaços/tabs em um espaço e remove as bordas."""
+    return " ".join(line.split())
+
+
+def validate_snippet_subset(errors: List[str]) -> int:
+    """W9-T7: toda linha não-comentário do snippet TunerStudio deve existir verbatim
+    (espaços normalizados, linha inteira) em dist/speeduino_m52_adv.ini, pelo menos tantas vezes
+    quantas o snippet a utiliza (linhas genéricas de curva se repetem). Retorna o nº de linhas verificadas."""
+    if not SNIPPET_INI.is_file():
+        errors.append(f"Snippet TunerStudio ausente: {SNIPPET_INI}")
+        return 0
+    ini_count: Dict[str, int] = {}
+    for raw in DIST_INI.read_text(encoding="utf-8").splitlines():
+        key = _norm_ws(raw)
+        ini_count[key] = ini_count.get(key, 0) + 1
+    seen: Dict[str, int] = {}
+    checked = 0
+    for lineno, raw in enumerate(SNIPPET_INI.read_text(encoding="utf-8").splitlines(), 1):
+        line = _norm_ws(raw)
+        if not line or line.startswith(";"):
+            continue
+        checked += 1
+        seen[line] = seen.get(line, 0) + 1
+        have = ini_count.get(line, 0)
+        if have == 0:
+            errors.append(f"Snippet L{lineno} ausente (verbatim) em dist/speeduino_m52_adv.ini: {line}")
+        elif have < seen[line]:
+            errors.append(
+                f"Snippet L{lineno}: linha usada {seen[line]}x no snippet mas só {have}x em dist/speeduino_m52_adv.ini: {line}"
+            )
+    if checked == 0:
+        errors.append("Snippet TunerStudio sem nenhuma linha não-comentário (verificação vazia)")
+    return checked
+
+
 def validate_python_page15(cpp_fields: List[CField], errors: List[str]) -> None:
     from copilot.m52_multitable_optimizer import M52Page15Config
 
@@ -296,6 +334,7 @@ def main() -> int:
         errors.append(f"Lacunas na Page 15 (offsets 106..255): {missing_bytes}")
 
     validate_output_channels(DIST_INI, errors)
+    snippet_lines = validate_snippet_subset(errors)
     validate_python_page15(m52_fields, errors)
 
     if errors:
@@ -307,6 +346,7 @@ def main() -> int:
         f"[OK] C++ m52_adv_config_t ({len(m52_fields)} campos, {m52_size} B) == globals.h config15 == speeduino_m52_adv.ini (offsets 106..255 sem lacunas/sobreposições)"
     )
     print("[OK] LiveData LOG_ENTRY_SIZE=134 == ochBlockSize=134 == logger.cpp cases 130..133 == .ini OutputChannels")
+    print(f"[OK] Snippet TunerStudio: {snippet_lines} linhas não-comentário presentes verbatim em dist/speeduino_m52_adv.ini")
     print("[OK] Python M52Page15Config validado campo por campo contra offsets C++ e .ini")
     print("[PASS] Hard Gate 2 aprovado.")
     return 0

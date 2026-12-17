@@ -8,6 +8,8 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <set>
+#include <cstddef>
 #include <dirent.h>
 #include "../firmware/m52_advanced.h"
 
@@ -5004,6 +5006,645 @@ static void runW08HwInitSuite() {
                "high-water mark, monotonic, <= instantaneous (host mirror, 15000 excursions); upstream freeRam() in #else.\n";
 }
 
+// =====================================================================================================
+// w09_logger_abi_eeprom (docs/specs/w09_logger_abi_eeprom.md)
+//   G1: one freeRam() scan per LiveData packet, bytes 28/29 always from the same sample (no torn pair)
+//   G2: 'r'/0x30 never writes past the live-data block / serialPayload (host-supplied offset + length)
+//   G3: TunerStudio snippet template == real .ini
+// logger.cpp / comms.cpp do not compile on the host: exact-text guards on the real sources + host models.
+// =====================================================================================================
+
+// --- W9-T1 / W9-T2 (G1): bytes 28/29 of the live-data block ------------------------------------------
+static uint16_t w9FreeRamScript[4];
+static size_t w9FreeRamLen = 0;
+static size_t w9FreeRamPos = 0;
+static uint32_t w9FreeRamCalls = 0;
+static uint16_t w9FreeRamStub() {                   // freeRam(): a (non-increasing) high-water mark
+  w9FreeRamCalls++;
+  const uint16_t v = w9FreeRamScript[w9FreeRamPos];
+  if ((w9FreeRamPos + 1U) < w9FreeRamLen) { w9FreeRamPos++; }
+  return v;
+}
+static void w9FreeRamLoad(uint16_t a, uint16_t b, uint16_t c) {
+  w9FreeRamScript[0] = a; w9FreeRamScript[1] = b; w9FreeRamScript[2] = c;
+  w9FreeRamLen = 3; w9FreeRamPos = 0; w9FreeRamCalls = 0;
+}
+// Mirror of getTSLogEntry() for the two freeRAM bytes (m52Fork = true: Wave 9, false: upstream / HEAD 6937fb6).
+static uint8_t w9LogEntry(uint16_t &statusFreeRam, uint16_t byteNum, bool m52Fork) {
+  uint8_t v;
+  switch (byteNum) {
+    case 28:
+      statusFreeRam = w9FreeRamStub();
+      v = (uint8_t)(statusFreeRam & 0xFFU);
+      break;
+    case 29:
+      if (!m52Fork) { statusFreeRam = w9FreeRamStub(); }
+      v = (uint8_t)(statusFreeRam >> 8U);
+      break;
+    default:
+      v = (byteNum < 134U) ? (uint8_t)((byteNum * 7U) | 1U) : 0U;
+      break;
+  }
+  return v;
+}
+
+static void testW9FreeRamPairModel() {
+  // Spec example: the mark drops 256 -> 255 between the two bytes. HEAD sent low(256) + high(255) = 0 B
+  // (Co-Pilot would refuse Burn); Wave 9 sends the value sampled for byte 28.
+  uint16_t st = 0;
+  w9FreeRamLoad(256, 255, 255);
+  uint16_t pairHead = (uint16_t)w9LogEntry(st, 28, false);
+  pairHead = (uint16_t)(pairHead | ((uint16_t)w9LogEntry(st, 29, false) << 8U));
+  M52_REQUIRE(pairHead == 0U && w9FreeRamCalls == 2U);
+  st = 0;
+  w9FreeRamLoad(256, 255, 255);
+  uint16_t pairW9 = (uint16_t)w9LogEntry(st, 28, true);
+  pairW9 = (uint16_t)(pairW9 | ((uint16_t)w9LogEntry(st, 29, true) << 8U));
+  M52_REQUIRE(pairW9 == 256U && w9FreeRamCalls == 1U);
+
+  // Every (first, second) sample with second <= first up to 700 B: the Wave 9 pair is always the first sample.
+  uint32_t headTorn = 0;
+  uint32_t headZero = 0;
+  for (uint16_t v1 = 0; v1 <= 700U; v1++) {
+    for (uint16_t v2 = 0; v2 <= v1; v2++) {
+      st = 0;
+      w9FreeRamLoad(v1, v2, v2);
+      uint16_t pair = (uint16_t)w9LogEntry(st, 28, true);
+      pair = (uint16_t)(pair | ((uint16_t)w9LogEntry(st, 29, true) << 8U));
+      M52_REQUIRE(pair == v1 && w9FreeRamCalls == 1U);            // W9-T2: == sample, never 0 / never above it
+      st = 0;
+      w9FreeRamLoad(v1, v2, v2);
+      uint16_t head = (uint16_t)w9LogEntry(st, 28, false);
+      head = (uint16_t)(head | ((uint16_t)w9LogEntry(st, 29, false) << 8U));
+      if ((head != v1) && (head != v2)) { headTorn++; }
+      if ((head == 0U) && (v2 != 0U)) { headZero++; }
+    }
+  }
+  M52_REQUIRE(headTorn > 50000U && headZero == 510U);             // the defect was real: 256 / 512 -> any 1..255 reads 0 B
+
+  // W9-I2: a whole packet (offset 0, 134 bytes) scans exactly once (HEAD: twice).
+  for (int fork = 0; fork <= 1; fork++) {
+    st = 0;
+    w9FreeRamLoad(300, 299, 298);
+    uint8_t pkt[134];
+    for (uint16_t x = 0; x < 134U; x++) { pkt[x] = w9LogEntry(st, x, fork == 1); }
+    M52_REQUIRE(w9FreeRamCalls == ((fork == 1) ? 1U : 2U));
+    if (fork == 1) { M52_REQUIRE(((uint16_t)pkt[28] | ((uint16_t)pkt[29] << 8U)) == 300U); }
+  }
+  // Legacy 'A' path sliced between loops (TX buffer full after byte 28): byte 29 still belongs to the same sample.
+  st = 0;
+  w9FreeRamLoad(513, 400, 100);
+  const uint8_t lo = w9LogEntry(st, 28, true);
+  (void)w9LogEntry(st, 5, true);                                  // unrelated channels in between
+  const uint8_t hi = w9LogEntry(st, 29, true);
+  M52_REQUIRE((((uint16_t)hi << 8U) | lo) == 513U && w9FreeRamCalls == 1U);
+  // A request that starts at byte 29 gets the high byte of the last sample (0 before the first one): no scan.
+  st = 0;
+  w9FreeRamLoad(600, 600, 600);
+  M52_REQUIRE(w9LogEntry(st, 29, true) == 0U && w9FreeRamCalls == 0U);
+  (void)w9LogEntry(st, 28, true);
+  M52_REQUIRE(w9LogEntry(st, 29, true) == 2U && w9FreeRamCalls == 1U);
+}
+
+static void testW9LoggerSourceGuards() {
+  const std::string logger = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/logger.cpp");
+  // W9-T1: case 28 samples once; case 29 under M52_ADV_FORK only reads the stored value; upstream in the #else.
+  M52_REQUIRE(countOccurrences(logger,
+    "case28:currentStatus.freeRAM=freeRam();statusValue=lowByte(currentStatus.freeRAM);break;"
+    "case29:#ifdefined(M52_ADV_FORK)statusValue=highByte(currentStatus.freeRAM);"
+    "#elsecurrentStatus.freeRAM=freeRam();statusValue=highByte(currentStatus.freeRAM);#endifbreak;"
+    "case30:") == 1U);
+  const std::string tsBody = sliceBetween(logger, "bytegetTSLogEntry(uint16_tbyteNum)", "int16_tgetReadableLogEntry(");
+  M52_REQUIRE(countOccurrences(tsBody, "freeRam()") == 2U);       // case 28 + the upstream #else of case 29
+  M52_REQUIRE(countOccurrences(tsBody, "case28:") == 1U && countOccurrences(tsBody, "case29:") == 1U);
+  const std::string m52Case29 = sliceBetween(tsBody, "case29:#ifdefined(M52_ADV_FORK)", "#else");
+  M52_REQUIRE(m52Case29.find("freeRam(") == std::string::npos);
+  M52_REQUIRE(m52Case29 == "case29:#ifdefined(M52_ADV_FORK)statusValue=highByte(currentStatus.freeRAM);");
+  // W9-I1: the four M52 channels and the block size are untouched.
+  M52_REQUIRE(countOccurrences(tsBody,
+    "case129:statusValue=currentStatus.knockRetard;break;"
+    "#ifdefined(M52_ADV_FORK)"
+    "case130:statusValue=m52State.itbLoad;break;"
+    "case131:statusValue=(byte)((int16_t)m52State.chargeTempC+CALIBRATION_TEMPERATURE_OFFSET);break;"
+    "case132:statusValue=(byte)m52State.xtauLastCorrPct;break;"
+    "case133:statusValue=m52State.statusFlags;break;"
+    "#endifdefault:statusValue=0;}") == 1U);
+  const std::string loggerH = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/logger.h");
+  M52_REQUIRE(countOccurrences(loggerH,
+    "#ifndefUNIT_TEST#ifdefined(M52_ADV_FORK)#defineLOG_ENTRY_SIZE134#else#defineLOG_ENTRY_SIZE130#endif"
+    "#else#defineLOG_ENTRY_SIZE1#endif") == 1U);
+  const std::string glob = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/globals.h");
+  M52_REQUIRE(countOccurrences(glob, "#defineCALIBRATION_TEMPERATURE_OFFSET40") == 1U);
+}
+
+// --- W9-T3 (G2): 'r' / 0x30 bounds ---------------------------------------------------------------------
+static const size_t W9_PAYLOAD_SIZE = 264U;          // AVR SERIAL_BUFFER_SIZE (256 + 7 + 1)
+static const uint16_t W9_LOG_ENTRY_SIZE = 134U;
+struct W9Comms {
+  uint8_t mem[264U + 65536U + 16U];   // serialPayload[264] followed by what lives after it (.bss / heap / stack)
+  uint32_t txLen;                     // bytes handed to the sender
+  uint8_t txFirst;                    // first byte sent (return code)
+  bool liveGenerated;                 // generateLiveValues() ran (secl reset on first request, VSS flag clear)
+};
+static uint8_t w9Channel(uint16_t byteNum) { return (byteNum < W9_LOG_ENTRY_SIZE) ? (uint8_t)((byteNum * 5U) | 0x80U) : 0U; }
+static void w9GenerateLiveValues(W9Comms &c, uint16_t offset, uint16_t packetLength) {
+  c.liveGenerated = true;
+  c.mem[0] = 0x00U;                                                   // SERIAL_RC_OK
+  for (uint16_t x = 0; x < packetLength; x++) { c.mem[(size_t)x + 1U] = w9Channel((uint16_t)(offset + x)); }
+}
+static void w9HandleOutputChannels(W9Comms &c, uint16_t offset, uint16_t length, bool m52Fork) {
+  if (m52Fork && (((uint32_t)offset + (uint32_t)length) > (uint32_t)W9_LOG_ENTRY_SIZE)) {
+    c.txLen = 1U;                                                     // sendReturnCodeMsg(): never touches serialPayload
+    c.txFirst = 0x84U;                                                // SERIAL_RC_RANGE_ERR
+  } else {
+    w9GenerateLiveValues(c, offset, length);
+    c.txLen = (uint32_t)length + 1U;
+    c.txFirst = c.mem[0];
+  }
+}
+static void w9CommsReset(W9Comms &c) {
+  for (size_t i = 0; i < W9_PAYLOAD_SIZE; i++) { c.mem[i] = (uint8_t)(0x30U + (i & 0x0FU)); }   // the request still in the buffer
+  std::memset(c.mem + W9_PAYLOAD_SIZE, 0xC5, sizeof(c.mem) - W9_PAYLOAD_SIZE);                  // canary
+  c.txLen = 0U; c.txFirst = 0xEEU; c.liveGenerated = false;
+}
+static bool w9CanaryIntact(const W9Comms &c) {
+  for (size_t i = W9_PAYLOAD_SIZE; i < sizeof(c.mem); i++) { if (c.mem[i] != 0xC5U) { return false; } }
+  return true;
+}
+static void w9CheckRequest(W9Comms &c, uint16_t offset, uint16_t length) {
+  const bool expectAccept = (((uint32_t)offset + (uint32_t)length) <= 134UL);
+  w9CommsReset(c);
+  w9HandleOutputChannels(c, offset, length, true);
+  M52_REQUIRE(w9CanaryIntact(c));                                     // W9-I3, every case
+  if (expectAccept) {
+    M52_REQUIRE(c.liveGenerated && c.txFirst == 0x00U && c.txLen == ((uint32_t)length + 1U) && c.txLen <= 135U);
+    for (uint16_t x = 0; x < length; x++) { M52_REQUIRE(c.mem[(size_t)x + 1U] == w9Channel((uint16_t)(offset + x))); }
+    for (size_t i = (size_t)length + 1U; i < W9_PAYLOAD_SIZE; i++) { M52_REQUIRE(c.mem[i] == (uint8_t)(0x30U + (i & 0x0FU))); }
+  } else {
+    M52_REQUIRE(!c.liveGenerated && c.txFirst == 0x84U && c.txLen == 1U);
+    for (size_t i = 0; i < W9_PAYLOAD_SIZE; i++) { M52_REQUIRE(c.mem[i] == (uint8_t)(0x30U + (i & 0x0FU))); }   // no side effect
+  }
+}
+
+static void testW9OutputChannelBoundsModel() {
+  static W9Comms c;
+  // Spec list (offset, length) -> accepted only when offset + length <= 134.
+  const uint16_t cases[13][3] = {
+    { 0, 0, 1 }, { 0, 134, 1 }, { 133, 1, 1 }, { 134, 0, 1 }, { 0, 135, 0 }, { 1, 134, 0 }, { 0, 263, 0 }, { 0, 264, 0 },
+    { 0, 65535, 0 }, { 65535, 1, 0 }, { 65535, 65535, 0 }, { 1, 65535, 0 }, { 65535, 0, 0 } };
+  for (int i = 0; i < 13; i++) {
+    M52_REQUIRE((((uint32_t)cases[i][0] + (uint32_t)cases[i][1]) <= 134UL) == (cases[i][2] == 1U));
+    w9CheckRequest(c, cases[i][0], cases[i][1]);
+  }
+  // Exhaustive around the block, plus every 16-bit boundary crossed with itself.
+  uint32_t accepted = 0;
+  uint32_t rejected = 0;
+  for (uint16_t o = 0; o <= 137U; o++) {
+    for (uint16_t l = 0; l <= 137U; l++) {
+      w9CheckRequest(c, o, l);
+      if (((uint32_t)o + l) <= 134UL) { accepted++; } else { rejected++; }
+    }
+  }
+  const uint16_t edges[16] = { 0, 1, 133, 134, 135, 255, 256, 263, 264, 265, 600, 32767, 32768, 65402, 65534, 65535 };
+  for (int i = 0; i < 16; i++) { for (int j = 0; j < 16; j++) { w9CheckRequest(c, edges[i], edges[j]); } }
+  M52_REQUIRE(accepted == (135UL * 136UL) / 2UL && rejected == (138UL * 138UL) - accepted);
+
+  // HEAD 6937fb6 (no check): 263 bytes still fit, 264 writes the first byte after serialPayload, 600 / 65535 run far past it.
+  w9CommsReset(c);
+  w9HandleOutputChannels(c, 0, 263, false);
+  M52_REQUIRE(w9CanaryIntact(c));
+  w9CommsReset(c);
+  w9HandleOutputChannels(c, 0, 264, false);
+  M52_REQUIRE(!w9CanaryIntact(c) && c.mem[264] == 0x00U);
+  w9CommsReset(c);
+  w9HandleOutputChannels(c, 0, 65535, false);
+  M52_REQUIRE(!w9CanaryIntact(c) && c.mem[65535] == 0x00U && c.mem[65536] == 0xC5U);
+  // Why the (uint32_t) casts are pinned below: with the AVR's 16-bit int, an uncast offset + length wraps, and
+  // (1, 65535) would pass a "> 134" test and write 65535 bytes.
+  M52_REQUIRE((uint16_t)((uint16_t)1U + (uint16_t)65535U) <= 134U);
+  M52_REQUIRE(((uint32_t)1U + (uint32_t)65535U) > 134UL);
+}
+
+static void testW9CommsSourceGuards() {
+  const std::string comms = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/comms.cpp");
+  M52_REQUIRE(countOccurrences(comms,
+    "case'r':{uint8_tcmd=serialPayload[2];uint16_toffset=word(serialPayload[4],serialPayload[3]);"
+    "uint16_tlength=word(serialPayload[6],serialPayload[5]);"
+    "#ifdefCOMMS_SDuint16_tSD_arg1=word(serialPayload[3],serialPayload[4]);uint16_tSD_arg2=word(serialPayload[5],serialPayload[6]);#endif"
+    "if(cmd==SEND_OUTPUT_CHANNELS){"
+    "#ifdefined(M52_ADV_FORK)"
+    "if(((uint32_t)offset+(uint32_t)length)>(uint32_t)LOG_ENTRY_SIZE){sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);}else"
+    "#endif"
+    "{generateLiveValues(offset,length);sendSerialPayloadNonBlocking(length+1U);}}"
+    "elseif(cmd==0x0fU)") == 1U);
+  M52_REQUIRE(countOccurrences(comms,
+    "staticuint8_tserialPayload[SERIAL_BUFFER_SIZE];"
+    "#ifdefined(M52_ADV_FORK)static_assert((LOG_ENTRY_SIZE+1U)<=SERIAL_BUFFER_SIZE,\"live-datablockmustfitserialPayload\");#endif") == 1U);
+  // The only other producer of the live block is 'A' with the fixed (0, LOG_ENTRY_SIZE).
+  M52_REQUIRE(countOccurrences(comms, "generateLiveValues(") == 3U);
+  M52_REQUIRE(countOccurrences(comms, "case'A':generateLiveValues(0,LOG_ENTRY_SIZE);break;") == 1U);
+  M52_REQUIRE(countOccurrences(comms,
+    "staticvoidgenerateLiveValues(uint16_toffset,uint16_tpacketLength){"
+    "if(firstCommsRequest){firstCommsRequest=false;currentStatus.secl=0;}"
+    "currentStatus.status2^=(-currentStatus.hasSync^currentStatus.status2)&(1U<<BIT_STATUS2_SYNC);"
+    "serialPayload[0]=SERIAL_RC_OK;"
+    "for(uint16_tx=0;x<packetLength;x++){serialPayload[x+1U]=getTSLogEntry(offset+x);}"
+    "BIT_CLEAR(currentStatus.status3,BIT_STATUS3_VSS_REFRESH);}") == 1U);
+  // The rejection path answers with the 1-byte return code and does not use serialPayload at all.
+  M52_REQUIRE(countOccurrences(comms,
+    "staticvoidsendReturnCodeMsg(bytereturnCode){serialWrite((uint16_t)sizeof(returnCode));"
+    "writeByteReliableBlocking(returnCode);(void)serialWrite(CRC32_serial.crc32(&returnCode,sizeof(returnCode)));}") == 1U);
+  M52_REQUIRE(countOccurrences(comms, "staticconstexprbyteSERIAL_RC_OK=0x00U;") == 1U);
+  M52_REQUIRE(countOccurrences(comms, "staticconstexprbyteSERIAL_RC_RANGE_ERR=0x84U;") == 1U);
+  M52_REQUIRE(countOccurrences(comms, "staticconstexpruint8_tSEND_OUTPUT_CHANNELS=48U;") == 1U);
+  // Buffer size the model assumes (and the only place comms.cpp enlarges it is the SD build).
+  const std::string hdr = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/board_avr2560.h");
+  M52_REQUIRE(countOccurrences(hdr, "#defineSERIAL_BUFFER_SIZE(256+7+1)") == 1U);
+  M52_REQUIRE(countOccurrences(comms, "#ifdefCOMMS_SD#undefSERIAL_BUFFER_SIZE#defineSERIAL_BUFFER_SIZE(2048+3)") == 1U);
+  M52_REQUIRE(countOccurrences(comms, "SERIAL_BUFFER_SIZE(") == 1U);
+}
+
+// --- W9-T4: .ini parity, snippet subset, commented template == real lines -------------------------------
+static std::string w9Norm(const std::string &line) {                  // collapse whitespace runs, trim
+  std::istringstream ss(line);
+  std::string tok;
+  std::string out;
+  while (ss >> tok) { if (!out.empty()) { out += ' '; } out += tok; }
+  return out;
+}
+static std::string w9BeforeComment(const std::string &line) {
+  const size_t p = line.find(';');
+  return (p == std::string::npos) ? line : line.substr(0, p);
+}
+static std::vector<std::string> w9Lines(const std::string &text) {
+  std::vector<std::string> out;
+  std::istringstream ss(text);
+  std::string line;
+  while (std::getline(ss, line)) {
+    if (!line.empty() && (line[line.size() - 1U] == '\r')) { line.erase(line.size() - 1U); }
+    out.push_back(line);
+  }
+  return out;
+}
+
+static void testW9IniParityAndSnippet() {
+  const std::string root = w8RepoRoot();
+  std::string dist;
+  std::string ref;
+  std::string snippet;
+  M52_REQUIRE(readTextFile(root + "dist/speeduino_m52_adv.ini", dist));
+  M52_REQUIRE(readTextFile(root + "speeduino-m52-adv/reference/speeduino_m52_adv.ini", ref));
+  M52_REQUIRE(readTextFile(root + "tunerstudio/m52_advanced_ini_snippet.ini", snippet));
+  M52_REQUIRE(dist.size() > 100000U && dist == ref);                  // cmp dist reference: byte-identical
+
+  std::multiset<std::string> iniLines;                                // whole lines, whitespace-normalised
+  std::multiset<std::string> iniCode;                                 // the same with any trailing ';' comment removed
+  const std::vector<std::string> distLines = w9Lines(dist);
+  for (size_t i = 0; i < distLines.size(); i++) {
+    iniLines.insert(w9Norm(distLines[i]));
+    const std::string code = w9Norm(w9BeforeComment(distLines[i]));
+    if (!code.empty()) { iniCode.insert(code); }
+  }
+
+  // Every non-comment line of the snippet exists verbatim (whitespace-normalised) in the shipped .ini, at least as
+  // many times as the snippet uses it (generic lines such as "xAxis = 0, 8000, 9" repeat in several curves).
+  const std::vector<std::string> snipLines = w9Lines(snippet);
+  std::multiset<std::string> snipSeen;
+  size_t snipCode = 0;
+  for (size_t i = 0; i < snipLines.size(); i++) {
+    const std::string n = w9Norm(snipLines[i]);
+    if (n.empty() || (n[0] == ';')) { continue; }
+    snipCode++;
+    snipSeen.insert(n);
+    if (iniLines.count(n) < snipSeen.count(n)) {
+      std::fprintf(stderr, "[FAIL] snippet line %u: %u use(s) in the snippet, %u in dist .ini: %s\n", (unsigned)(i + 1U),
+                   (unsigned)snipSeen.count(n), (unsigned)iniLines.count(n), n.c_str());
+      M52_REQUIRE(iniLines.count(n) >= snipSeen.count(n));
+    }
+  }
+  M52_REQUIRE(snipCode >= 120U);                                      // 132 today; not an emptied file
+
+  // The live-data lines themselves (W9-I1), exactly once each.
+  const char *live[6] = {
+    "ochBlockSize = 134",
+    "freeRAM = scalar, U16, 28, \"bytes\", 1.000, 0.000",
+    "m52ItbLoad = scalar, U08, 130, \"%\", 1.000, 0.000",
+    "m52ChargeTemp = scalar, U08, 131, \"\xC2\xB0""C\", 1.000, -40.000",
+    "m52XTauCorrPct = scalar, S08, 132, \"%\", 1.000, 0.000",
+    "m52StatusFlags = scalar, U08, 133, \"bits\", 1.000, 0.000" };
+  for (int i = 0; i < 6; i++) { M52_REQUIRE(iniCode.count(live[i]) == 1U); }
+
+  // G3: the commented [OutputChannels] / [Datalog] template now carries the real lines (offset / type / scale).
+  bool inTemplate = false;
+  size_t templateAssignments = 0;
+  size_t templateLive = 0;
+  size_t markers = 0;
+  for (size_t i = 0; i < snipLines.size(); i++) {
+    const std::string n = w9Norm(snipLines[i]);
+    if (n == ";M52_ADV_OUTPUTS_TEMPLATE_START") { inTemplate = true; markers++; continue; }
+    if (n == ";M52_ADV_OUTPUTS_TEMPLATE_END") { inTemplate = false; markers++; continue; }
+    if (!inTemplate) { continue; }
+    if (n.empty()) { continue; }
+    M52_REQUIRE(n[0] == ';');                                         // the template stays a comment
+    const std::string code = w9Norm(w9BeforeComment(n.substr(1)));
+    if (code.empty() || (code[0] == '[') || (code.find('=') == std::string::npos)) { continue; }
+    templateAssignments++;
+    if (iniCode.count(code) != 1U) {
+      std::fprintf(stderr, "[FAIL] snippet template line %u differs from dist .ini: %s\n", (unsigned)(i + 1U), code.c_str());
+      M52_REQUIRE(iniCode.count(code) == 1U);
+    }
+    for (int k = 0; k < 6; k++) { if (code == live[k]) { templateLive++; } }
+    M52_REQUIRE(code.find("N+") == std::string::npos);                // no placeholder offsets left
+  }
+  M52_REQUIRE(markers == 2U && !inTemplate);
+  M52_REQUIRE(templateAssignments == 9U && templateLive == 5U);       // ochBlockSize + 4 channels, 4 datalog entries
+}
+
+// --- W9-T5: EEPROM cold boot (0x00, 0xFF, partial 0xFF, random patterns) --------------------------------
+static uint32_t w9Rng(uint32_t &s) { s ^= s << 13; s ^= s >> 17; s ^= s << 5; return s; }
+
+struct W9Inputs {
+  uint8_t rawAdc, linTps, loadByte;
+  uint16_t mapKpa, baroKpa, rpm, basePw, softBase, hardLim;
+  int16_t iat, clt, fuelLoad;
+  uint32_t inter;
+  bool allOff, itbFuel;
+};
+static W9Inputs w9DrawInputs(uint32_t &rng) {
+  W9Inputs in;
+  uint32_t r = w9Rng(rng);
+  in.rawAdc = (uint8_t)r;
+  in.linTps = (uint8_t)(r >> 8);
+  in.loadByte = (uint8_t)(r >> 16);
+  in.allOff = (((r >> 24) & 7U) == 0U);
+  in.itbFuel = (((r >> 27) & 1U) != 0U);
+  r = w9Rng(rng);
+  in.mapKpa = (uint16_t)(((r & 15U) == 0U) ? (r >> 8) : ((r >> 8) % 300U));
+  r = w9Rng(rng);
+  in.baroKpa = (uint16_t)(((r & 15U) == 0U) ? (r >> 8) : (((r & 15U) == 1U) ? ((r >> 8) % 60U) : (60U + ((r >> 8) % 51U))));
+  r = w9Rng(rng);
+  in.rpm = (uint16_t)(((r & 31U) == 0U) ? (r >> 8) : ((r >> 8) % 9000U));
+  r = w9Rng(rng);
+  in.iat = (int16_t)((int)((r >> 4) % 256U) - 40);                       // firmware range: (byte) - 40
+  in.clt = (int16_t)((int)((r >> 16) % 256U) - 40);
+  if ((r & 0xFU) == 0U) { in.clt = (int16_t)((((r >> 12) & 1U) != 0U) ? 32727 : -32768); }
+  r = w9Rng(rng);
+  in.fuelLoad = (int16_t)(r >> 8);
+  const uint32_t sel = r & 7U;
+  r = w9Rng(rng);
+  in.basePw = (sel == 0U) ? 0U : ((sel == 1U) ? (uint16_t)r : (uint16_t)(500U + (r % 24500U)));
+  in.inter = (sel == 0U) ? 0UL : ((sel == 1U) ? r : (uint32_t)in.basePw);
+  r = w9Rng(rng);
+  in.softBase = (uint16_t)((((r & 3U) == 0U) ? ((r >> 8) % 200U) : 66U) * 100U);
+  in.hardLim = (uint16_t)((((r >> 2) & 3U) == 0U) ? (1000U + ((r >> 12) % 19000U)) : 6800U);
+  return in;
+}
+static uint8_t w9SdOnlyLoad(uint16_t mapKpa, uint16_t baroKpa) {
+  const uint32_t b = (baroKpa < 50U) ? 100UL : (uint32_t)baroKpa;
+  const uint32_t l = ((uint32_t)mapKpa * 100UL) / b;
+  return (l > 100UL) ? 100U : (uint8_t)l;
+}
+
+// Erased / NULL configuration: every module is an exact, state-free bypass.
+static void w9CheckExactBypass(const struct m52_adv_config_t *cfg, uint32_t seed) {
+  m52AdvInit();
+  uint32_t rng = seed;
+  uint32_t nowMs = w9Rng(rng);
+  for (int i = 0; i < 3000; i++) {
+    const W9Inputs in = w9DrawInputs(rng);
+    nowMs += 1U + (w9Rng(rng) % 70U);
+    const uint8_t lin = (in.linTps > 200U) ? 200U : in.linTps;
+    M52_REQUIRE(m52TpsRawPlausible(cfg, in.rawAdc));
+    M52_REQUIRE(m52ProcessTPS(cfg, in.rawAdc, in.linTps) == lin && m52State.nlTpsPct2 == lin);
+    const uint8_t sd = w9SdOnlyLoad(in.mapKpa, in.baroKpa);
+    M52_REQUIRE(m52CalcITBLoad(cfg, in.mapKpa, in.baroKpa, in.rpm, lin) == sd && m52State.itbLoad == sd);
+    M52_REQUIRE(!m52UseItbForFuel(cfg) && !m52UseItbForIgnAndVvt(cfg) && !m52RevHystEnabled(cfg));
+    M52_REQUIRE(m52CalcChargeTemp(cfg, in.iat, in.clt, in.rpm, in.loadByte) == in.iat && m52State.chargeTempC == in.iat);
+    M52_REQUIRE(m52ApplyXTau(cfg, in.basePw, in.clt, in.rpm, nowMs) == in.basePw);
+    const uint16_t base16 = (in.inter > 65000UL) ? 65000U : (uint16_t)in.inter;
+    M52_REQUIRE(m52XTauFuelHook(cfg, in.inter, in.allOff, in.clt, in.rpm, nowMs) == base16);
+    M52_REQUIRE(m52EgoStepAllowed(cfg, in.rpm, nowMs));
+    M52_REQUIRE(!m52EgoHoldoff(cfg, nowMs) && !m52EgoHighLoadInhibit(cfg, in.loadByte));
+    M52_REQUIRE(m52GetEffectiveSoftRevLim(cfg, in.softBase) == in.softBase);
+    M52_REQUIRE(m52EvalHardRevCut(cfg, in.rpm, in.hardLim) == (in.rpm >= in.hardLim));
+    M52_REQUIRE(m52State.statusFlags == 0U && m52State.tpsFaultCounter == 0U && m52State.revHardLatched == 0U);
+    M52_REQUIRE(m52State.xtauPuddle_us == 0 && m52State.xtauRemNum == 0 && m52State.xtauLastCorrPct == 0);
+    M52_REQUIRE(m52State.xtauLastMs == 0U && m52State.egoLastStepMs == 0U);
+    // LiveData bytes 130..133 for an erased EEPROM: MAP load, IAT + 40 (no wrap), 0, 0.
+    M52_REQUIRE(((int)m52State.chargeTempC + 40) >= 0 && ((int)m52State.chargeTempC + 40) <= 255);
+  }
+}
+
+struct W9FuzzStats { uint32_t steps, xtauActive, anZone, tpsFault, egoWait, revLatch, hiLoad, ctBlend; };
+
+// Any byte pattern: every output stays inside its documented clamp, no UB (UBSan is fatal in this binary).
+static void w9FuzzClamps(const struct m52_adv_config_t &cfg, uint32_t seed, int steps, W9FuzzStats &st) {
+  m52AdvInit();
+  uint32_t rng = seed;
+  uint32_t nowMs = w9Rng(rng);
+  const uint8_t maxAdd = (cfg.xtauMaxAddPct > 0U) ? cfg.xtauMaxAddPct : 60U;
+  const uint8_t maxCutRaw = (cfg.xtauMaxCutPct > 0U) ? cfg.xtauMaxCutPct : 30U;
+  const uint8_t maxCut = (maxCutRaw < 95U) ? maxCutRaw : 95U;
+  for (int i = 0; i < steps; i++) {
+    const W9Inputs in = w9DrawInputs(rng);
+    const uint32_t r = w9Rng(rng);
+    nowMs += ((r & 0xFFU) == 0U) ? 100000UL : (((r & 0xF00U) == 0U) ? 0UL : (1UL + ((r >> 12) % 70UL)));
+
+    const uint8_t tps = m52ProcessTPS(&cfg, in.rawAdc, in.linTps);
+    M52_REQUIRE(tps <= 200U && m52State.nlTpsPct2 == tps && m52State.tpsFaultCounter <= 20U);
+    (void)m52TpsRawPlausible(&cfg, in.rawAdc);
+
+    const uint8_t load = m52CalcITBLoad(&cfg, in.mapKpa, in.baroKpa, in.rpm, tps);
+    M52_REQUIRE(load <= 100U && m52State.itbLoad == load);
+    const bool itbFuel = m52UseItbForFuel(&cfg);
+    (void)m52UseItbForIgnAndVvt(&cfg);
+    const uint8_t loadPct = m52ChargeTempLoadPct(itbFuel || in.itbFuel, in.fuelLoad, in.mapKpa, (uint8_t)in.baroKpa);
+    M52_REQUIRE(loadPct <= 100U);
+
+    const int16_t ct = m52CalcChargeTemp(&cfg, in.iat, in.clt, in.rpm, in.loadByte);
+    M52_REQUIRE(ct == m52State.chargeTempC && ct >= -40 && ct <= 215);
+    M52_REQUIRE((ct == in.iat) || (ct <= 150));                        // blend active -> [-40, 150]
+    M52_REQUIRE(((int)ct + 40) >= 0 && ((int)ct + 40) <= 255);         // LiveData byte 131 never wraps
+    if (ct != in.iat) { st.ctBlend++; }
+
+    const uint16_t base16 = (in.inter > 65000UL) ? 65000U : (uint16_t)in.inter;
+    const uint16_t pw = m52XTauFuelHook(&cfg, in.inter, in.allOff, in.clt, in.rpm, nowMs);
+    if (base16 == 0U) {
+      M52_REQUIRE(pw == 0U);                                           // DFCO / fuel cut: strictly 0
+    } else if (in.allOff) {
+      M52_REQUIRE(pw == base16);
+    } else {
+      const uint32_t upper = ((uint32_t)base16 * (uint32_t)(100U + maxAdd)) / 100UL;
+      const uint32_t lower = ((uint32_t)base16 * (uint32_t)(100U - maxCut)) / 100UL;
+      M52_REQUIRE(pw <= 65000U && (uint32_t)pw <= upper && (uint32_t)pw >= lower);
+    }
+    M52_REQUIRE(m52State.xtauPuddle_us >= 0 && m52State.xtauPuddle_us <= 6000000L);
+    M52_REQUIRE(m52State.xtauLastCorrPct >= -100);                     // int8: upper bound 127 by type
+    M52_REQUIRE(m52State.xtauRemNum > -300 && m52State.xtauRemNum < 300);
+
+    const bool hiLoad = m52EgoHighLoadInhibit(&cfg, in.loadByte);
+    const bool egoOk = m52EgoStepAllowed(&cfg, in.rpm, nowMs);
+    if ((r & 0x30000UL) == 0UL) { (void)m52EgoHoldoff(&cfg, nowMs); }
+    if ((cfg.m52AdvFlags & M52_FLAG_EGO_DELAY) == 0U) { M52_REQUIRE(egoOk && !hiLoad); }
+
+    const uint16_t soft = m52GetEffectiveSoftRevLim(&cfg, in.softBase);
+    M52_REQUIRE(soft >= in.softBase && soft <= (uint16_t)(in.softBase + 90U));
+    const bool cut = m52EvalHardRevCut(&cfg, in.rpm, in.hardLim);
+    if (in.rpm >= in.hardLim) { M52_REQUIRE(cut); }                    // never fails to cut at / above the limit
+    if (((uint32_t)in.rpm + 500UL) <= (uint32_t)in.hardLim) { M52_REQUIRE(!cut); }   // hysteresis <= 500 rpm
+
+    M52_REQUIRE((m52State.statusFlags & 0x80U) == 0U);                 // LiveData byte 133: bits 0..6 only
+    M52_REQUIRE((m52State.revHardLatched != 0U) == ((m52State.statusFlags & M52_STAT_REV_HARD_LATCH) != 0U));
+    st.steps++;
+    if ((m52State.statusFlags & M52_STAT_XTAU_ACTIVE) != 0U) { st.xtauActive++; }
+    if ((m52State.statusFlags & M52_STAT_ITB_AN_ZONE) != 0U) { st.anZone++; }
+    if ((m52State.statusFlags & M52_STAT_TPS_FAULT) != 0U) { st.tpsFault++; }
+    if ((m52State.statusFlags & M52_STAT_EGO_WAITING) != 0U) { st.egoWait++; }
+    if ((m52State.statusFlags & M52_STAT_REV_HARD_LATCH) != 0U) { st.revLatch++; }
+    if (hiLoad) { st.hiLoad++; }
+  }
+}
+
+static void w9SortStrict(uint8_t *bins, int n, uint32_t &rng) {       // strictly increasing random axis
+  uint8_t v = (uint8_t)(w9Rng(rng) % 40U);
+  for (int i = 0; i < n; i++) { bins[i] = v; v = (uint8_t)(v + 1U + (w9Rng(rng) % 30U)); }
+}
+
+static void testW9EepromColdBoot() {
+  M52_REQUIRE(sizeof(struct m52_adv_config_t) == 94U);                 // W9-I4 (Page 15 offsets 106..199)
+  M52_REQUIRE((offsetof(struct m52_adv_state_t, xtauRemNum) + sizeof(int16_t)) == 22U);   // m52State payload (22 B on AVR)
+
+  struct m52_adv_config_t zeroCfg;
+  struct m52_adv_config_t ffCfg;
+  std::memset(&zeroCfg, 0x00, sizeof(zeroCfg));
+  std::memset(&ffCfg, 0xFF, sizeof(ffCfg));
+  w9CheckExactBypass(NULL, 0x09000001UL);
+  w9CheckExactBypass(&ffCfg, 0x09000002UL);
+  w9CheckExactBypass(&zeroCfg, 0x09000003UL);
+
+  W9FuzzStats st;
+  std::memset(&st, 0, sizeof(st));
+
+  // Partial erase 1: flags 0xFF + everything else valid == the reference tune with all 8 modules on: NOT a bypass.
+  struct m52_adv_config_t tune = makeDefaultM52Cfg();
+  tune.m52AdvFlags = 0xFFU;
+  m52AdvInit();
+  M52_REQUIRE(m52RevHystEnabled(&tune) && m52UseItbForFuel(&tune) && m52UseItbForIgnAndVvt(&tune));
+  M52_REQUIRE(m52GetEffectiveSoftRevLim(&tune, 6600U) == 6650U);
+  w9FuzzClamps(tune, 0x09000010UL, 20000, st);
+
+  // Partial erase 2: all 0xFF except ONE byte of the erased-signature (flags / fine / hyst). The config is no longer
+  // recognised as erased, so each module must reject its own 0xFF tables: TPS -> linear, ITB -> MAP load,
+  // CT -> IAT, X-Tau -> base PW, EGO delay -> upstream; only the range-clamped scalars act (soft +90, hyst 500, EGO hi-load).
+  for (int which = 0; which < 3; which++) {
+    struct m52_adv_config_t p = ffCfg;
+    if (which == 0) { p.m52AdvFlags = 0x7FU; }                         // REV_HYST bit cleared
+    if (which == 1) { p.revSoftFine10Rpm = 5U; }
+    if (which == 2) { p.revHardHyst10Rpm = 12U; }
+    m52AdvInit();
+    uint32_t rng = 0x09000020UL + (uint32_t)which;
+    uint32_t nowMs = 5000U;
+    for (int i = 0; i < 3000; i++) {
+      const W9Inputs in = w9DrawInputs(rng);
+      nowMs += 1U + (w9Rng(rng) % 70U);
+      const uint8_t lin = (in.linTps > 200U) ? 200U : in.linTps;
+      M52_REQUIRE(m52TpsRawPlausible(&p, in.rawAdc));
+      M52_REQUIRE(m52ProcessTPS(&p, in.rawAdc, in.linTps) == lin);
+      M52_REQUIRE(m52CalcITBLoad(&p, in.mapKpa, in.baroKpa, in.rpm, lin) == w9SdOnlyLoad(in.mapKpa, in.baroKpa));
+      M52_REQUIRE(m52CalcChargeTemp(&p, in.iat, in.clt, in.rpm, in.loadByte) == in.iat);
+      const uint16_t base16 = (in.inter > 65000UL) ? 65000U : (uint16_t)in.inter;
+      M52_REQUIRE(m52XTauFuelHook(&p, in.inter, in.allOff, in.clt, in.rpm, nowMs) == base16);
+      M52_REQUIRE(m52EgoStepAllowed(&p, in.rpm, nowMs) && !m52EgoHoldoff(&p, nowMs));
+      M52_REQUIRE(m52State.xtauPuddle_us == 0 && (m52State.statusFlags & (M52_STAT_XTAU_ACTIVE | M52_STAT_ITB_AN_ZONE |
+                                                                          M52_STAT_TPS_FAULT | M52_STAT_EGO_WAITING)) == 0U);
+      const uint16_t soft = m52GetEffectiveSoftRevLim(&p, in.softBase);
+      const bool cut = m52EvalHardRevCut(&p, in.rpm, in.hardLim);
+      if (which == 0) {
+        M52_REQUIRE(soft == in.softBase && cut == (in.rpm >= in.hardLim));
+      } else {
+        M52_REQUIRE(soft == (uint16_t)(in.softBase + ((which == 1) ? 50U : 90U)));
+        if (in.rpm >= in.hardLim) { M52_REQUIRE(cut); }
+        if (((uint32_t)in.rpm + ((which == 1) ? 500UL : 120UL)) <= (uint32_t)in.hardLim) { M52_REQUIRE(!cut); }
+      }
+    }
+    w9FuzzClamps(p, 0x09000030UL + (uint32_t)which, 5000, st);
+  }
+  // Partial erase 3: tables zeroed (0x00) but flags 0xFF -> same per-module rejection; rev limiter == upstream.
+  {
+    struct m52_adv_config_t p = zeroCfg;
+    p.m52AdvFlags = 0xFFU;
+    m52AdvInit();
+    uint32_t rng = 0x09000040UL;
+    uint32_t nowMs = 5000U;
+    for (int i = 0; i < 3000; i++) {
+      const W9Inputs in = w9DrawInputs(rng);
+      nowMs += 1U + (w9Rng(rng) % 70U);
+      const uint8_t lin = (in.linTps > 200U) ? 200U : in.linTps;
+      M52_REQUIRE(m52ProcessTPS(&p, in.rawAdc, in.linTps) == lin);
+      M52_REQUIRE(m52CalcITBLoad(&p, in.mapKpa, in.baroKpa, in.rpm, lin) == w9SdOnlyLoad(in.mapKpa, in.baroKpa));
+      M52_REQUIRE(m52CalcChargeTemp(&p, in.iat, in.clt, in.rpm, in.loadByte) == in.iat);
+      const uint16_t base16 = (in.inter > 65000UL) ? 65000U : (uint16_t)in.inter;
+      M52_REQUIRE(m52XTauFuelHook(&p, in.inter, in.allOff, in.clt, in.rpm, nowMs) == base16);
+      M52_REQUIRE(m52EgoStepAllowed(&p, in.rpm, nowMs));
+      M52_REQUIRE(m52GetEffectiveSoftRevLim(&p, in.softBase) == in.softBase);
+      M52_REQUIRE(m52EvalHardRevCut(&p, in.rpm, in.hardLim) == (in.rpm >= in.hardLim));
+    }
+  }
+
+  // Random patterns: 1,000 fully random 94-byte images, 1,000 reference tunes with 1..8 corrupted bytes,
+  // 1,000 random images whose axes are made strictly increasing (so the modules actually run on garbage values).
+  uint32_t rng = 0x09C01DB0UL;
+  for (int n = 0; n < 3000; n++) {
+    struct m52_adv_config_t c;
+    uint8_t *raw = (uint8_t *)&c;
+    if ((n % 3) == 1) {
+      c = makeDefaultM52Cfg();
+      const uint32_t k = 1U + (w9Rng(rng) % 8U);
+      for (uint32_t j = 0; j < k; j++) {
+        const uint32_t r = w9Rng(rng);
+        raw[r % 94U] = (((r >> 8) & 3U) == 0U) ? 0xFFU : ((((r >> 8) & 3U) == 1U) ? 0x00U : (uint8_t)(r >> 16));
+      }
+    } else {
+      for (size_t j = 0; j < 94U; j++) { raw[j] = (uint8_t)(w9Rng(rng) >> 11); }
+      if ((n % 3) == 2) {
+        w9SortStrict(c.nlTpsRawBins, 8, rng);
+        w9SortStrict(c.itbRpmBins, 6, rng);
+        w9SortStrict(c.ctRpmBins, 6, rng);
+        w9SortStrict(c.xtauCltBins, 4, rng);
+        w9SortStrict(c.xtauRpmBins, 4, rng);
+        w9SortStrict(c.egoDelayRpmBins, 6, rng);
+        c.m52AdvFlags = 0xFFU;
+      }
+    }
+    w9FuzzClamps(c, w9Rng(rng), 200, st);
+  }
+  M52_REQUIRE(st.steps == (20000UL + 15000UL + 600000UL));
+  // Non-vacuous: the modules were really active under garbage configurations.
+  M52_REQUIRE(st.xtauActive > 100000U && st.anZone > 120000U && st.tpsFault > 50000U && st.egoWait > 150000U);
+  M52_REQUIRE(st.revLatch > 60000U && st.hiLoad > 150000U && st.ctBlend > 100000U);
+
+  const std::string ino = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/speeduino.ino");
+  M52_REQUIRE(countOccurrences(ino, "static_assert(sizeof(structconfig15)==176U,\"config15sizemustremain176bytes\");") == 1U);
+  M52_REQUIRE(countOccurrences(ino, "m52AdvInit();") == 1U);
+}
+
+static void runW09LoggerAbiSuite() {
+  testW9FreeRamPairModel();
+  testW9LoggerSourceGuards();
+  std::cout << "[PASS] w09 W9-T1/T2 (G1): bytes 28/29 from one freeRam() sample (246,051 decreasing pairs == sample; HEAD sent 0 B "
+               "at 256->255), one scan per packet; logger.cpp case 28/29 + channels 130..133 pinned.\n";
+  testW9OutputChannelBoundsModel();
+  testW9CommsSourceGuards();
+  std::cout << "[PASS] w09 W9-T3 (G2): 'r'/0x30 accepted only when offset + length <= 134, else 0x84 with no side effect; "
+               "264 B buffer + canary intact for 19,313 requests (HEAD overflowed at length 264); comms.cpp block + static_assert pinned.\n";
+  testW9IniParityAndSnippet();
+  std::cout << "[PASS] w09 W9-T4 (G3): dist == reference .ini, every snippet line in the .ini, commented template == real "
+               "OutputChannels / Datalog lines (134; 130..133).\n";
+  testW9EepromColdBoot();
+  std::cout << "[PASS] w09 W9-T5: EEPROM cold boot - NULL / 0x00 / 0xFF exact bypass, partial 0xFF rejected per module, "
+               "3,000 random / corrupted images x 200 steps inside every clamp, 0 UBSan issues.\n";
+}
+
 int main() {
   assert(sizeof(struct m52_adv_config_t) == 94);
   std::cout << "[PASS] sizeof(m52_adv_config_t) == " << sizeof(struct m52_adv_config_t)
@@ -5191,6 +5832,9 @@ int main() {
 
   // 15) w08_pazi88_hw_init_sram: coil idle preload, blank-EEPROM BMW PnP map, stack high-water freeRam()
   runW08HwInitSuite();
+
+  // 16) w09_logger_abi_eeprom: single freeRam() sample per packet, 'r' bounds, .ini / snippet parity, EEPROM cold boot
+  runW09LoggerAbiSuite();
 
   std::cout << "\nALL v3 TESTS PASSED SUCCESSFULLY!\n";
   return 0;
