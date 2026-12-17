@@ -17,11 +17,12 @@ from dulwich import porcelain
 from dulwich.repo import Repo
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-AUTHOR = b"Antigravity M52 Bot <m52-kit@local>"
+AUTHOR = b"Vito Ialongo <vitoialongo@gmail.com>"
 
 DENY_EXACT = {
     ".env",
     ".env.colab",
+    ".github_token",
     ".DS_Store",
 }
 DENY_PREFIXES = (
@@ -29,7 +30,8 @@ DENY_PREFIXES = (
     ".venv/",
     ".pio/",
     ".tailscale_state/",
-    "speeduino-m52-adv/",
+    "speeduino-m52-adv/.pio/",
+    "speeduino-m52-adv/.git/",
 )
 DENY_SUFFIXES = (
     ".pem",
@@ -39,6 +41,8 @@ DENY_SUFFIXES = (
     ".token",
     ".state",
     ".orig",
+    ".bak",
+    ".bkup",
     ".log",
     ".pyc",
     ".pyo",
@@ -46,6 +50,9 @@ DENY_SUFFIXES = (
 SECRET_PATTERNS = [
     re.compile(rb"m52_[A-Za-z0-9_-]{24,}"),
     re.compile(rb"tskey-auth-[A-Za-z0-9_-]+"),
+    re.compile(rb"ghp_[A-Za-z0-9]{20,}"),
+    re.compile(rb"github_pat_[A-Za-z0-9_]{20,}"),
+    re.compile(rb"gho_[A-Za-z0-9]{20,}"),
     re.compile(rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
 ]
 
@@ -95,8 +102,8 @@ def cmd_init() -> int:
     if not (ROOT_DIR / ".git").exists():
         repo = Repo.init(str(ROOT_DIR))
         cfg = repo.get_config()
-        cfg.set((b"user",), b"name", b"Antigravity M52 Bot")
-        cfg.set((b"user",), b"email", b"m52-kit@local")
+        cfg.set((b"user",), b"name", b"Vito Ialongo")
+        cfg.set((b"user",), b"email", b"vitoialongo@gmail.com")
         cfg.write_to_path()
         repo.refs.set_symbolic_ref(b"HEAD", b"refs/heads/main")
         print(f"[OK] Initialized Git repository on branch 'main' at {ROOT_DIR}")

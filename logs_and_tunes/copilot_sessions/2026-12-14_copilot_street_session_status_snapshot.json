@@ -1,0 +1,808 @@
+{
+  "mode": 2,
+  "port": "/dev/cu.usbserial-RCBBM_3D1D9J",
+  "connected": false,
+  "ecu_signature": "Speeduino 2025.01.6",
+  "burn_count": 1,
+  "ram_write_count": 108,
+  "dirty_pages": [],
+  "live_auto_apply": false,
+  "live_auto_tables": [
+    "ve",
+    "ign",
+    "vvt"
+  ],
+  "phase": 2,
+  "tuned_cells": 53,
+  "total_cells": 256,
+  "snapshot_count": 25,
+  "last_error": null,
+  "itb_switchpoints": {
+    "800": 8.2,
+    "1500": 12.2,
+    "2500": 13.6,
+    "4000": 18.3
+  },
+  "alerts": {
+    "overheat": true,
+    "low_batt": false,
+    "lean_danger": false,
+    "soft_limit": false,
+    "hard_limit": false,
+    "cutoff_suppressed": false,
+    "low_ram": false
+  },
+  "latest": {
+    "t_sec": 856.22,
+    "rpm": 658.0,
+    "map_kpa": 33.0,
+    "baro_kpa": 92.0,
+    "tps": 0.0,
+    "afr": 14.7,
+    "afr_target": 14.7,
+    "clt": 108.0,
+    "iat": 63.0,
+    "load": 33.0,
+    "ve_current": 87.0,
+    "pw_ms": 1.72,
+    "dfco_active": false,
+    "ego_corr": 100.0,
+    "battery_v": 14.0,
+    "vvt_duty": 0.0,
+    "m52_itb_load": 0.0,
+    "m52_charge_temp": -40.0,
+    "m52_xtau_corr_pct": 0.0,
+    "m52_status_flags": 0,
+    "free_ram_bytes": 525,
+    "tps_adc": 240,
+    "reset_prevent_active": false,
+    "has_sync": true,
+    "advance_deg": 2.0,
+    "knock_count": 1,
+    "knock_active": false
+  },
+  "tutorial": {
+    "phase": 2,
+    "total_phases": 6,
+    "title": "Marcha Lenta Estacionária",
+    "substep": "apply_ram",
+    "instruction": "Não toque no acelerador. Mantenha o motor estável em marcha lenta até validar 15s contínuos dentro da tolerância (±0.35 AFR e ΔVE <= 2.5%).",
+    "target_window": "550–1200 RPM | TPS < 1.5% | Carga 15–50% | Alvo ~14.7 AFR",
+    "dwell_sec": 236.2,
+    "req_dwell_sec": 15.0,
+    "progress_pct": 100.0,
+    "filled_cells": 12,
+    "req_cells": 1,
+    "mean_afr_err": 0.27,
+    "max_delta_pct": 10.1,
+    "converged": false,
+    "gate_ok": true,
+    "gate_reason": "✓ Coletando amostra estável",
+    "validated_phases": {
+      "1": true,
+      "2": false,
+      "3": false,
+      "4": false,
+      "5": false,
+      "6": false
+    }
+  },
+  "recent_changes_count": 60,
+  "recent_changes_sample": [
+    {
+      "id": 171,
+      "ts": "21:19:46",
+      "source": "AUTO-RAM",
+      "table": "VE",
+      "page": 2,
+      "cell": "36@600",
+      "old": 90,
+      "new": 89,
+      "delta": "-1"
+    },
+    {
+      "id": 170,
+      "ts": "21:19:23",
+      "source": "AUTO-RAM",
+      "table": "VE",
+      "page": 2,
+      "cell": "40@800",
+      "old": 107,
+      "new": 106,
+      "delta": "-1"
+    },
+    {
+      "id": 169,
+      "ts": "21:19:23",
+      "source": "AUTO-RAM",
+      "table": "VE",
+      "page": 2,
+      "cell": "36@800",
+      "old": 88,
+      "new": 87,
+      "delta": "-1"
+    },
+    {
+      "id": 168,
+      "ts": "21:19:15",
+      "source": "AUTO-RAM",
+      "table": "VE",
+      "page": 2,
+      "cell": "30@600",
+      "old": 89,
+      "new": 88,
+      "delta": "-1"
+    },
+    {
+      "id": 167,
+      "ts": "21:19:07",
+      "source": "AUTO-RAM",
+      "table": "VE",
+      "page": 2,
+      "cell": "30@800",
+      "old": 87,
+      "new": 86,
+      "delta": "-1"
+    },
+    {
+      "id": 166,
+      "ts": "21:19:07",
+      "source": "AUTO-RAM",
+      "table": "VE",
+      "page": 2,
+      "cell": "26@800",
+      "old": 85,
+      "new": 84,
+      "delta": "-1"
+    },
+    {
+      "id": 165,
+      "ts": "21:18:48",
+      "source": "AUTO-RAM",
+      "table": "VE",
+      "page": 2,
+      "cell": "36@1100",
+      "old": 92,
+      "new": 91,
+      "delta": "-1"
+    },
+    {
+      "id": 164,
+      "ts": "21:18:44",
+      "source": "AUTO-RAM",
+      "table": "VE",
+      "page": 2,
+      "cell": "36@1400",
+      "old": 92,
+      "new": 91,
+      "delta": "-1"
+    },
+    {
+      "id": 163,
+      "ts": "21:18:34",
+      "source": "AUTO-RAM",
+      "table": "VE",
+      "page": 2,
+      "cell": "40@800",
+      "old": 108,
+      "new": 107,
+      "delta": "-1"
+    },
+    {
+      "id": 162,
+      "ts": "21:18:27",
+      "source": "AUTO-RAM",
+      "table": "VE",
+      "page": 2,
+      "cell": "40@600",
+      "old": 101,
+      "new": 100,
+      "delta": "-1"
+    },
+    {
+      "id": 161,
+      "ts": "21:18:25",
+      "source": "AUTO-RAM",
+      "table": "VE",
+      "page": 2,
+      "cell": "36@600",
+      "old": 91,
+      "new": 90,
+      "delta": "-1"
+    },
+    {
+      "id": 160,
+      "ts": "21:18:11",
+      "source": "AUTO-RAM",
+      "table": "VE",
+      "page": 2,
+      "cell": "36@600",
+      "old": 90,
+      "new": 91,
+      "delta": "+1"
+    },
+    {
+      "id": 159,
+      "ts": "21:18:02",
+      "source": "AUTO-RAM",
+      "table": "VE",
+      "page": 2,
+      "cell": "30@1400",
+      "old": 87,
+      "new": 86,
+      "delta": "-1"
+    },
+    {
+      "id": 158,
+      "ts": "21:17:56",
+      "source": "AUTO-RAM",
+      "table": "VE",
+      "page": 2,
+      "cell": "20@1400",
+      "old": 60,
+      "new": 59,
+      "delta": "-1"
+    },
+    {
+      "id": 157,
+      "ts": "21:17:50",
+      "source": "AUTO-RAM",
+      "table": "VE",
+      "page": 2,
+      "cell": "46@1400",
+      "old": 95,
+      "new": 102,
+      "delta": "+7"
+    },
+    {
+      "id": 156,
+      "ts": "21:17:48",
+      "source": "AUTO-RAM",
+      "table": "VE",
+      "page": 2,
+      "cell": "40@1400",
+      "old": 89,
+      "new": 96,
+      "delta": "+7"
+    },
+    {
+      "id": 155,
+      "ts": "21:17:46",
+      "source": "AUTO-RAM",
+      "table": "VE",
+      "page": 2,
+      "cell": "56@1400",
+      "old": 120,
+      "new": 129,
+      "delta": "+9"
+    },
+    {
+      "id": 154,
+      "ts": "21:17:42",
+      "source": "AUTO-RAM",
+      "table": "VE",
+      "page": 2,
+      "cell": "82@1400",
+      "old": 142,
+      "new": 141,
+      "delta": "-1"
+    },
+    {
+      "id": 153,
+      "ts": "21:17:42",
+      "source": "AUTO-RAM",
+      "table": "VE",
+      "page": 2,
+      "cell": "82@1100",
+      "old": 173,
+      "new": 160,
+      "delta": "-13"
+    },
+    {
+      "id": 152,
+      "ts": "21:17:37",
+      "source": "AUTO-RAM",
+      "table": "VE",
+      "page": 2,
+      "cell": "30@1100",
+      "old": 88,
+      "new": 87,
+      "delta": "-1"
+    },
+    {
+      "id": 151,
+      "ts": "21:17:31",
+      "source": "AUTO-RAM",
+      "table": "VE",
+      "page": 2,
+      "cell": "62@1400",
+      "old": 99,
+      "new": 106,
+      "delta": "+7"
+    },
+    {
+      "id": 150,
+      "ts": "21:17:27",
+      "source": "AUTO-RAM",
+      "table": "VE",
+      "page": 2,
+      "cell": "46@1100",
+      "old": 108,
+      "new": 116,
+      "delta": "+8"
+    },
+    {
+      "id": 149,
+      "ts": "21:17:23",
+      "source": "AUTO-RAM",
+      "table": "VE",
+      "page": 2,
+      "cell": "36@1100",
+      "old": 91,
+      "new": 92,
+      "delta": "+1"
+    },
+    {
+      "id": 148,
+      "ts": "21:17:23",
+      "source": "AUTO-RAM",
+
+      "table": "VE",
+      "page": 2,
+      "cell": "30@1100",
+      "old": 87,
+      "new": 88,
+      "delta": "+1"
+    },
+    {
+      "id": 147,
+      "ts": "21:17:15",
+      "source": "AUTO-RAM",
+      "table": "VE",
+      "page": 2,
+      "cell": "36@2700",
+      "old": 63,
+      "new": 68,
+      "delta": "+5"
+    }
+  ],
+  "transcript_tail": [
+    {
+      "t_sec": 674.5,
+      "tag": "CO-PILOTO",
+      "text": "Fase 2 coletada com erro medio de 0.41 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos."
+    },
+    {
+      "t_sec": 694.5,
+      "tag": "CO-PILOTO",
+      "text": "Fase 2 coletada com erro medio de 0.43 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos."
+    },
+    {
+      "t_sec": 711.1,
+      "tag": "ALERTA",
+      "text": "Atencao! Temperatura da agua em 101 graus. Reduza carga."
+    },
+    {
+      "t_sec": 714.6,
+      "tag": "CO-PILOTO",
+      "text": "Fase 2 coletada com erro medio de 0.42 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos."
+    },
+    {
+      "t_sec": 726.1,
+      "tag": "ALERTA",
+      "text": "Atencao! Temperatura da agua em 102 graus. Reduza carga."
+    },
+    {
+      "t_sec": 734.7,
+      "tag": "CO-PILOTO",
+      "text": "Fase 2 coletada com erro medio de 0.44 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos."
+    },
+    {
+      "t_sec": 741.3,
+      "tag": "ALERTA",
+      "text": "Atencao! Temperatura da agua em 104 graus. Reduza carga."
+    },
+    {
+      "t_sec": 754.8,
+      "tag": "CO-PILOTO",
+      "text": "Fase 2 coletada com erro medio de 0.39 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos."
+    },
+    {
+      "t_sec": 756.4,
+      "tag": "ALERTA",
+      "text": "Atencao! Temperatura da agua em 104 graus. Reduza carga."
+    },
+    {
+      "t_sec": 771.4,
+      "tag": "ALERTA",
+      "text": "Atencao! Temperatura da agua em 104 graus. Reduza carga."
+    },
+    {
+      "t_sec": 774.9,
+      "tag": "CO-PILOTO",
+      "text": "Fase 2 coletada com erro medio de 0.37 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos."
+    },
+    {
+      "t_sec": 786.4,
+      "tag": "ALERTA",
+      "text": "Atencao! Temperatura da agua em 104 graus. Reduza carga."
+    },
+    {
+      "t_sec": 794.9,
+      "tag": "CO-PILOTO",
+      "text": "Fase 2 coletada com erro medio de 0.31 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos."
+    },
+    {
+      "t_sec": 801.6,
+      "tag": "ALERTA",
+      "text": "Atencao! Temperatura da agua em 105 graus. Reduza carga."
+    },
+    {
+      "t_sec": 815.0,
+      "tag": "CO-PILOTO",
+      "text": "Fase 2 coletada com erro medio de 0.26 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos."
+    },
+    {
+      "t_sec": 816.7,
+      "tag": "ALERTA",
+      "text": "Atencao! Temperatura da agua em 106 graus. Reduza carga."
+    },
+    {
+      "t_sec": 831.8,
+      "tag": "ALERTA",
+      "text": "Atencao! Temperatura da agua em 106 graus. Reduza carga."
+    },
+    {
+      "t_sec": 835.2,
+      "tag": "CO-PILOTO",
+      "text": "Fase 2 coletada com erro medio de 0.26 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos."
+    },
+    {
+      "t_sec": 846.9,
+      "tag": "ALERTA",
+      "text": "Atencao! Temperatura da agua em 108 graus. Reduza carga."
+    },
+    {
+      "t_sec": 855.2,
+      "tag": "CO-PILOTO",
+      "text": "Fase 2 coletada com erro medio de 0.27 AFR. Clique em Aplicar Ajuste em RAM e valide mais 15 segundos."
+    }
+  ],
+  "multitable_summary": {
+    "page15_writable": false,
+    "page15_note": "Modo Leitura/Análise em 2025.01.6 (grave o firmware 2025.01.7 M52 v3 para aplicar Page 15)",
+    "ign_loaded": true,
+    "vvt_loaded": true,
+    "snapshot_count": 1,
+    "tables": [
+      {
+        "id": "itb_switch",
+        "name": "ITB Switchpoint (TPS vs RPM)",
+        "page": 15,
+        "writable": false,
+        "samples": 240,
+        "confidence_pct": 66,
+        "changed_count": 4,
+        "summary": "4 ponto(s) ajustáveis",
+        "reason": "Detecta em que % TPS cada RPM atinge 87–93% Baro para transição SD ↔ Alpha-N sem degrau.",
+        "diffs": [
+          {
+            "label": "800 RPM",
+            "old": 4.0,
+            "new": 8.0,
+            "delta": "+4.0%"
+          },
+          {
+            "label": "1500 RPM",
+            "old": 6.0,
+            "new": 10.0,
+            "delta": "+4.0%"
+          },
+          {
+            "label": "2500 RPM",
+            "old": 9.0,
+            "new": 13.0,
+            "delta": "+4.0%"
+          },
+          {
+            "label": "4000 RPM",
+            "old": 14.0,
+            "new": 16.5,
+            "delta": "+2.5%"
+          }
+        ]
+      },
+      {
+        "id": "nl_tps",
+        "name": "Non-Linear TPS Curve (8 pts)",
+        "page": 15,
+        "writable": false,
+        "samples": 346,
+        "confidence_pct": 50,
+        "changed_count": 2,
+        "summary": "2 ponto(s) ajustáveis",
+        "reason": "Expande resolução nos primeiros 0–20% de pedal proporcionalmente à curva real de enchimento MAP/Baro das ITBs.",
+        "diffs": [
+          {
+            "label": "Raw 2.0%",
+            "old": 8.0,
+            "new": 12.0,
+            "delta": "+4.0%"
+          },
+          {
+            "label": "Raw 5.0%",
+            "old": 18.0,
+            "new": 22.0,
+            "delta": "+4.0%"
+          }
+        ]
+      },
+      {
+        "id": "charge_temp",
+        "name": "Charge Temp Blending (IAT/CLT)",
+        "page": 15,
+        "writable": false,
+        "samples": 1332,
+        "confidence_pct": 100,
+        "changed_count": 8,
+        "summary": "8 peso(s) contra heat-soak",
+        "reason": "Regressão linear de VE vs IAT no trânsito quente: ajusta peso CLT/IAT para eliminar empobrecimento por heat-soak.",
+        "diffs": [
+          {
+            "label": "Low@800",
+            "old": 40,
+            "new": 42,
+            "delta": "+2%CLT"
+          },
+          {
+            "label": "High@800",
+            "old": 15,
+            "new": 18,
+            "delta": "+3%CLT"
+          },
+          {
+            "label": "Low@1400",
+            "old": 32,
+            "new": 35,
+            "delta": "+3%CLT"
+          },
+          {
+            "label": "High@1400",
+            "old": 10,
+            "new": 6,
+            "delta": "-4%CLT"
+          },
+          {
+            "label": "Low@2200",
+            "old": 24,
+            "new": 30,
+            "delta": "+6%CLT"
+          },
+          {
+            "label": "High@2200",
+            "old": 6,
+            "new": 2,
+            "delta": "-4%CLT"
+          },
+          {
+            "label": "High@3200",
+            "old": 3,
+            "new": 2,
+            "delta": "-1%CLT"
+          },
+          {
+            "label": "High@4500",
+            "old": 2,
+            "new": 0,
+            "delta": "-2%CLT"
+          }
+        ]
+      },
+      {
+        "id": "xtau",
+        "name": "Wall-Wetting X-Tau (Etanol)",
+        "page": 15,
+        "writable": false,
+        "samples": 159,
+        "confidence_pct": 100,
+        "changed_count": 5,
+        "summary": "5 ajuste(s) Tip-In/Out",
+        "reason": "Analisa picos pobres/ricos 80ms após pisadas (TPSdot >35%/s) e alívios para calibrar adesão X e evaporação Tau.",
+        "diffs": [
+          {
+            "label": "Mult@800",
+            "old": 120,
+            "new": 125,
+            "delta": "+5%"
+          },
+          {
+            "label": "Mult@2000",
+            "old": 100,
+            "new": 102,
+            "delta": "+2%"
+          },
+          {
+            "label": "Mult@4000",
+            "old": 75,
+            "new": 77,
+            "delta": "+2%"
+          },
+          {
+            "label": "X@90°C",
+            "old": 20,
+            "new": 18,
+            "delta": "-2%"
+          },
+          {
+            "label": "Tau@90°C",
+            "old": 180,
+            "new": 210,
+            "delta": "+30ms"
+          }
+        ]
+      },
+      {
+        "id": "ego_delay",
+        "name": "EGO Transport Delay (Sonda)",
+        "page": 15,
+        "writable": false,
+        "samples": 616,
+        "confidence_pct": 100,
+        "changed_count": 0,
+        "summary": "Malha EGO estável (sem hunting)",
+        "reason": "Detecta oscilação (hunting) da wideband no coletor 6-em-1 e aumenta/reduz o atraso mínimo do PID.",
+        "diffs": []
+      },
+      {
+        "id": "ign",
+        "name": "Mapa de Ignição 16×16 (Page 3)",
+        "page": 3,
+        "writable": true,
+        "samples": 6047,
+        "confidence_pct": 100,
+        "changed_count": 0,
+        "summary": "Ponto seguro e uniforme",
+        "reason": "Atrasa -2°/-1° se detectar detonação (knock) e suaviza degraus isolados (>4°), limitado a -4°/+1° e <=28° em WOT.",
+        "diffs": []
+      },
+      {
+        "id": "vvt",
+        "name": "Mapa VANOS / VVT 8×8 (Page 7)",
+        "page": 7,
+        "writable": true,
+        "samples": 1,
+        "confidence_pct": 80,
+        "changed_count": 0,
+        "summary": "Janela VANOS limpa",
+        "reason": "Evita avanço de comando em lenta (TPS<4%, <1400 RPM) ou acima de 4900 RPM desligando solenoide On/Off nessas células.",
+        "diffs": []
+      }
+    ],
+    "page15_current": {
+      "m52_adv_flags": 183,
+      "nl_tps_raw_bins_pct": [
+        0.0,
+        2.0,
+        5.0,
+        10.0,
+        20.0,
+        40.0,
+        70.0,
+        100.0
+      ],
+      "nl_tps_out_vals_pct": [
+        0.0,
+        8.0,
+        18.0,
+        30.0,
+        48.0,
+        70.0,
+        88.0,
+        100.0
+      ],
+      "itb_rpm_bins": [
+        800,
+        1500,
+        2500,
+        4000,
+        5500,
+        7000
+      ],
+      "itb_switch_tps_pct": [
+        4.0,
+        6.0,
+        9.0,
+        14.0,
+        20.0,
+        27.0
+      ],
+      "itb_switch_load_pct": [
+        50,
+        50,
+        50,
+        50,
+        50,
+        50
+      ],
+      "itb_baro_switch_pct": 90,
+      "itb_blend_band_pct": 2.0,
+      "ct_rpm_bins": [
+        800,
+        1400,
+        2200,
+        3200,
+        4500,
+        6500
+      ],
+      "ct_clt_weight_low": [
+        40,
+        32,
+        24,
+        15,
+        8,
+        4
+      ],
+      "ct_clt_weight_high": [
+        15,
+        10,
+        6,
+        3,
+        2,
+        0
+      ],
+      "xtau_clt_bins_c": [
+        20,
+        45,
+        70,
+        90
+      ],
+      "xtau_puddle_frac": [
+        48,
+        36,
+        26,
+        20
+      ],
+      "xtau_evap_ms": [
+        650,
+        420,
+        260,
+        180
+      ],
+      "xtau_rpm_bins": [
+        800,
+        2000,
+        4000,
+        6500
+      ],
+      "xtau_rpm_mult": [
+        120,
+        100,
+        75,
+        55
+      ],
+      "xtau_max_add_pct": 80,
+      "xtau_max_cut_pct": 35,
+      "ego_delay_rpm_bins": [
+        800,
+        1500,
+        2500,
+        3500,
+        5000,
+        6500
+      ],
+      "ego_delay_ms": [
+        480,
+        320,
+        220,
+        160,
+        120,
+        100
+      ],
+      "tps_fail_min_adc": 20,
+      "tps_fail_max_adc": 250,
+      "tps_fail_fallback_pct": 0.0,
+      "rev_soft_fine_rpm": 50,
+      "rev_hard_hyst_rpm": 120
+    }
+  }
+}
