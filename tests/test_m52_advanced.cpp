@@ -2315,6 +2315,482 @@ static void runW03TpsBaroSuite() {
   testW3AvrParitySequence();
 }
 
+// =============================================================================================
+// w04_itb_load_axis suite -- docs/specs/w04_itb_load_axis.md section 7.1 (W4-T1..T10)
+// =============================================================================================
+
+static bool itbAnZoneFlag() { return (m52State.statusFlags & M52_STAT_ITB_AN_ZONE) != 0U; }
+
+static void pokeTpsFaultFlag(bool on) {
+  if (on) { m52State.statusFlags = (uint8_t)(m52State.statusFlags | M52_STAT_TPS_FAULT); }
+  else    { m52State.statusFlags = (uint8_t)(m52State.statusFlags & (uint8_t)(~M52_STAT_TPS_FAULT)); }
+}
+
+static bool cfgErasedOrNull(const struct m52_adv_config_t *c) {
+  return (c == NULL) ||
+         ((c->m52AdvFlags == 0xFFU) && (c->revSoftFine10Rpm == 0xFFU) && (c->revHardHyst10Rpm == 0xFFU));
+}
+
+static uint8_t sdOnlyLoad(uint32_t mapKpa, uint32_t baroKpa) {
+  if (baroKpa < 50U) { baroKpa = 100U; }
+  const uint32_t v = (mapKpa * 100U) / baroKpa;
+  return (v > 100U) ? (uint8_t)100U : (uint8_t)v;
+}
+
+// m52CalcITBLoad() exactly as on HEAD 7555fd8 (pre-w04), kept as regression oracle. `anZone` is the
+// M52_STAT_ITB_AN_ZONE bit (in/out: HEAD leaves it untouched in the invalid-bins branch).
+static uint8_t headCalcItbLoad(const struct m52_adv_config_t *cfg, uint16_t mapKpa, uint16_t baroKpa,
+                               uint16_t rpm, uint8_t tpsPct2, bool tpsFault, bool &anZone) {
+  if (baroKpa < 50U) { baroKpa = 100U; }
+  if (cfgErasedOrNull(cfg)) { anZone = false; return sdOnlyLoad(mapKpa, baroKpa); }
+  if (tpsFault && (cfg->tpsFailFallbackPct == 0U)) { anZone = false; return sdOnlyLoad(mapKpa, baroKpa); }
+  const uint8_t rpm100 = (rpm >= 25500U) ? (uint8_t)255U : (uint8_t)(rpm / 100U);
+  if (cfg->itbRpmBins[5] <= cfg->itbRpmBins[0]) { return sdOnlyLoad(mapKpa, baroKpa); }
+
+  uint8_t swTps  = m52InterpU8(rpm100, cfg->itbRpmBins, cfg->itbSwitchTps, 6U);
+  uint8_t swLoad = m52InterpU8(rpm100, cfg->itbRpmBins, cfg->itbSwitchLoad, 6U);
+  const uint8_t baroSw = ((cfg->itbBaroSwitchPct >= 50U) && (cfg->itbBaroSwitchPct <= 100U)) ? cfg->itbBaroSwitchPct : (uint8_t)90U;
+  if (swLoad < 10U) { swLoad = 10U; }
+  if (swLoad > 90U) { swLoad = 90U; }
+  if (swTps  < 2U)  { swTps  = 2U; }
+  if (swTps  > 190U) { swTps = 190U; }
+
+  uint16_t mapSwitchKpa = (uint16_t)(((uint32_t)baroKpa * (uint32_t)baroSw) / 100U);
+  if (mapSwitchKpa < 20U) { mapSwitchKpa = 20U; }
+  uint32_t sdLoad = ((uint32_t)mapKpa * (uint32_t)swLoad) / (uint32_t)mapSwitchKpa;
+  if (sdLoad > (uint32_t)swLoad) { sdLoad = (uint32_t)swLoad; }
+  uint32_t anLoad = swLoad;
+  if (tpsPct2 > swTps) {
+    const uint32_t tpsSpan  = (uint32_t)(200U - swTps);
+    const uint32_t loadSpan = (uint32_t)(100U - swLoad);
+    anLoad = (uint32_t)swLoad + (((uint32_t)(tpsPct2 - swTps) * loadSpan) / tpsSpan);
+    if (anLoad > 100U) { anLoad = 100U; }
+  }
+  const uint8_t band = cfg->itbBlendBand;
+  uint8_t finalLoad;
+  if ((band == 0U) || (tpsPct2 <= ((swTps > band) ? (uint8_t)(swTps - band) : (uint8_t)0U))) {
+    if (tpsPct2 <= swTps) { finalLoad = (uint8_t)sdLoad; anZone = false; }
+    else                  { finalLoad = (uint8_t)anLoad; anZone = true; }
+  } else if ((uint16_t)tpsPct2 >= (uint16_t)((uint16_t)swTps + (uint16_t)band)) {
+    finalLoad = (uint8_t)anLoad; anZone = true;
+  } else {
+    const uint8_t lowEdge = (swTps > band) ? (uint8_t)(swTps - band) : (uint8_t)0U;
+    const uint16_t width  = (uint16_t)((uint16_t)swTps + (uint16_t)band - (uint16_t)lowEdge);
+    const uint16_t pos    = (uint16_t)(tpsPct2 - lowEdge);
+    const uint32_t alpha  = ((uint32_t)pos * 256U) / (uint32_t)width;
+    uint32_t blended = ((sdLoad * (256U - alpha)) + (anLoad * alpha) + 128U) >> 8;
+    if (blended > 100U) { blended = 100U; }
+    finalLoad = (uint8_t)blended; anZone = true;
+  }
+  return finalLoad;
+}
+
+// Independent model of the w04 SPEC (HEAD algorithm + exactly the edits of spec 3.2: strict bins,
+// any latched TPS fault -> MAP load, effective band in [M52_ITB_MIN_BAND, 200 - swTps]), in plain
+// 32/64-bit maths. The production code was restructured into 16-bit maths for the AVR cycle budget,
+// so every result is checked against this model.
+struct M52ItbSpec {
+  uint8_t load;
+  bool    anZone;
+  bool    sdOnly;      // fault / invalid bins / bypass branch
+  int     swTps;
+  int     swLoad;
+  int     bandEff;
+  int     lowEdge;
+  int     highEdge;
+  int     sdLoad;
+};
+
+static int specAnLoad(int tps, int swTps, int swLoad) {
+  if (tps <= swTps) { return swLoad; }
+  const int an = swLoad + (((tps - swTps) * (100 - swLoad)) / (200 - swTps));
+  return (an > 100) ? 100 : an;
+}
+
+static M52ItbSpec specCalcItbLoad(const struct m52_adv_config_t *cfg, uint32_t mapKpa, uint32_t baroKpa,
+                                  uint32_t rpm, int tps, bool tpsFault) {
+  M52ItbSpec r;
+  std::memset(&r, 0, sizeof(r));
+  if (baroKpa < 50U) { baroKpa = 100U; }
+  bool binsOk = !cfgErasedOrNull(cfg);
+  for (int i = 0; binsOk && (i < 5); i++) {
+    if (cfg->itbRpmBins[i + 1] <= cfg->itbRpmBins[i]) { binsOk = false; }
+  }
+  if (!binsOk || tpsFault) {
+    r.sdOnly = true;
+    r.load = sdOnlyLoad(mapKpa, baroKpa);
+    return r;
+  }
+  const uint8_t rpm100 = (rpm >= 25500U) ? (uint8_t)255U : (uint8_t)(rpm / 100U);
+  r.swTps  = m52InterpU8(rpm100, cfg->itbRpmBins, cfg->itbSwitchTps, 6U);
+  r.swLoad = m52InterpU8(rpm100, cfg->itbRpmBins, cfg->itbSwitchLoad, 6U);
+  if (r.swLoad < 10) { r.swLoad = 10; }
+  if (r.swLoad > 90) { r.swLoad = 90; }
+  if (r.swTps < 2) { r.swTps = 2; }
+  if (r.swTps > 190) { r.swTps = 190; }
+  const uint32_t baroSw = ((cfg->itbBaroSwitchPct >= 50U) && (cfg->itbBaroSwitchPct <= 100U)) ? cfg->itbBaroSwitchPct : 90U;
+  uint64_t mapSwitch = ((uint64_t)baroKpa * baroSw) / 100U;
+  if (mapSwitch < 20U) { mapSwitch = 20U; }
+  uint64_t sd = ((uint64_t)mapKpa * (uint64_t)r.swLoad) / mapSwitch;
+  if (sd > (uint64_t)r.swLoad) { sd = (uint64_t)r.swLoad; }
+  r.sdLoad = (int)sd;
+
+  r.bandEff = cfg->itbBlendBand;
+  if (r.bandEff < (int)M52_ITB_MIN_BAND) { r.bandEff = (int)M52_ITB_MIN_BAND; }
+  if ((r.swTps + r.bandEff) > 200) { r.bandEff = 200 - r.swTps; }
+  r.lowEdge = (r.swTps > r.bandEff) ? (r.swTps - r.bandEff) : 0;
+  r.highEdge = r.swTps + r.bandEff;
+
+  const int an = specAnLoad(tps, r.swTps, r.swLoad);
+  if (tps <= r.lowEdge) {
+    r.load = (uint8_t)r.sdLoad; r.anZone = false;
+  } else if (tps >= r.highEdge) {
+    r.load = (uint8_t)an; r.anZone = true;
+  } else {
+    const int width = r.highEdge - r.lowEdge;
+    const int alpha = ((tps - r.lowEdge) * 256) / width;
+    int blended = ((r.sdLoad * (256 - alpha)) + (an * alpha) + 128) >> 8;
+    if (blended > 100) { blended = 100; }
+    r.load = (uint8_t)blended; r.anZone = true;
+  }
+  return r;
+}
+
+// One production call with the always-true invariants (W4-I1) and state isolation checked.
+static uint8_t itbStep(const struct m52_adv_config_t *cfg, uint16_t mapKpa, uint16_t baroKpa, uint16_t rpm, uint8_t tps) {
+  const struct m52_adv_state_t before = m52State;
+  const uint8_t load = m52CalcITBLoad(cfg, mapKpa, baroKpa, rpm, tps);
+  M52_REQUIRE(load <= 100U);                                              // W4-I1
+  M52_REQUIRE(load == m52State.itbLoad);
+  const uint8_t others = (uint8_t)(~M52_STAT_ITB_AN_ZONE);
+  M52_REQUIRE((before.statusFlags & others) == (m52State.statusFlags & others));
+  M52_REQUIRE(before.xtauPuddle_us == m52State.xtauPuddle_us && before.xtauLastMs == m52State.xtauLastMs &&
+              before.xtauRemNum == m52State.xtauRemNum && before.nlTpsPct2 == m52State.nlTpsPct2 &&
+              before.tpsFaultCounter == m52State.tpsFaultCounter && before.revHardLatched == m52State.revHardLatched &&
+              before.chargeTempC == m52State.chargeTempC && before.egoLastStepMs == m52State.egoLastStepMs);
+  return load;
+}
+
+static void itbCheckAgainstSpec(const struct m52_adv_config_t *cfg, uint16_t mapKpa, uint16_t baroKpa, uint16_t rpm, uint8_t tps) {
+  const bool fault = tpsFaultFlag();
+  const uint8_t load = itbStep(cfg, mapKpa, baroKpa, rpm, tps);
+  const M52ItbSpec r = specCalcItbLoad(cfg, mapKpa, baroKpa, rpm, (int)tps, fault);
+  M52_REQUIRE(load == r.load);
+  M52_REQUIRE(itbAnZoneFlag() == r.anZone);
+}
+
+// --- W4-T1: full grid with the tune configuration -> bit-identical to HEAD 7555fd8 ----------------
+static void testW4GridIdenticalToHead() {
+  const struct m52_adv_config_t cfg = makeDefaultM52Cfg();      // band 4, swTps 8..54, strictly increasing bins
+  m52AdvInit();
+  bool headAn = false;
+  uint32_t calls = 0U;
+  uint32_t anCalls = 0U;
+  for (int ri = 0; ri < 67; ri++) {
+    const uint16_t rpm = (ri == 0) ? (uint16_t)0U : ((ri == 1) ? (uint16_t)400U :
+                         ((ri == 65) ? (uint16_t)25500U : ((ri == 66) ? (uint16_t)65535U : (uint16_t)(800 + (100 * (ri - 2))))));
+    for (uint16_t baro = 65U; baro <= 108U; baro++) {
+      for (uint16_t map = 10U; map <= 120U; map++) {
+        for (int tps = 0; tps <= 200; tps++) {
+          const uint8_t load = m52CalcITBLoad(&cfg, map, baro, rpm, (uint8_t)tps);
+          const uint8_t head = headCalcItbLoad(&cfg, map, baro, rpm, (uint8_t)tps, false, headAn);
+          if ((load != head) || (itbAnZoneFlag() != headAn) || (m52State.itbLoad != load)) {
+            std::fprintf(stderr, "W4-T1 mismatch rpm=%u baro=%u map=%u tps=%d: w04=%u head=%u\n",
+                         (unsigned)rpm, (unsigned)baro, (unsigned)map, tps, (unsigned)load, (unsigned)head);
+            M52_REQUIRE(false);
+          }
+          calls++;
+          if (headAn) { anCalls++; }
+        }
+      }
+    }
+  }
+  M52_REQUIRE(calls == (67UL * 44UL * 111UL * 201UL) && anCalls > (calls / 2U));
+  std::cout << "[PASS] w04 W4-T1: " << calls << " grid points (MAP 10..120 x baro 65..108 x 67 RPM x TPS 0..200) bit-identical to HEAD 7555fd8.\n";
+}
+
+// --- W4-T2 (L1): latched TPS fault -> MAP-derived load whatever the fallback -----------------------
+static void testW4TpsFaultUsesMapLoad() {
+  static const uint8_t fallbacks[4] = { 0U, 20U, 100U, 200U };
+  static const uint16_t rpms[4] = { 800U, 2500U, 5500U, 7000U };
+  static const uint16_t baros[4] = { 65U, 92U, 100U, 108U };
+  for (int f = 0; f < 4; f++) {
+    struct m52_adv_config_t cfg = makeDefaultM52Cfg();
+    cfg.tpsFailFallbackPct = fallbacks[f];
+    m52AdvInit();
+    for (int i = 0; i < 3; i++) { (void)tpsStep(&cfg, 240U, 0U); }
+    for (int i = 0; i < 30; i++) { (void)tpsStep(&cfg, 0U, 200U); }       // real latch path (short to GND)
+    M52_REQUIRE(tpsFaultFlag());
+    m52State.statusFlags = (uint8_t)(m52State.statusFlags | M52_STAT_ITB_AN_ZONE);
+    for (int r = 0; r < 4; r++) {
+      for (int b = 0; b < 4; b++) {
+        for (uint16_t map = 10U; map <= 120U; map = (uint16_t)(map + 5U)) {
+          for (int tps = 0; tps <= 200; tps += 10) {
+            const int t = (tps == 0) ? (int)m52State.nlTpsPct2 : tps;      // incl. the synthetic limp / fallback TPS
+            M52_REQUIRE(itbStep(&cfg, map, baros[b], rpms[r], (uint8_t)t) == sdOnlyLoad(map, baros[b]));   // W4-I5
+            M52_REQUIRE(!itbAnZoneFlag());
+          }
+        }
+        M52_REQUIRE(itbStep(&cfg, baros[b], baros[b], rpms[r], m52State.nlTpsPct2) == 100U);             // WOT (MAP = baro)
+      }
+    }
+    // Pre-w04: a fixed fallback TPS was used as load -> WOT read the 50..68 % VE rows (lean).
+    if (fallbacks[f] > 0U) {
+      bool an = false;
+      const uint8_t head = headCalcItbLoad(&cfg, 100U, 100U, 5500U, fallbacks[f], true, an);
+      M52_REQUIRE((fallbacks[f] == 200U) ? (head == 100U) : (head <= 68U));
+    }
+    // Sensor back: after the counter drains the blended ITB load is used again.
+    for (int i = 0; i < 20; i++) { (void)tpsStep(&cfg, 150U, 92U); }
+    M52_REQUIRE(!tpsFaultFlag());
+    itbCheckAgainstSpec(&cfg, 60U, 100U, 2500U, m52State.nlTpsPct2);
+    M52_REQUIRE(itbAnZoneFlag());
+  }
+  std::cout << "[PASS] w04 W4-T2 (L1): latched TPS fault -> load = MAP*100/baro for fallback 0/20/100/200 (100 at WOT).\n";
+}
+
+// --- W4-T3 (L2) / W4-T5 (L4): effective blend band --------------------------------------------------
+static void testW4EffectiveBand() {
+  static const uint8_t swTpsCases[6] = { 150U, 180U, 190U, 255U, 0U, 100U };
+  static const uint8_t bands[8] = { 0U, 1U, 2U, 4U, 10U, 20U, 40U, 255U };
+  static const uint16_t rpms[3] = { 800U, 3300U, 7000U };
+  uint8_t headWorstWot = 100U;
+  for (int s = 0; s < 6; s++) {
+    for (int b = 0; b < 8; b++) {
+      struct m52_adv_config_t cfg = makeDefaultM52Cfg();
+      for (int i = 0; i < 6; i++) { cfg.itbSwitchTps[i] = swTpsCases[s]; }
+      cfg.itbBlendBand = bands[b];
+      struct m52_adv_config_t band2 = cfg;
+      band2.itbBlendBand = 2U;
+      m52AdvInit();
+      for (int r = 0; r < 3; r++) {
+        const M52ItbSpec info = specCalcItbLoad(&cfg, 50U, 100U, rpms[r], 0, false);
+        M52_REQUIRE(info.bandEff >= 2 && info.bandEff <= (200 - info.swTps));      // band_eff in [2, 200 - swTps]
+        M52_REQUIRE(info.swTps >= 2 && info.swTps <= 190 && info.highEdge <= 200);
+        for (uint16_t map = 10U; map <= 120U; map = (uint16_t)(map + 5U)) {
+          for (int tps = 0; tps <= 200; tps++) {
+            itbCheckAgainstSpec(&cfg, map, 100U, rpms[r], (uint8_t)tps);
+            if (bands[b] < 2U) {                                                    // W4-T5: band 0 / 1 == band 2
+              M52_REQUIRE(m52State.itbLoad == m52CalcITBLoad(&band2, map, 100U, rpms[r], (uint8_t)tps));
+            }
+          }
+          // W4-I2: full Alpha-N (100 %) is always reached at TPS 100 %, for any MAP.
+          M52_REQUIRE(itbStep(&cfg, map, 100U, rpms[r], 200U) == 100U);
+          M52_REQUIRE(itbStep(&cfg, map, 100U, rpms[r], 255U) == 100U);
+          M52_REQUIRE(itbAnZoneFlag());
+        }
+        bool an = false;
+        const uint8_t head = headCalcItbLoad(&cfg, 100U, 100U, rpms[r], 200U, false, an);
+        if (head < headWorstWot) { headWorstWot = head; }
+      }
+    }
+  }
+  M52_REQUIRE(headWorstWot <= 81U);       // documents L2 on HEAD 7555fd8 (swTps 190 + band 40 -> 81 % at WOT)
+
+  // W4-T5 hard-step regression: with band 0 one TPS count used to jump from sdLoad to swLoad.
+  struct m52_adv_config_t zeroBand = makeDefaultM52Cfg();
+  zeroBand.itbBlendBand = 0U;
+  m52AdvInit();
+  bool an = false;
+  const int headStep = (int)headCalcItbLoad(&zeroBand, 30U, 100U, 2500U, 19U, false, an) -
+                       (int)headCalcItbLoad(&zeroBand, 30U, 100U, 2500U, 18U, false, an);
+  const int newStep = (int)m52CalcITBLoad(&zeroBand, 30U, 100U, 2500U, 19U) - (int)m52CalcITBLoad(&zeroBand, 30U, 100U, 2500U, 18U);
+  M52_REQUIRE(headStep >= 30 && newStep <= 12);
+  std::cout << "[PASS] w04 W4-T3/T5 (L2/L4): band_eff in [2, 200-swTps]; WOT always 100 % (HEAD worst " << (int)headWorstWot
+            << " %); band 0 behaves as band 2 (1-count step " << headStep << " -> " << newStep << " load points).\n";
+}
+
+// --- W4-T4 (L3) / W4-T8: ITB RPM axis validation and bypass ----------------------------------------
+static void testW4BinsValidationAndBypass() {
+  static const uint8_t badBins[6][6] = {
+    {  8U, 15U, 15U, 25U, 40U, 70U },     // repeated
+    {  8U, 15U, 12U, 25U, 40U, 70U },     // internal inversion (HEAD accepted this one)
+    { 70U, 15U, 25U, 40U, 55U,  8U },     // [5] <= [0]
+    { 20U, 20U, 20U, 20U, 20U, 20U },     // all equal
+    {  0U,  0U,  0U,  0U,  0U,  0U },     // zeroed block with the flag set
+    {  8U, 15U, 25U, 40U, 55U, 55U },     // last two equal
+  };
+  for (int k = 0; k < 6; k++) {
+    for (int bit6 = 0; bit6 < 2; bit6++) {
+      struct m52_adv_config_t cfg = makeDefaultM52Cfg();
+      for (int i = 0; i < 6; i++) { cfg.itbRpmBins[i] = badBins[k][i]; }
+      if (bit6 == 0) { cfg.m52AdvFlags = (uint8_t)(cfg.m52AdvFlags & (uint8_t)(~M52_FLAG_ITB_IGN_VVT)); }
+      m52AdvInit();
+      // The ITB % axis stays selected (unit-consistent with the % table); Bit 6 keeps following the flag.
+      M52_REQUIRE(m52UseItbForFuel(&cfg) == true);
+      M52_REQUIRE(m52UseItbForIgnAndVvt(&cfg) == (bit6 != 0));
+      M52_REQUIRE(((m52State.statusFlags & M52_STAT_ITB_IGN_ON) != 0U) == (bit6 != 0));
+      for (uint16_t rpm = 0U; rpm <= 7200U; rpm = (uint16_t)(rpm + 800U)) {
+        for (uint16_t map = 10U; map <= 120U; map = (uint16_t)(map + 5U)) {
+          for (int tps = 0; tps <= 200; tps += 8) {
+            m52State.statusFlags = (uint8_t)(m52State.statusFlags | M52_STAT_ITB_AN_ZONE);
+            M52_REQUIRE(itbStep(&cfg, map, 92U, rpm, (uint8_t)tps) == sdOnlyLoad(map, 92U));      // W4-I6
+            M52_REQUIRE(!itbAnZoneFlag());
+          }
+        }
+      }
+    }
+  }
+  // HEAD accepted the internal inversion and produced a load step along RPM (documents L3a).
+  struct m52_adv_config_t inv = makeDefaultM52Cfg();
+  for (int i = 0; i < 6; i++) { inv.itbRpmBins[i] = badBins[1][i]; }
+  bool an = false;
+  int headMaxRpmStep = 0;
+  int prevHead = (int)headCalcItbLoad(&inv, 60U, 92U, 800U, 16U, false, an);
+  for (uint16_t rpm = 900U; rpm <= 7000U; rpm = (uint16_t)(rpm + 100U)) {
+    const int h = (int)headCalcItbLoad(&inv, 60U, 92U, rpm, 16U, false, an);
+    if (absInt(h - prevHead) > headMaxRpmStep) { headMaxRpmStep = absInt(h - prevHead); }
+    prevHead = h;
+  }
+  M52_REQUIRE(headMaxRpmStep >= 10);    // 1500 -> 1600 RPM: swTps 12 -> 21, load 51 -> 36 at TPS 8 %
+
+  // W4-T8 / W4-I7: bypass -> ITB axis not selected at all (core untouched).
+  struct m52_adv_config_t zeroCfg;
+  std::memset(&zeroCfg, 0x00, sizeof(zeroCfg));
+  struct m52_adv_config_t ffCfg;
+  std::memset(&ffCfg, 0xFF, sizeof(ffCfg));
+  struct m52_adv_config_t flagOff = makeDefaultM52Cfg();
+  flagOff.m52AdvFlags = (uint8_t)(flagOff.m52AdvFlags & (uint8_t)(~M52_FLAG_ITB_LOAD));
+  const struct m52_adv_config_t *off[4] = { &zeroCfg, &ffCfg, NULL, &flagOff };
+  for (int i = 0; i < 4; i++) {
+    m52AdvInit();
+    M52_REQUIRE(m52UseItbForFuel(off[i]) == false);
+    M52_REQUIRE(m52UseItbForIgnAndVvt(off[i]) == false);
+    M52_REQUIRE((m52State.statusFlags & M52_STAT_ITB_IGN_ON) == 0U);
+  }
+  const struct m52_adv_config_t good = makeDefaultM52Cfg();
+  M52_REQUIRE(m52UseItbForFuel(&good) == true && m52UseItbForIgnAndVvt(&good) == true);
+  std::cout << "[PASS] w04 W4-T4/T8 (L3): non-strictly-increasing RPM bins -> MAP*100/baro on the ITB % axis, AN flag cleared; bypass untouched.\n";
+}
+
+// --- W4-T6 / W4-T7 / W4-T9: monotonicity, continuity and extreme inputs under random configs -------
+static void testW4MonotonicContinuousFuzz() {
+  uint32_t rng = 0x17B10AD4UL;
+  uint32_t blendCalls = 0U;
+  uint32_t totalCalls = 0U;
+  int worstStep = 0;
+  for (int c = 0; c < 1500; c++) {
+    struct m52_adv_config_t cfg = makeDefaultM52Cfg();
+    rng = rng * 1664525UL + 1013904223UL;
+    const bool inRange = ((rng >> 31) == 0U);          // inside the .ini ranges, or arbitrary EEPROM bytes
+    uint8_t bin = (uint8_t)((rng >> 8) % 30U);
+    for (int i = 0; i < 6; i++) {
+      rng = rng * 1664525UL + 1013904223UL;
+      cfg.itbRpmBins[i] = bin;
+      bin = (uint8_t)(bin + 1U + ((rng >> 24) % 30U));                    // strictly increasing, <= 30 + 5*30
+      rng = rng * 1664525UL + 1013904223UL;
+      cfg.itbSwitchTps[i]  = inRange ? (uint8_t)(2U + ((rng >> 8) % 189U)) : (uint8_t)(rng >> 8);
+      cfg.itbSwitchLoad[i] = inRange ? (uint8_t)(10U + ((rng >> 16) % 81U)) : (uint8_t)(rng >> 16);
+    }
+    rng = rng * 1664525UL + 1013904223UL;
+    cfg.itbBaroSwitchPct = inRange ? (uint8_t)(50U + ((rng >> 8) % 51U)) : (uint8_t)(rng >> 8);
+    cfg.itbBlendBand     = inRange ? (uint8_t)((rng >> 16) % 41U) : (uint8_t)(rng >> 16);
+    cfg.tpsFailFallbackPct = (uint8_t)(rng >> 24);
+    m52AdvInit();
+
+    for (int rep = 0; rep < 2; rep++) {
+      rng = rng * 1664525UL + 1013904223UL;
+      const uint16_t rpm = (uint16_t)((rng >> 8) % 8000U);
+      const uint16_t baro = (uint16_t)(65U + ((rng >> 24) % 44U));
+      rng = rng * 1664525UL + 1013904223UL;
+      const uint16_t map = (uint16_t)(10U + ((rng >> 8) % 111U));
+
+      // TPS sweep at fixed MAP / RPM: non-decreasing (W4-I3) and no hard step (W4-I4).
+      int prev = -1;
+      for (int tps = 0; tps <= 200; tps++) {
+        itbCheckAgainstSpec(&cfg, map, baro, rpm, (uint8_t)tps);
+        const int load = (int)m52State.itbLoad;
+        totalCalls++;
+        if (prev >= 0) {
+          M52_REQUIRE(load >= prev);
+          const M52ItbSpec r = specCalcItbLoad(&cfg, map, baro, rpm, tps, false);
+          const int width = r.highEdge - r.lowEdge;
+          const int an = specAnLoad(tps, r.swTps, r.swLoad);
+          const int bound = (((an - r.sdLoad) + width - 1) / width) +
+                            (((100 - r.swLoad) + (200 - r.swTps) - 1) / (200 - r.swTps)) + 1;
+          M52_REQUIRE((load - prev) <= bound);
+          M52_REQUIRE(width >= 2);
+          if ((tps > r.lowEdge) && (tps < r.highEdge)) { blendCalls++; }
+          if ((load - prev) > worstStep) { worstStep = load - prev; }
+        }
+        prev = load;
+      }
+      M52_REQUIRE(prev == 100);                                              // W4-I2 at TPS 200
+
+      // MAP sweep at fixed TPS / RPM: non-decreasing (W4-I3).
+      rng = rng * 1664525UL + 1013904223UL;
+      const uint8_t tpsFixed = (uint8_t)((rng >> 8) % 201U);
+      prev = -1;
+      for (uint16_t m = 5U; m <= 130U; m++) {
+        itbCheckAgainstSpec(&cfg, m, baro, rpm, tpsFixed);
+        totalCalls++;
+        M52_REQUIRE((int)m52State.itbLoad >= prev);
+        prev = (int)m52State.itbLoad;
+      }
+    }
+
+    // W4-T9: hostile inputs (baro 0 / < 50, MAP > baro, full 16-bit MAP / baro / RPM, TPS > 200, latched fault).
+    for (int k = 0; k < 200; k++) {
+      rng = rng * 1664525UL + 1013904223UL;
+      const uint32_t a = rng;
+      rng = rng * 1664525UL + 1013904223UL;
+      const uint32_t b = rng;
+      uint16_t map;
+      uint16_t baro;
+      switch ((a >> 29) & 0x7U) {
+        case 0U: map = (uint16_t)a; baro = (uint16_t)b; break;
+        case 1U: map = (uint16_t)(a % 800U); baro = (uint16_t)(600U + (b % 200U)); break;     // 16/32-bit branch edges
+        case 2U: map = (uint16_t)(700U + (a % 60U)); baro = (uint16_t)(b % 1200U); break;
+        case 3U: map = (uint16_t)(a % 300U); baro = (uint16_t)(b % 60U); break;               // baro 0 / < 50
+        default: map = (uint16_t)(a % 260U); baro = (uint16_t)(50U + (b % 70U)); break;
+      }
+      pokeTpsFaultFlag(((b >> 20) & 0xFU) == 0U);
+      itbCheckAgainstSpec(&cfg, map, baro, (uint16_t)(b >> 12), (uint8_t)(a >> 16));
+      totalCalls++;
+    }
+    pokeTpsFaultFlag(false);
+  }
+  M52_REQUIRE(totalCalls > 200000UL && blendCalls > 20000UL);
+  std::cout << "[PASS] w04 W4-T6/T7/T9: " << totalCalls << " calls over 1,500 random configs match the spec model; load monotonic in TPS and MAP, "
+               "max 1-count step " << worstStep << " (within W4-I4), hostile inputs <= 100.\n";
+}
+
+// W4-T12 parity: the exact points asserted on the ATmega2560 in test_m52_perf.cpp (simavr, Gate 4).
+static void testW4AvrParityPoints() {
+  const struct m52_adv_config_t cfg = makeDefaultM52Cfg();
+  m52AdvInit();
+  M52_REQUIRE(itbStep(&cfg, 34U, 92U, 800U, 0U) == 20U);
+  M52_REQUIRE(itbStep(&cfg, 82U, 92U, 2500U, 18U) == 50U);
+  M52_REQUIRE(itbStep(&cfg, 92U, 92U, 5500U, 200U) == 100U);
+  struct m52_adv_config_t wide = cfg;
+  for (int i = 0; i < 6; i++) { wide.itbSwitchTps[i] = 190U; }
+  wide.itbBlendBand = 40U;
+  M52_REQUIRE(itbStep(&wide, 92U, 92U, 5500U, 200U) == 100U);
+  M52_REQUIRE(itbStep(&wide, 40U, 92U, 5500U, 195U) == 62U);      // blend: band clamped 40 -> 10 (180..200)
+  M52_REQUIRE(itbStep(&wide, 40U, 92U, 5500U, 180U) == 24U);
+  struct m52_adv_config_t inv = cfg;
+  static const uint8_t invBins[6] = { 8U, 15U, 12U, 25U, 40U, 70U };
+  for (int i = 0; i < 6; i++) { inv.itbRpmBins[i] = invBins[i]; }
+  M52_REQUIRE(itbStep(&inv, 46U, 92U, 2500U, 30U) == 50U);
+  struct m52_adv_config_t mid = cfg;
+  for (int i = 0; i < 6; i++) { mid.itbSwitchTps[i] = 100U; }
+  mid.itbBlendBand = 100U;                                         // width 200: largest alpha numerator
+  M52_REQUIRE(itbStep(&mid, 30U, 100U, 3000U, 199U) == 98U);
+  M52_REQUIRE(itbStep(&mid, 30U, 100U, 3000U, 101U) == 33U);
+  M52_REQUIRE(itbStep(&mid, 700U, 1000U, 3000U, 50U) == 41U);      // 16-bit product edge (MAP 700 x swLoad)
+  M52_REQUIRE(itbStep(&mid, 800U, 1000U, 3000U, 50U) == 46U);      // 32-bit branch (MAP > 728)
+  std::cout << "[PASS] w04 W4-T12 parity: host reproduces the simavr ITB load points.\n";
+}
+
+static void runW04ItbLoadSuite() {
+  testW4GridIdenticalToHead();
+  testW4TpsFaultUsesMapLoad();
+  testW4EffectiveBand();
+  testW4BinsValidationAndBypass();
+  testW4MonotonicContinuousFuzz();
+  testW4AvrParityPoints();
+}
+
 int main() {
   assert(sizeof(struct m52_adv_config_t) == 94);
   std::cout << "[PASS] sizeof(m52_adv_config_t) == " << sizeof(struct m52_adv_config_t)
@@ -2487,6 +2963,9 @@ int main() {
 
   // 10) w03_tps_baro_sensors: TPS failsafe hold/limp, raw-gated filter, guarded external baro
   runW03TpsBaroSuite();
+
+  // 11) w04_itb_load_axis: ITB blended load axis (fault -> MAP load, strict bins, effective band)
+  runW04ItbLoadSuite();
 
   std::cout << "\nALL v3 TESTS PASSED SUCCESSFULLY!\n";
   return 0;

@@ -41,6 +41,7 @@
 #define M52_STAT_REV_HARD_LATCH (1U << 5) // Hard Rev Cut currently latched inside hysteresis band
 
 #define M52_TPS_LIMP_PCT2      6U         // 3.0 % limp TPS on latched fault in auto mode (> DFCO thr, << flood clear)
+#define M52_ITB_MIN_BAND       2U         // min blend half-band (1.0 % TPS): no hard SD<->AN step
 
 /**
  * Exact 94-byte parameter block placed at offset 106 inside struct config15.

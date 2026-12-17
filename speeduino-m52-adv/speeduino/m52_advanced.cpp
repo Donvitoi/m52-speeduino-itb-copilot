@@ -110,12 +110,28 @@ uint8_t m52ProcessTPS(const struct m52_adv_config_t *cfg, uint8_t rawTpsAdc8, ui
   return out;
 }
 
+// ITB RPM axis must be strictly increasing; otherwise switchpoints are discontinuous.
+static bool m52ItbBinsValid(const struct m52_adv_config_t *cfg) {
+  for (uint8_t i = 0U; i < 5U; i++) {
+    if (cfg->itbRpmBins[i + 1U] <= cfg->itbRpmBins[i]) { return false; }
+  }
+  return true;
+}
+
+static inline uint8_t m52CalcAnLoad(uint8_t tpsPct2, uint8_t swTps, uint8_t swLoad) {
+  if (tpsPct2 >= 200U) { return 100U; }
+  if (tpsPct2 <= swTps) { return swLoad; }
+  uint8_t tpsSpan  = (uint8_t)(200U - swTps);
+  uint8_t loadSpan = (uint8_t)(100U - swLoad);
+  // (tpsPct2 - swTps) <= 197, loadSpan <= 90 -> product <= 17,730 (fits uint16_t)
+  return (uint8_t)(swLoad + (uint8_t)(((uint16_t)(tpsPct2 - swTps) * (uint16_t)loadSpan) / (uint16_t)tpsSpan));
+}
+
 bool m52UseItbForFuel(const struct m52_adv_config_t *cfg) {
   if (m52CfgInvalidOrErased(cfg)) {
     return false;
   }
-  return ((cfg->m52AdvFlags & M52_FLAG_ITB_LOAD) != 0U) &&
-         (cfg->itbRpmBins[5] > cfg->itbRpmBins[0]);
+  return ((cfg->m52AdvFlags & M52_FLAG_ITB_LOAD) != 0U);
 }
 
 bool m52UseItbForIgnAndVvt(const struct m52_adv_config_t *cfg) {
@@ -148,7 +164,9 @@ uint8_t m52CalcITBLoad(const struct m52_adv_config_t *cfg, uint16_t mapKpa, uint
     return m52State.itbLoad;
   }
 
-  if (((m52State.statusFlags & M52_STAT_TPS_FAULT) != 0U) && (cfg->tpsFailFallbackPct == 0U)) {
+  // L1: any latched TPS fault -> MAP-derived load (never a synthetic fallback TPS as load).
+  // L3: non-strictly-increasing ITB RPM axis -> same MAP-derived load (unit-consistent with the % table).
+  if (((m52State.statusFlags & M52_STAT_TPS_FAULT) != 0U) || !m52ItbBinsValid(cfg)) {
     uint32_t sdOnly = ((uint32_t)mapKpa * 100U) / (uint32_t)baroKpa;
     if (sdOnly > 100U) { sdOnly = 100U; }
     m52State.statusFlags &= (uint8_t)(~M52_STAT_ITB_AN_ZONE);
@@ -158,60 +176,59 @@ uint8_t m52CalcITBLoad(const struct m52_adv_config_t *cfg, uint16_t mapKpa, uint
 
   uint8_t rpm100 = (rpm >= 25500U) ? 255U : (uint8_t)(rpm / 100U);
 
-  if (cfg->itbRpmBins[5] <= cfg->itbRpmBins[0]) {
-    uint32_t sdOnly = ((uint32_t)mapKpa * 100U) / (uint32_t)baroKpa;
-    if (sdOnly > 100U) { sdOnly = 100U; }
-    m52State.itbLoad = (uint8_t)sdOnly;
-    return m52State.itbLoad;
-  }
-
   uint8_t swTps  = m52InterpU8(rpm100, cfg->itbRpmBins, cfg->itbSwitchTps, 6U);
   uint8_t swLoad = m52InterpU8(rpm100, cfg->itbRpmBins, cfg->itbSwitchLoad, 6U);
-  uint8_t baroSw = (cfg->itbBaroSwitchPct >= 50U && cfg->itbBaroSwitchPct <= 100U)
-                   ? cfg->itbBaroSwitchPct : 90U;
 
   if (swLoad < 10U) { swLoad = 10U; }
   if (swLoad > 90U) { swLoad = 90U; }
   if (swTps  < 2U)  { swTps  = 2U;  }
   if (swTps  > 190U){ swTps  = 190U;}
 
-  uint16_t mapSwitchKpa = (uint16_t)(((uint32_t)baroKpa * (uint32_t)baroSw) / 100U);
-  if (mapSwitchKpa < 20U) { mapSwitchKpa = 20U; }
-
-  uint32_t sdLoad = ((uint32_t)mapKpa * (uint32_t)swLoad) / (uint32_t)mapSwitchKpa;
-  if (sdLoad > (uint32_t)swLoad) { sdLoad = (uint32_t)swLoad; }
-
-  uint32_t anLoad = swLoad;
-  if (tpsPct2 > swTps) {
-    uint32_t tpsSpan  = (uint32_t)(200U - swTps);
-    uint32_t loadSpan = (uint32_t)(100U - swLoad);
-    anLoad = (uint32_t)swLoad + (((uint32_t)(tpsPct2 - swTps) * loadSpan) / tpsSpan);
-    if (anLoad > 100U) { anLoad = 100U; }
-  }
-
   uint8_t band = cfg->itbBlendBand;
+  if (band < M52_ITB_MIN_BAND) { band = M52_ITB_MIN_BAND; }                        // L4: no hard switch
+  if (((uint16_t)swTps + (uint16_t)band) > 200U) { band = (uint8_t)(200U - swTps); } // L2: full AN at WOT
+
+  uint8_t lowEdge  = (swTps > band) ? (uint8_t)(swTps - band) : 0U;
+  uint8_t highEdge = (uint8_t)((uint16_t)swTps + (uint16_t)band);                  // <= 200
   uint8_t finalLoad;
 
-  if ((band == 0U) || (tpsPct2 <= (swTps > band ? (uint8_t)(swTps - band) : 0U))) {
-    if (tpsPct2 <= swTps) {
-      finalLoad = (uint8_t)sdLoad;
-      m52State.statusFlags &= (uint8_t)(~M52_STAT_ITB_AN_ZONE);
-    } else {
-      finalLoad = (uint8_t)anLoad;
-      m52State.statusFlags |= M52_STAT_ITB_AN_ZONE;
-    }
-  } else if (tpsPct2 >= (uint16_t)swTps + (uint16_t)band) {
-    finalLoad = (uint8_t)anLoad;
+  // Skip SD divisions entirely in pure Alpha-N zone (tpsPct2 >= highEdge).
+  if (tpsPct2 >= highEdge) {
+    finalLoad = m52CalcAnLoad(tpsPct2, swTps, swLoad);
     m52State.statusFlags |= M52_STAT_ITB_AN_ZONE;
   } else {
-    uint8_t lowEdge = (swTps > band) ? (uint8_t)(swTps - band) : 0U;
-    uint16_t width  = (uint16_t)((uint16_t)swTps + (uint16_t)band - (uint16_t)lowEdge);
-    uint16_t pos    = (uint16_t)(tpsPct2 - lowEdge);
-    uint32_t alpha  = ((uint32_t)pos * 256U) / (uint32_t)width;
-    uint32_t blended = (sdLoad * (256U - alpha) + anLoad * alpha + 128U) >> 8;
-    if (blended > 100U) { blended = 100U; }
-    finalLoad = (uint8_t)blended;
-    m52State.statusFlags |= M52_STAT_ITB_AN_ZONE;
+    uint8_t baroSw = (cfg->itbBaroSwitchPct >= 50U && cfg->itbBaroSwitchPct <= 100U)
+                     ? cfg->itbBaroSwitchPct : 90U;
+    uint16_t mapSwitchKpa = (baroKpa <= 655U)
+                            ? (uint16_t)((uint16_t)(baroKpa * (uint16_t)baroSw) / 100U)
+                            : (uint16_t)(((uint32_t)baroKpa * (uint32_t)baroSw) / 100UL);
+    if (mapSwitchKpa < 20U) { mapSwitchKpa = 20U; }
+
+    uint8_t sdLoad;
+    if (mapKpa >= mapSwitchKpa) {
+      sdLoad = swLoad;
+    } else if (mapKpa <= 728U) {
+      // 728 * 90 = 65,520 <= UINT16_MAX; exact 16-bit division on AVR
+      sdLoad = (uint8_t)((uint16_t)(mapKpa * (uint16_t)swLoad) / mapSwitchKpa);
+    } else {
+      sdLoad = (uint8_t)(((uint32_t)mapKpa * (uint32_t)swLoad) / (uint32_t)mapSwitchKpa);
+    }
+
+    if (tpsPct2 <= lowEdge) {
+      finalLoad = sdLoad;
+      m52State.statusFlags &= (uint8_t)(~M52_STAT_ITB_AN_ZONE);
+    } else {
+      uint8_t anLoad   = m52CalcAnLoad(tpsPct2, swTps, swLoad);
+      uint8_t width    = (uint8_t)(highEdge - lowEdge);                            // 2..200
+      uint8_t pos      = (uint8_t)(tpsPct2 - lowEdge);                             // 1..width-1 (<= 198)
+      // pos << 8 <= 50,688; sdLoad*(256-alpha) + anLoad*alpha + 128 <= 25,728 (both fit uint16_t)
+      uint16_t alpha   = (uint16_t)(((uint16_t)pos << 8U) / (uint16_t)width);
+      uint16_t blended = (uint16_t)((((uint16_t)sdLoad * (uint16_t)(256U - alpha)) +
+                                     ((uint16_t)anLoad * alpha) + 128U) >> 8U);
+      if (blended > 100U) { blended = 100U; }
+      finalLoad = (uint8_t)blended;
+      m52State.statusFlags |= M52_STAT_ITB_AN_ZONE;
+    }
   }
 
   m52State.itbLoad = finalLoad;
