@@ -474,6 +474,10 @@ class SimulatedSpeeduinoECU:
             return bytes([SERIAL_RC_BURN_OK])
         return bytes([SERIAL_RC_UKWN_ERR])
 
+    def reset_rx(self) -> None:
+        with self._lock:
+            self._rx_buf.clear()
+
     def exchange_frame(self, raw_frame: bytes) -> bytes:
         """Process raw wire bytes (used by Mode 1 TCP proxy in simulator mode)."""
         resp_frames = bytearray()

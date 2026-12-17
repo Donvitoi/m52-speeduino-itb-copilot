@@ -163,6 +163,8 @@ class CopilotController:
                 "running": bool(self.proxy and self.proxy.is_running),
                 "active_clients": self.proxy.active_clients if self.proxy else 0,
                 "bytes_forwarded": self.proxy.bytes_forwarded if self.proxy else 0,
+                "rejected_clients": self.proxy.rejected_clients if self.proxy else 0,
+                "last_error": self.proxy.last_error if self.proxy else None,
             },
             "last_error": self.last_error,
             "csv_analysis": self._last_csv_analysis,
@@ -457,6 +459,7 @@ class CopilotController:
                         tcp_port=self.tcp_proxy_port,
                         on_sample=self._on_proxy_sample,
                         sim_ecu=sim,
+                        on_error=self._on_proxy_error,
                     )
                     await self.proxy.start()
                     self.ecu_signature = f"TCP Proxy 127.0.0.1:{self.proxy.tcp_port} -> {port}"
@@ -474,6 +477,15 @@ class CopilotController:
     def _on_proxy_sample(self, sample: TelemetrySample) -> None:
         with self._state_lock:
             self.copilot.process_sample(sample)
+
+    def _on_proxy_error(self, msg: str) -> None:
+        self.last_error = msg
+        self.connected = False
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        loop.call_soon(lambda: None if loop.is_closed() else loop.create_task(self.broadcast()))
 
     async def _poll_loop(self) -> None:
         consec_failures = 0
