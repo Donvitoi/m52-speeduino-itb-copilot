@@ -90,6 +90,32 @@ static void test_m52_avr_functional_sanity(void) {
   TEST_ASSERT_GREATER_OR_EQUAL_UINT16(2950, p0);
   TEST_ASSERT_GREATER_THAN_UINT16(6600, p1);
 
+  // W4-T12 (docs/specs/w04_itb_load_axis.md 7.2): ITB load axis on the real 8-bit target; same numbers
+  // as the host test (testW4AvrParityPoints).
+  {
+    struct m52_adv_config_t c = s_cfg;                      // L2: swTps 190 + band 40 -> band clamped to 10
+    for (uint8_t i = 0; i < 6U; i++) { c.itbSwitchTps[i] = 190U; }
+    c.itbBlendBand = 40U;
+    TEST_ASSERT_EQUAL_UINT8(100, m52CalcITBLoad(&c, 92, 92, 5500, 200));
+    TEST_ASSERT_EQUAL_UINT8(62, m52CalcITBLoad(&c, 40, 92, 5500, 195));
+    TEST_ASSERT_EQUAL_UINT8(24, m52CalcITBLoad(&c, 40, 92, 5500, 180));
+
+    c = s_cfg;                                              // L3: internal bin inversion -> MAP*100/baro
+    const uint8_t invBins[6] = { 8, 15, 12, 25, 40, 70 };
+    for (uint8_t i = 0; i < 6U; i++) { c.itbRpmBins[i] = invBins[i]; }
+    TEST_ASSERT_TRUE(m52UseItbForFuel(&c));
+    TEST_ASSERT_EQUAL_UINT8(50, m52CalcITBLoad(&c, 46, 92, 2500, 30));
+    TEST_ASSERT_TRUE((m52State.statusFlags & M52_STAT_ITB_AN_ZONE) == 0U);
+
+    c = s_cfg;                                              // widest blend (width 200) + 16/32-bit MAP branches
+    for (uint8_t i = 0; i < 6U; i++) { c.itbSwitchTps[i] = 100U; }
+    c.itbBlendBand = 100U;
+    TEST_ASSERT_EQUAL_UINT8(98, m52CalcITBLoad(&c, 30, 100, 3000, 199));
+    TEST_ASSERT_EQUAL_UINT8(33, m52CalcITBLoad(&c, 30, 100, 3000, 101));
+    TEST_ASSERT_EQUAL_UINT8(41, m52CalcITBLoad(&c, 700, 1000, 3000, 50));
+    TEST_ASSERT_EQUAL_UINT8(46, m52CalcITBLoad(&c, 800, 1000, 3000, 50));
+  }
+
   // W3-T18 (docs/specs/w03_tps_baro_sensors.md 7.2): TPS failsafe hold -> limp -> recovery on the
   // real 8-bit target; same numbers as the host test (testW3AvrParitySequence).
   m52AdvInit();
