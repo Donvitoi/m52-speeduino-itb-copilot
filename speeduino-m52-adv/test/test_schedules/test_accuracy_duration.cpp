@@ -107,21 +107,21 @@ void test_accuracy_duration_ign5(void)
 #endif
 }
 
-#if INJ_CHANNELS >= 6
+#if IGN_CHANNELS >= 6
 void test_accuracy_duration_ign6(void)
 {
     test_accuracy_duration_ign(ignitionSchedule6);
 }
 #endif
 
-#if INJ_CHANNELS >= 7
+#if IGN_CHANNELS >= 7
 void test_accuracy_duration_ign7(void)
 {
     test_accuracy_duration_ign(ignitionSchedule7);
 }
 #endif
 
-#if INJ_CHANNELS >= 8
+#if IGN_CHANNELS >= 8
 void test_accuracy_duration_ign8(void)
 {
     test_accuracy_duration_ign(ignitionSchedule8);
@@ -152,17 +152,21 @@ void test_accuracy_duration(void)
     RUN_TEST(test_accuracy_duration_ign1);
     RUN_TEST(test_accuracy_duration_ign2);
     RUN_TEST(test_accuracy_duration_ign3);
+// W10 (spec 2.5): ignitionSchedule4 has no compare ISR when IGN_CHANNELS < 4 (scheduler.h / board_avr2560.cpp), so this
+// test would wait forever on the Pazi88 6+3 build (IGN_CHANNELS=3). Same guard style as channels 5..8 below.
+#if IGN_CHANNELS >= 4
     RUN_TEST(test_accuracy_duration_ign4);
-#if INJ_CHANNELS >= 5
+#endif
+#if IGN_CHANNELS >= 5
     RUN_TEST(test_accuracy_duration_ign5);
 #endif
-#if INJ_CHANNELS >= 6
+#if IGN_CHANNELS >= 6
     RUN_TEST(test_accuracy_duration_ign6);
 #endif
-#if INJ_CHANNELS >= 7
+#if IGN_CHANNELS >= 7
     RUN_TEST(test_accuracy_duration_ign7);
 #endif
-#if INJ_CHANNELS >= 8
+#if IGN_CHANNELS >= 8
     RUN_TEST(test_accuracy_duration_ign8);
 #endif
   }

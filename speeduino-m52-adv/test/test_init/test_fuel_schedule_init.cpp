@@ -733,7 +733,10 @@ static void cylinder6_stroke4_seq_staged(void)
   configPage2.injLayout = INJ_SEQUENTIAL;
   configPage10.stagingEnabled = true;
   initialiseAll(); //Run the main initialise function
-#if INJ_CHANNELS >= 8
+// W10 (docs/specs/w10_simavr_full_ecu_suite.md 2.5): init.cpp `case 6:` goes fully sequential on 6 channels as soon as
+// INJ_CHANNELS >= 6 (staging is then silently inactive: it needs >= 7 outputs), exactly as in the no-stage test above.
+// The upstream `>= 8` threshold only held for 4- and 8-channel builds; the Pazi88 build is INJ_CHANNELS=6.
+#if INJ_CHANNELS >= 6
 	const bool enabled[] = {true, true, true, true, true, true, false, false};
 	const uint16_t angle[] = {0,120,240,360,480,600,0,0};
   assert_fuel_schedules(720U, reqFuel * 100U, enabled, angle);

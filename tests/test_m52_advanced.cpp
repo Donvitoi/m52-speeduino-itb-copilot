@@ -3222,7 +3222,7 @@ static void runW05ChargeTempSuite() {
 enum { kProtOff = 0, kProtIgn = 1, kProtFuel = 2, kProtBoth = 3 };          // PROTECT_CUT_*
 enum { kRevNone = 0, kRevFixed = 1, kRevCoolant = 2 };                        // HARD_REV_*
 enum { kCutFull = 0, kCutRolling = 1 };                                       // HARD_CUT_*
-enum { kVarUpstream = 0, kVarHead = 1, kVarW06 = 2 };                         // #else / HEAD 8b61102 fork / this wave
+enum { kVarUpstream = 0, kVarHead = 1, kVarW06 = 2, kVarF1ce = 3 };           // #else / HEAD 8b61102 fork / current code (W6 + W10 Rev A1) / W6 as committed up to f1ce8a9
 
 struct M52RevPages {
   uint8_t engineProtectType;
@@ -3297,6 +3297,11 @@ static uint8_t simRandom1to100(M52RevSim &sim) {
   return (uint8_t)(1U + ((sim.rnd >> 16) % 100U));
 }
 
+// currentStatus.RPMdiv100 exactly as loop() publishes it: div100() ROUNDS to nearest in 16-bit arithmetic
+// (maths.h UDIV_ROUND_CLOSEST), so the upstream limiters act from (limit * 100 - 50) rpm. Until Wave 10 this model
+// used rpm / 100 (floor), which hid a 50 rpm bypass mismatch of HRDLIM / SFTLIM on the real firmware (W10 S5).
+static uint8_t simRpmDiv100(uint16_t rpm) { return (uint8_t)((uint16_t)(rpm + 50U) / 100U); }
+
 // correctionSoftRevLimit(): returns the ignition advance after the soft limiter.
 static int simSoftRevLimit(const struct m52_adv_config_t *cfg, const M52RevPages &pg, M52RevSim &sim,
                            const M52RevInputs &in, int advance, int variant) {
@@ -3305,11 +3310,16 @@ static int simSoftRevLimit(const struct m52_adv_config_t *cfg, const M52RevPages
   bool atLimit;
   if (variant == kVarUpstream) {
     enabled = (pg.engineProtectType == kProtIgn) || (pg.engineProtectType == kProtBoth);
-    atLimit = ((uint8_t)(in.rpm / 100U) >= pg.SoftRevLim);
+    atLimit = (simRpmDiv100(in.rpm) >= pg.SoftRevLim);
   } else {
     enabled = (pg.engineProtectType == kProtIgn) || (pg.engineProtectType == kProtBoth) ||
               (m52RevHystEnabled(cfg) && (pg.engineProtectType == kProtFuel));
-    atLimit = (in.rpm >= m52GetEffectiveSoftRevLim(cfg, (uint16_t)((uint16_t)pg.SoftRevLim * 100U)));
+    const bool exactRpm = (in.rpm >= m52GetEffectiveSoftRevLim(cfg, (uint16_t)((uint16_t)pg.SoftRevLim * 100U)));
+    if (variant == kVarW06) {                             // W10 Rev A1: bypass == upstream literal on RPMdiv100
+      atLimit = m52RevHystEnabled(cfg) ? exactRpm : (simRpmDiv100(in.rpm) >= pg.SoftRevLim);
+    } else {
+      atLimit = exactRpm;
+    }
   }
   if (enabled) {
     if (atLimit) {
@@ -3329,7 +3339,7 @@ static int simSoftRevLimit(const struct m52_adv_config_t *cfg, const M52RevPages
 static uint8_t simCheckRevLimit(const struct m52_adv_config_t *cfg, const M52RevPages &pg, M52RevSim &sim,
                                 uint16_t rpm, int variant) {
   uint8_t currentLimitRPM = 255U;
-  const uint8_t rpmDiv100 = (uint8_t)(rpm / 100U);
+  const uint8_t rpmDiv100 = simRpmDiv100(rpm);
   sim.protRpm = false;
   sim.hrdlim = false;
   sim.protCoolant = false;
@@ -3345,10 +3355,15 @@ static uint8_t simCheckRevLimit(const struct m52_adv_config_t *cfg, const M52Rev
         const bool m52Timeout = (pg.SoftLimMax > 0U) && (sim.softLimitTime >= pg.SoftLimMax) && (rpm >= effSoftLimRpm);
         if (variant == kVarHead) {
           cut = m52EvalHardRevCut(cfg, rpm, hardLimRpm) || m52Timeout;
-        } else {
+        } else if (variant == kVarF1ce) {
           cut = m52EvalHardRevCut(cfg, rpm, hardLimRpm) ||
                 (m52RevHystEnabled(cfg) ? m52Timeout
                                         : ((sim.softLimitTime > pg.SoftLimMax) && (rpmDiv100 >= pg.SoftRevLim)));
+        } else {                                          // W10 Rev A1
+          const bool m52Hyst = m52RevHystEnabled(cfg);
+          const bool m52Latch = m52EvalHardRevCut(cfg, rpm, hardLimRpm);          // bypass: only clears latch / flag
+          cut = m52Hyst ? (m52Latch || m52Timeout)
+                        : ((rpmDiv100 >= pg.HardRevLim) || ((sim.softLimitTime > pg.SoftLimMax) && (rpmDiv100 >= pg.SoftRevLim)));
         }
       }
       if (cut) { sim.hrdlim = true; sim.protRpm = true; }
@@ -3360,10 +3375,14 @@ static uint8_t simCheckRevLimit(const struct m52_adv_config_t *cfg, const M52Rev
         cut = (rpmDiv100 > currentLimitRPM);
       } else if (variant == kVarHead) {
         cut = m52EvalHardRevCut(cfg, rpm, (uint16_t)((uint16_t)currentLimitRPM * 100U));
-      } else {
+      } else if (variant == kVarF1ce) {
         const uint16_t m52CoolLimRpm = m52RevHystEnabled(cfg) ? (uint16_t)((uint16_t)currentLimitRPM * 100U)
                                                               : (uint16_t)(((uint16_t)currentLimitRPM + 1U) * 100U);
         cut = m52EvalHardRevCut(cfg, rpm, m52CoolLimRpm);
+      } else {                                            // W10 Rev A1
+        const bool m52Hyst = m52RevHystEnabled(cfg);
+        const bool m52Latch = m52EvalHardRevCut(cfg, rpm, (uint16_t)((uint16_t)currentLimitRPM * 100U));
+        cut = m52Hyst ? m52Latch : (rpmDiv100 > currentLimitRPM);
       }
       if (cut) { sim.protCoolant = true; sim.hrdlim = true; sim.protRpm = true; }
     }
@@ -3376,7 +3395,7 @@ static bool simCutBlock(const struct m52_adv_config_t *cfg, const M52RevPages &p
                         const M52RevInputs &in, int variant) {
   const uint16_t rpm = in.rpm;
   uint16_t maxAllowedRPM = simCheckRevLimit(cfg, pg, sim, rpm, variant);
-  const bool protectActive = in.protectLimitActive && ((uint8_t)(rpm / 100U) > pg.engineProtectMaxRPM);   // checkEngineProtect()
+  const bool protectActive = in.protectLimitActive && (simRpmDiv100(rpm) > pg.engineProtectMaxRPM);       // checkEngineProtect()
   if (protectActive && (pg.engineProtectMaxRPM < maxAllowedRPM)) { maxAllowedRPM = pg.engineProtectMaxRPM; }
   if (in.launchingHard && (pg.lnchHardLim < maxAllowedRPM)) { maxAllowedRPM = pg.lnchHardLim; }
   maxAllowedRPM = (uint16_t)(maxAllowedRPM * 100U);
@@ -3387,7 +3406,7 @@ static bool simCutBlock(const struct m52_adv_config_t *cfg, const M52RevPages &p
   else if (variant == kVarHead)  { fullCut = (pg.hardCutType == kCutFull) && ((rpm > maxAllowedRPM) || sim.hrdlim); }
   else                           { fullCut = (pg.hardCutType == kCutFull) &&
                                              ((rpm > maxAllowedRPM) || (m52RevHystEnabled(cfg) && sim.hrdlim)); }
-  const uint8_t switchType = (variant == kVarW06) ? m52CatalystSafeProtectType(pg.engineProtectType) : pg.engineProtectType;
+  const uint8_t switchType = ((variant == kVarW06) || (variant == kVarF1ce)) ? m52CatalystSafeProtectType(pg.engineProtectType) : pg.engineProtectType;
 
   if (fullCut) {
     switch (switchType) {
@@ -3685,7 +3704,7 @@ static void testW6BypassAndHeadEquivalence() {
   const bool fullGrid = (fullEnv != NULL) && (fullEnv[0] == '1');
   const uint8_t *softTimes = fullGrid ? softTimesFull : softTimesFast;
   const int nSoftTimes = fullGrid ? 9 : 6;
-  static const int fineOffsets[9] = { -1, 0, 1, 49, 50, 51, 79, 80, 81 };
+  static const int fineOffsets[12] = { -51, -50, -49, -1, 0, 1, 49, 50, 51, 79, 80, 81 };   // -50: RPMdiv100 rounding edge
   static const uint8_t limits[5] = { 0U, 1U, 66U, 68U, 255U };
   static const uint8_t coolantL[4] = { 0U, 50U, 68U, 255U };
   uint32_t points = 0U;
@@ -3711,7 +3730,7 @@ static void testW6BypassAndHeadEquivalence() {
                   const int lim = (mode == kRevCoolant) ? (int)pg.coolantLimit : (int)pg.HardRevLim;
                   const bool nearLimit = (absInt((int)k - lim) <= 2) || (absInt((int)k - (int)pg.SoftRevLim) <= 2) ||
                                          (absInt((int)k - (int)pg.lnchHardLim) <= 1) || (k <= 1U) || (k >= 254U);
-                  const int nEdges = nearLimit ? 9 : (fullGrid ? 3 : 1);
+                  const int nEdges = nearLimit ? 12 : (fullGrid ? 3 : 1);
                   for (int ei = 0; ei < nEdges; ei++) {
                     const int e = nearLimit ? fineOffsets[ei] : (fullGrid ? (ei - 1) : 0);
                     const int32_t r = ((int32_t)k * 100) + e;
@@ -3902,10 +3921,11 @@ static void testW6SourceGuards() {
       "#ifdefined(M52_ADV_FORK)"
       "uint16_thardLimRpm=(uint16_t)configPage4.HardRevLim*100U;"
       "uint16_teffSoftLimRpm=m52GetEffectiveSoftRevLim(M52_CFG,(uint16_t)configPage4.SoftRevLim*100U);"
-      "if(m52EvalHardRevCut(M52_CFG,currentStatus.RPM,hardLimRpm)||"
-      "(m52RevHystEnabled(M52_CFG)"
-      "?((configPage4.SoftLimMax>0U)&&(softLimitTime>=configPage4.SoftLimMax)&&(currentStatus.RPM>=effSoftLimRpm))"
-      ":((softLimitTime>configPage4.SoftLimMax)&&(currentStatus.RPMdiv100>=configPage4.SoftRevLim))))"
+      "constboolm52Hyst=m52RevHystEnabled(M52_CFG);"
+      "constboolm52Latch=m52EvalHardRevCut(M52_CFG,currentStatus.RPM,hardLimRpm);"
+      "if(m52Hyst"
+      "?(m52Latch||((configPage4.SoftLimMax>0U)&&(softLimitTime>=configPage4.SoftLimMax)&&(currentStatus.RPM>=effSoftLimRpm)))"
+      ":((currentStatus.RPMdiv100>=configPage4.HardRevLim)||((softLimitTime>configPage4.SoftLimMax)&&(currentStatus.RPMdiv100>=configPage4.SoftRevLim))))"
       "#else"
       "if((currentStatus.RPMdiv100>=configPage4.HardRevLim)||((softLimitTime>configPage4.SoftLimMax)&&(currentStatus.RPMdiv100>=configPage4.SoftRevLim)))"
       "#endif"
@@ -3914,8 +3934,9 @@ static void testW6SourceGuards() {
       "elseif(configPage9.hardRevMode==HARD_REV_COOLANT){"
       "currentLimitRPM=(int16_t)(table2D_getValue(&coolantProtectTable,currentStatus.coolant+CALIBRATION_TEMPERATURE_OFFSET));"
       "#ifdefined(M52_ADV_FORK)"
-      "uint16_tm52CoolLimRpm=m52RevHystEnabled(M52_CFG)?(uint16_t)((uint16_t)currentLimitRPM*100U):(uint16_t)(((uint16_t)currentLimitRPM+1U)*100U);"
-      "if(m52EvalHardRevCut(M52_CFG,currentStatus.RPM,m52CoolLimRpm))"
+      "constboolm52Hyst=m52RevHystEnabled(M52_CFG);"
+      "constboolm52Latch=m52EvalHardRevCut(M52_CFG,currentStatus.RPM,(uint16_t)((uint16_t)currentLimitRPM*100U));"
+      "if(m52Hyst?m52Latch:(currentStatus.RPMdiv100>currentLimitRPM))"
       "#else"
       "if(currentStatus.RPMdiv100>currentLimitRPM)"
       "#endif"
@@ -3930,7 +3951,7 @@ static void testW6SourceGuards() {
       "boolsoftProtEnabled=(configPage6.engineProtectType==PROTECT_CUT_IGN)||(configPage6.engineProtectType==PROTECT_CUT_BOTH)||"
       "(m52RevHystEnabled(M52_CFG)&&(configPage6.engineProtectType==PROTECT_CUT_FUEL));"
       "uint16_teffSoftLimRpm=m52GetEffectiveSoftRevLim(M52_CFG,(uint16_t)configPage4.SoftRevLim*100U);"
-      "if(softProtEnabled){if(currentStatus.RPM>=effSoftLimRpm)"
+      "if(softProtEnabled){if(m52RevHystEnabled(M52_CFG)?(currentStatus.RPM>=effSoftLimRpm):(currentStatus.RPMdiv100>=configPage4.SoftRevLim))"
       "#else"
       "if(configPage6.engineProtectType==PROTECT_CUT_IGN||configPage6.engineProtectType==PROTECT_CUT_BOTH){"
       "if(currentStatus.RPMdiv100>=configPage4.SoftRevLim)"
@@ -4922,6 +4943,9 @@ static size_t w8CountInFirmwareDir(const std::string &needle, size_t *filesWithH
     if (dot == std::string::npos) { continue; }
     const std::string ext = name.substr(dot);
     if ((ext != ".cpp") && (ext != ".h") && (ext != ".ino") && (ext != ".hpp") && (ext != ".c")) { continue; }
+    // PlatformIO drops a temporary "<sketch>.ino.cpp" copy of speeduino.ino here while a build is running (Gate 1 / 4
+    // in parallel with Gate 3); it is not a source file and disappears when the build ends.
+    if ((name.size() > 8U) && (name.compare(name.size() - 8U, 8U, ".ino.cpp") == 0)) { continue; }
     std::string raw;
     M52_REQUIRE(readTextFile(dir + "/" + name, raw));
     scanned++;
@@ -5645,6 +5669,346 @@ static void runW09LoggerAbiSuite() {
                "3,000 random / corrupted images x 200 steps inside every clamp, 0 UBSan issues.\n";
 }
 
+// =====================================================================================================
+// w10_simavr_full_ecu_suite (docs/specs/w10_simavr_full_ecu_suite.md) - host side (W10-T7)
+//   - generates the golden table of AVR case I8 (m52XTauFuelHook drive cycle) and checks that the PROGMEM copy in
+//     speeduino-m52-adv/test/test_m52_integration/test_m52_integration.cpp is identical (Gate 4 then proves that the
+//     ATmega2560 reproduces it bit for bit);
+//   - pins the pieces Gate 4 depends on: production-flag simavr env, default suite list, stack limit, absolute caps.
+// =====================================================================================================
+struct W10Step { uint32_t base; uint16_t rpm; int16_t clt; uint16_t dt; bool allOff; };
+
+// Keep identical to m52iI8Step() in the AVR suite.
+static void w10I8Step(uint16_t i, W10Step &s) {
+  static const uint16_t dts[10] = { 0, 7, 23, 0, 150, 499, 501, 1, 20, 20 };
+  s.dt = 20U; s.allOff = false; s.clt = 80; s.rpm = 3000U; s.base = 4000UL;          // 0..39: steady state
+  if (i < 40U) { }
+  else if (i < 140U) { s.base = 0UL; s.rpm = (uint16_t)(3000U - (10U * (i - 40U))); }  // DFCO, 2 s
+  else if (i < 180U) { s.base = 9000UL; s.rpm = 3500U; }                               // tip-in
+  else if (i < 190U) { s.base = 5000UL; s.allOff = true; }                             // masked fuel cut
+  else if (i < 200U) { s.dt = dts[i - 190U]; s.base = 6000UL + (100UL * (i - 190U)); s.rpm = 4200U; }   // irregular loop time
+  else if (i < 205U) { s.base = 3000UL; s.rpm = 300U; }                                // cranking: bypass
+  else if (i < 220U) { s.base = 12000UL; s.rpm = 1200U; s.clt = -10; }                 // cold re-entry
+  else { s.base = 200000UL; s.rpm = 6000U; s.clt = 95; }                               // base above the 65000 us clamp
+}
+
+// All integers of the brace-enclosed initialiser that follows `marker` in comment- and whitespace-stripped C source.
+static std::vector<long> w10ParseInitialiser(const std::string &stripped, const std::string &marker) {
+  std::vector<long> out;
+  const size_t at = stripped.find(marker);
+  M52_REQUIRE(at != std::string::npos);
+  M52_REQUIRE(stripped.find(marker, at + marker.size()) == std::string::npos);        // defined once
+  size_t i = at + marker.size();
+  M52_REQUIRE(i < stripped.size() && stripped[i] == '{');
+  int depth = 0;
+  for (; i < stripped.size(); i++) {
+    const char c = stripped[i];
+    if (c == '{') { depth++; }
+    else if (c == '}') { depth--; if (depth == 0) { break; } }
+    else if ((c == '-') || ((c >= '0') && (c <= '9'))) {
+      size_t j = i + 1U;
+      while ((j < stripped.size()) && (stripped[j] >= '0') && (stripped[j] <= '9')) { j++; }
+      out.push_back(std::strtol(stripped.substr(i, j - i).c_str(), NULL, 10));
+      i = j - 1U;
+    } else {
+      M52_REQUIRE(c == ',');                                                         // nothing but numbers
+    }
+  }
+  M52_REQUIRE(depth == 0 && i < stripped.size());
+  return out;
+}
+
+static void testW10GoldenTableAndAvrParity() {
+  const std::string avr = readFirmwareSourceStripped("speeduino-m52-adv/test/test_m52_integration/test_m52_integration.cpp");
+
+  // The AVR suite runs on the same reference tune as this file: its PROGMEM Page 15 image == makeDefaultM52Cfg().
+  struct m52_adv_config_t cfg = makeDefaultM52Cfg();
+  const std::vector<long> image = w10ParseInitialiser(avr, "staticconstuint8_tM52I_CFG_IMAGE[94]PROGMEM=");
+  M52_REQUIRE(image.size() == sizeof(cfg) && sizeof(cfg) == 94U);
+  const uint8_t *cfgBytes = (const uint8_t *)&cfg;
+  for (size_t i = 0; i < image.size(); i++) { M52_REQUIRE(image[i] == (long)cfgBytes[i]); }
+
+  // I8: golden drive cycle.
+  uint16_t golden[224];
+  long puddle[6];
+  size_t puddleIdx = 0;
+  m52AdvInit();
+  uint32_t nowMs = 1000UL;
+  for (uint16_t i = 0; i < 224U; i++) {
+    W10Step s;
+    w10I8Step(i, s);
+    nowMs += s.dt;
+    golden[i] = m52XTauFuelHook(&cfg, s.base, s.allOff, s.clt, s.rpm, nowMs);
+    if ((i == 39U) || (i == 139U) || (i == 179U) || (i == 189U) || (i == 199U) || (i == 219U)) { puddle[puddleIdx++] = (long)m52State.xtauPuddle_us; }
+  }
+  M52_REQUIRE(puddleIdx == 6U);
+  if (std::getenv("M52_PRINT_W10_GOLDEN") != NULL) {
+    std::printf("static const uint16_t W10_I8_GOLDEN_PW[224] PROGMEM = {");
+    for (uint16_t i = 0; i < 224U; i++) { std::printf("%s%u%s", ((i % 16U) == 0U) ? "\n  " : " ", (unsigned)golden[i], (i == 223U) ? "" : ","); }
+    std::printf("\n};\nstatic const int32_t W10_I8_GOLDEN_PUDDLE[6] PROGMEM = { %ld, %ld, %ld, %ld, %ld, %ld };\n",
+                puddle[0], puddle[1], puddle[2], puddle[3], puddle[4], puddle[5]);
+  }
+  // The cycle really exercises every branch of the hook (not a table of constants).
+  for (uint16_t i = 0; i < 40U; i++) { M52_REQUIRE(golden[i] == 4000U); }              // seeded equilibrium
+  for (uint16_t i = 40U; i < 140U; i++) { M52_REQUIRE(golden[i] == 0U); }              // DFCO: strictly 0
+  M52_REQUIRE(puddle[0] > 0 && puddle[1] == 0);                                        // film fully dried in 2 s
+  M52_REQUIRE(golden[140] > 11000U && golden[140] <= 16200U);                          // tip-in onto a dry wall: enrich, <= +80 %
+  for (uint16_t i = 141U; i < 180U; i++) { M52_REQUIRE(golden[i] <= golden[i - 1U] && golden[i] > 9000U); }
+  for (uint16_t i = 180U; i < 190U; i++) { M52_REQUIRE(golden[i] == 5000U); }          // masked cut: uncorrected
+  M52_REQUIRE(puddle[3] < puddle[2] && puddle[3] > 0);                                 // ... while the film dries
+  bool irregularDiffers = false;
+  for (uint16_t i = 190U; i < 200U; i++) { if (golden[i] != (uint16_t)(6000U + (100U * (i - 190U)))) { irregularDiffers = true; } }
+  M52_REQUIRE(irregularDiffers);
+  for (uint16_t i = 200U; i < 205U; i++) { M52_REQUIRE(golden[i] == 3000U); }          // < 400 rpm: bypass
+  for (uint16_t i = 205U; i < 220U; i++) { M52_REQUIRE(golden[i] >= 12000U && golden[i] <= 12001U); }
+  for (uint16_t i = 220U; i < 224U; i++) { M52_REQUIRE(golden[i] == 65000U); }         // clamp
+
+  const std::vector<long> avrPw = w10ParseInitialiser(avr, "staticconstuint16_tW10_I8_GOLDEN_PW[224]PROGMEM=");
+  M52_REQUIRE(avrPw.size() == 224U);
+  for (size_t i = 0; i < 224U; i++) {
+    if (avrPw[i] != (long)golden[i]) {
+      std::fprintf(stderr, "[FAIL] W10 I8 golden step %u: AVR table %ld, host %u (regenerate with M52_PRINT_W10_GOLDEN=1)\n",
+                   (unsigned)i, avrPw[i], (unsigned)golden[i]);
+      M52_REQUIRE(avrPw[i] == (long)golden[i]);
+    }
+  }
+  const std::vector<long> avrPuddle = w10ParseInitialiser(avr, "staticconstint32_tW10_I8_GOLDEN_PUDDLE[6]PROGMEM=");
+  M52_REQUIRE(avrPuddle.size() == 6U);
+  for (size_t i = 0; i < 6U; i++) { M52_REQUIRE(avrPuddle[i] == puddle[i]); }
+  M52_REQUIRE(countOccurrences(avr, "(i==39U)||(i==139U)||(i==179U)||(i==189U)||(i==199U)||(i==219U)") == 1U);
+
+  // I4: the ITB load points asserted on the AVR are the host results.
+  const std::vector<long> pts = w10ParseInitialiser(avr, "staticconstuint16_tpoints[8][5]PROGMEM=");
+  M52_REQUIRE(pts.size() == 40U);
+  bool sawAn = false;
+  bool sawSd = false;
+  for (size_t k = 0; k < 8U; k++) {
+    m52AdvInit();
+    const uint8_t load = m52CalcITBLoad(&cfg, (uint16_t)pts[(k * 5U) + 1U], (uint16_t)pts[(k * 5U) + 2U], (uint16_t)pts[k * 5U], (uint8_t)pts[(k * 5U) + 3U]);
+    M52_REQUIRE((long)load == pts[(k * 5U) + 4U]);
+    if ((m52State.statusFlags & M52_STAT_ITB_AN_ZONE) != 0U) { sawAn = true; } else { sawSd = true; }
+  }
+  M52_REQUIRE(sawAn && sawSd);
+}
+
+static void testW10GateAndEnvGuards() {
+  const std::string root = w8RepoRoot();
+
+  // W10-I1: the simavr env compiles with exactly the production flags.
+  std::string ini;
+  M52_REQUIRE(readTextFile(root + "speeduino-m52-adv/platformio.ini", ini));
+  const std::string prodEnv = "env:m52_pazi88_mega2560";
+  const std::string simEnv = "env:m52_pazi88_mega2560_sim_unittest";
+  std::string prodFlags;
+  std::string simFlags;
+  std::string v;
+  size_t secCount = 0;
+  M52_REQUIRE(w8IniValue(ini, prodEnv, "build_flags", prodFlags, NULL) == 1U);
+  M52_REQUIRE(w8IniValue(ini, simEnv, "build_flags", simFlags, &secCount) == 1U && secCount == 1U);
+  const std::vector<std::string> prodTok = w8SplitTokens(prodFlags);
+  const std::vector<std::string> simTok = w8SplitTokens(simFlags);
+  M52_REQUIRE(prodTok.size() == 10U && simTok == prodTok);
+  M52_REQUIRE(w8IniValue(ini, simEnv, "build_unflags", v, NULL) == 1U && w8SplitTokens(v).size() == 1U && w8SplitTokens(v)[0] == "-Os");
+  M52_REQUIRE(w8IniValue(ini, simEnv, "extends", v, NULL) == 1U && w8SplitTokens(v).size() == 1U && w8SplitTokens(v)[0] == "env:megaatmega2560_sim_unittest");
+  M52_REQUIRE(w8IniValue(ini, simEnv, "build_src_flags", v, NULL) == 0U);
+  M52_REQUIRE(w8IniValue(ini, simEnv, "build_type", v, NULL) == 0U);
+  M52_REQUIRE(w8IniValue(ini, simEnv, "test_testing_command", v, NULL) == 0U);
+  // ... and what it inherits: simavr runner, -DSIMULATOR, test build.
+  const std::string baseSim = "env:megaatmega2560_sim_unittest";
+  M52_REQUIRE(w8IniValue(ini, baseSim, "build_src_flags", v, NULL) == 1U && w8CountToken(w8SplitTokens(v), "-DSIMULATOR") == 1U);
+  M52_REQUIRE(w8IniValue(ini, baseSim, "build_type", v, NULL) == 1U && w8SplitTokens(v).size() == 1U && w8SplitTokens(v)[0] == "test");
+  M52_REQUIRE(w8IniValue(ini, baseSim, "test_testing_command", v, NULL) == 1U);
+  const std::vector<std::string> runner = w8SplitTokens(v);
+  M52_REQUIRE(runner.size() == 6U && runner[0] == "${platformio.packages_dir}/tool-simavr/bin/simavr" && runner[1] == "-m" &&
+              runner[2] == "atmega2560" && runner[3] == "-f" && runner[4] == "16000000L" &&
+              runner[5] == "${platformio.build_dir}/${this.__env__}/firmware.elf");
+
+  // W10-T7: Gate 4 runs that env with the default suite list, the stack limit and the 15 integration cases.
+  std::string gateRaw;
+  M52_REQUIRE(readTextFile(root + "scripts/gates/gate4_simavr_cycles.py", gateRaw));
+  const std::string gate = stripWhitespace(gateRaw);
+  M52_REQUIRE(countOccurrences(gate, "ENV_NAME=\"m52_pazi88_mega2560_sim_unittest\"") == 1U);
+  M52_REQUIRE(countOccurrences(gate, "ENV_NAME=") == 2U);                              // + PROD_ENV_NAME=
+  M52_REQUIRE(countOccurrences(gate, "PROD_ENV_NAME=\"m52_pazi88_mega2560\"") == 1U);
+  M52_REQUIRE(countOccurrences(gate, "DEFAULT_FILTERS=[\"test_m52_perf\",\"test_m52_integration\",\"test_fuel\",\"test_init\",\"test_schedules\"]") == 1U);
+  M52_REQUIRE(countOccurrences(gate, "FULL_EXTRA_FILTERS=[\"test_schedule_calcs\",\"test_math\",\"test_tables\",\"test_sensors\",\"test_ign\",\"test_decoders\"]") == 1U);
+  M52_REQUIRE(countOccurrences(gate, "STACK_LIMIT_BYTES=450PIO_TIMEOUT_S=1800") == 1U);
+  M52_REQUIRE(countOccurrences(gate, "filters=list(DEFAULT_FILTERS)") == 1U);
+  M52_REQUIRE(countOccurrences(gate, "cmd=[pio,\"test\",\"-e\",ENV_NAME,\"-v\"]") == 1U);
+  M52_REQUIRE(countOccurrences(gate, "ifstack_used>STACK_LIMIT_BYTES:") == 1U);
+  M52_REQUIRE(countOccurrences(gate, "failures.append(\"linhaM52_STACKausentenasaídadosimavr\")") == 1U);
+  M52_REQUIRE(countOccurrences(gate, "iflimandus>lim:") == 1U);
+
+  const std::string avr = readFirmwareSourceStripped("speeduino-m52-adv/test/test_m52_integration/test_m52_integration.cpp");
+  const char *cases[15] = {
+    "test_m52i_I1_pw_dfco", "test_m52i_I2_pw_masked_cut", "test_m52i_I3_pw_limits", "test_m52i_I4_itb_load_axis",
+    "test_m52i_I5_rev_limit", "test_m52i_I5_rev_bypass_upstream", "test_m52i_I5_rev_hyst_sweep", "test_m52i_I6_coil_preload_going_low", "test_m52i_I6_coil_preload_going_high",
+    "test_m52i_I6_coil_boot_going_low", "test_m52i_I6_coil_boot_going_high", "test_m52i_I7_blank_eeprom_bmw_pnp",
+    "test_m52i_I8_xtau_hook_golden", "test_m52i_I9_freeram_high_water", "test_m52i_I10_loop_stack" };
+  for (int i = 0; i < 15; i++) {
+    const std::string name(cases[i]);
+    M52_REQUIRE(countOccurrences(avr, "RUN_TEST_P(" + name + ");") == 1U);            // really run by the AVR suite
+    M52_REQUIRE(countOccurrences(avr, "staticvoid" + name + "(void)") == 1U);
+    M52_REQUIRE(countOccurrences(gate, "\"" + name + "\",") == 1U);                   // and required by the gate
+  }
+  M52_REQUIRE(countOccurrences(avr, "RUN_TEST_P(") == 15U);
+  M52_REQUIRE(countOccurrences(avr, "RUN_TEST_P(test_m52i_I9_freeram_high_water);RUN_TEST_P(test_m52i_I6_coil_preload_going_low);") == 1U);  // I9 first
+  // The AVR suite paints exactly like production and reports / enforces the same stack limit as the gate.
+  M52_REQUIRE(countOccurrences(avr, "voidsetup(){#ifdefined(M52_ADV_FORK)&&defined(CORE_AVR)m52PaintFreeRam();#endif") == 1U);
+  M52_REQUIRE(countOccurrences(avr, "#defineM52I_STACK_LIMIT450U") == 1U);
+  M52_REQUIRE(countOccurrences(avr, "PSTR(\"M52_STACKused=%ldref_sp=0x%04lX\")") == 1U);
+  M52_REQUIRE(countOccurrences(avr, "TEST_ASSERT_TRUE_MESSAGE(used<=M52I_STACK_LIMIT,") == 1U);
+  M52_REQUIRE(countOccurrences(avr, "currentStatus.corrections=correctionsFuel();currentStatus.VE1=getVE1();currentStatus.advance1=getAdvance1();"
+                                    "currentStatus.PW1=PW(6000,currentStatus.VE1,currentStatus.MAP,currentStatus.corrections,1000);(void)checkRevLimit();") == 1U);
+
+  // W10-I5: absolute cycle caps untouched; the % baseline is anchored to the production-flag env.
+  std::string baseRaw;
+  M52_REQUIRE(readTextFile(root + "scripts/gates/perf_baseline.json", baseRaw));
+  const std::string base = stripWhitespace(baseRaw);
+  M52_REQUIRE(countOccurrences(base,
+    "\"hard_max_us_per_call\":{\"m52ProcessTPS\":70.0,\"m52CalcITBLoad\":260.0,\"m52CalcChargeTemp\":220.0,\"m52ApplyXTau\":650.0,"
+    "\"m52FullLoopHook\":1100.0,\"m52XTauFuelHook\":660.0,\"m52XTauFuelHook_dry\":450.0,\"m52XTauFuelHook_dt0\":660.0}") == 1U);
+  M52_REQUIRE(countOccurrences(base, "\"env\":\"m52_pazi88_mega2560_sim_unittest\"") == 1U);
+  M52_REQUIRE(countOccurrences(base, "\"max_regression_pct\":15.0") == 1U);
+  M52_REQUIRE(countOccurrences(base, "\"f_cpu_hz\":16000000") == 1U);
+  const std::string baseline = sliceBetween(base, "\"baseline_us_per_call\":{", "}");
+  const char *metrics[8] = { "m52ProcessTPS", "m52CalcITBLoad", "m52CalcChargeTemp", "m52ApplyXTau", "m52FullLoopHook",
+                             "m52XTauFuelHook", "m52XTauFuelHook_dry", "m52XTauFuelHook_dt0" };
+  for (int i = 0; i < 8; i++) { M52_REQUIRE(countOccurrences(baseline, std::string("\"") + metrics[i] + "\":") == 1U); }
+
+  // Spec 2.5 triage of the upstream suites under the 6 + 3 channel build stays in place.
+  const std::string dur = readFirmwareSourceStripped("speeduino-m52-adv/test/test_schedules/test_accuracy_duration.cpp");
+  const std::string tmo = readFirmwareSourceStripped("speeduino-m52-adv/test/test_schedules/test_accuracy_timeout.cpp");
+  M52_REQUIRE(countOccurrences(dur, "#ifIGN_CHANNELS>=4RUN_TEST(test_accuracy_duration_ign4);#endif") == 1U);
+  M52_REQUIRE(countOccurrences(tmo, "#ifIGN_CHANNELS>=4RUN_TEST(test_accuracy_timeout_ign4);#endif") == 1U);
+  M52_REQUIRE(countOccurrences(dur, "#ifIGN_CHANNELS>=6voidtest_accuracy_duration_ign6(void)") == 1U);
+  const std::string fuelInit = readFirmwareSourceStripped("speeduino-m52-adv/test/test_init/test_fuel_schedule_init.cpp");
+  M52_REQUIRE(countOccurrences(fuelInit,
+    "staticvoidcylinder6_stroke4_seq_staged(void){configPage2.injLayout=INJ_SEQUENTIAL;configPage10.stagingEnabled=true;initialiseAll();"
+    "#ifINJ_CHANNELS>=6constboolenabled[]={true,true,true,true,true,true,false,false};") == 1U);
+}
+
+// --- W10-T9 / W10-I6 (Rev A1, S5): bypass == upstream on the ROUNDED RPMdiv100, every rpm 0..25 500 ------------
+static void testW10RevBypassRounding() {
+  // The model's RPMdiv100 is the firmware's: loop() -> div100(uint16_t) -> round to nearest.
+  M52_REQUIRE(simRpmDiv100(0U) == 0U && simRpmDiv100(49U) == 0U && simRpmDiv100(50U) == 1U);
+  M52_REQUIRE(simRpmDiv100(6749U) == 67U && simRpmDiv100(6750U) == 68U && simRpmDiv100(6849U) == 68U && simRpmDiv100(6850U) == 69U);
+  M52_REQUIRE(simRpmDiv100(25449U) == 254U && simRpmDiv100(25500U) == 255U);
+  const std::string maths = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/maths.h");
+  M52_REQUIRE(countOccurrences(maths, "staticinlineuint16_tdiv100(uint16_tn){returnUDIV_ROUND_CLOSEST(n,UINT16_C(100),uint16_t);}") == 1U);
+  M52_REQUIRE(countOccurrences(maths, "#defineUDIV_ROUND_CLOSEST(n,d,t)((t)((n)+DIV_ROUND_CORRECT(d,t))/(t)(d))") == 1U);
+  M52_REQUIRE(countOccurrences(maths, "#defineDIV_ROUND_CORRECT(d,t)((t)(((d)>>1U)+(t)DIV_ROUND_BEHAVIOR))") == 1U);
+  M52_REQUIRE(countOccurrences(maths, "#defineDIV_ROUND_NEAREST0#defineDIV_ROUND_BEHAVIORDIV_ROUND_NEAREST") == 1U);
+  const std::string ino = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/speeduino.ino");
+  M52_REQUIRE(countOccurrences(ino, "currentStatus.RPM=currentStatus.longRPM;currentStatus.RPMdiv100=div100(currentStatus.RPM);") == 1U);
+
+  struct m52_adv_config_t zeroCfg;
+  std::memset(&zeroCfg, 0x00, sizeof(zeroCfg));
+  struct m52_adv_config_t ffCfg;
+  std::memset(&ffCfg, 0xFF, sizeof(ffCfg));
+  struct m52_adv_config_t bit7Off = makeDefaultM52Cfg();
+  bit7Off.m52AdvFlags = (uint8_t)(bit7Off.m52AdvFlags & (uint8_t)(~M52_FLAG_REV_HYST));
+  const struct m52_adv_config_t bit7On = makeDefaultM52Cfg();
+  const struct m52_adv_config_t *bypass[4] = { &bit7Off, &zeroCfg, &ffCfg, NULL };
+  static const uint8_t times[3] = { 0U, 10U, 11U };
+  static const uint8_t types[3] = { kProtIgn, kProtFuel, kProtBoth };
+
+  uint32_t points = 0U;
+  uint32_t oldHardDiffers = 0U;          // W6 code as committed (f1ce8a9) vs upstream, module off
+  uint32_t oldSoftDiffers = 0U;
+  for (int mode = kRevFixed; mode <= kRevCoolant; mode++) {
+    for (int ty = 0; ty < 3; ty++) {
+      M52RevPages pg = makeTuneRevPages();          // Soft 66, Hard 68, SoftLimMax 10, Full cut
+      pg.engineProtectType = types[ty];
+      pg.hardRevMode = (uint8_t)mode;
+      pg.coolantLimit = 68U;
+      for (int ti = 0; ti < 3; ti++) {
+        for (uint32_t r = 0U; r <= 25500U; r++) {
+          const uint16_t rpm = (uint16_t)r;
+          m52AdvInit();
+          const M52RevDecision up = revDecide(NULL, pg, times[ti], rpm, kVarUpstream);
+          for (int b = 0; b < 4; b++) {
+            m52AdvInit();
+            m52State.revHardLatched = 1U;                                   // a stale latch must not leak into bypass
+            const M52RevDecision d = revDecide(bypass[b], pg, times[ti], rpm, kVarW06);
+            M52_REQUIRE(d.hrdlim == up.hrdlim && d.protRpm == up.protRpm && d.protCoolant == up.protCoolant && d.cutBranch == up.cutBranch);
+            M52_REQUIRE(m52State.revHardLatched == 0U);
+          }
+          m52AdvInit();
+          const M52RevDecision old = revDecide(&bit7Off, pg, times[ti], rpm, kVarF1ce);
+          if (old.hrdlim != up.hrdlim) {
+            oldHardDiffers++;
+            const uint16_t lo = (mode == kRevFixed) ? 6750U : 6850U;        // upstream edge = limit * 100 - 50
+            M52_REQUIRE(rpm >= lo && rpm < (uint16_t)(lo + 50U) && up.hrdlim && !old.hrdlim);
+          }
+          // Bit 7 ON: identical to the committed W6 behaviour, with a released and with a held latch.
+          for (uint8_t latch = 0U; latch < 2U; latch++) {
+            m52AdvInit();
+            m52State.revHardLatched = latch;
+            const M52RevDecision was = revDecide(&bit7On, pg, times[ti], rpm, kVarF1ce);
+            const uint8_t latchWas = m52State.revHardLatched;
+            m52AdvInit();
+            m52State.revHardLatched = latch;
+            const M52RevDecision now = revDecide(&bit7On, pg, times[ti], rpm, kVarW06);
+            M52_REQUIRE(revDecisionEqual(now, was) && m52State.revHardLatched == latchWas);
+          }
+          points++;
+        }
+      }
+    }
+  }
+  // Soft (spark-retard) limiter: SFTLIM, advance and timer.
+  for (int ty = 0; ty < 3; ty++) {
+    M52RevPages pg = makeTuneRevPages();
+    pg.engineProtectType = types[ty];
+    for (int ti = 0; ti < 3; ti++) {
+      for (int tick = 0; tick < 2; tick++) {
+        for (uint32_t r = 0U; r <= 25500U; r++) {
+          const M52RevInputs in = revIn((uint16_t)r, tick == 1);
+          M52RevSim su; revSimInit(su); su.softLimitTime = times[ti];
+          const int advUp = simSoftRevLimit(NULL, pg, su, in, 20, kVarUpstream);
+          for (int b = 0; b < 4; b++) {
+            M52RevSim sn; revSimInit(sn); sn.softLimitTime = times[ti];
+            const int advNow = simSoftRevLimit(bypass[b], pg, sn, in, 20, kVarW06);
+            M52_REQUIRE(advNow == advUp && sn.sftlim == su.sftlim && sn.softLimitTime == su.softLimitTime);
+          }
+          M52RevSim so; revSimInit(so); so.softLimitTime = times[ti];
+          (void)simSoftRevLimit(&bit7Off, pg, so, in, 20, kVarF1ce);
+          if (so.sftlim != su.sftlim) {
+            oldSoftDiffers++;
+            M52_REQUIRE(r >= 6550U && r < 6600U && su.sftlim && !so.sftlim && types[ty] != kProtFuel);
+          }
+          M52RevSim sw; revSimInit(sw); sw.softLimitTime = times[ti];
+          const int advWas = simSoftRevLimit(&bit7On, pg, sw, in, 20, kVarF1ce);
+          M52RevSim sx; revSimInit(sx); sx.softLimitTime = times[ti];
+          const int advOn = simSoftRevLimit(&bit7On, pg, sx, in, 20, kVarW06);
+          M52_REQUIRE(advOn == advWas && sx.sftlim == sw.sftlim && sx.softLimitTime == sw.softLimitTime);
+          M52_REQUIRE(sx.sftlim == (r >= 6650U));                           // tune: fine soft limit, exact rpm, also on Fuel Only
+          points++;
+        }
+      }
+    }
+  }
+  // The pre-fix code was 50 rpm late exactly on the rounding band, and only there:
+  //   fixed: 3 types x times {0, 10} x [6750, 6799] (after the soft timeout the cut is already on from 6550);
+  //   coolant: 3 types x 3 times x [6850, 6899]; soft: Spark Only / Both x 3 times x 2 ticks x [6550, 6599].
+  M52_REQUIRE(oldHardDiffers == ((3UL * 2UL * 50UL) + (3UL * 3UL * 50UL)));
+  M52_REQUIRE(oldSoftDiffers == (2UL * 3UL * 2UL * 50UL));
+  M52_REQUIRE(points == ((2UL * 3UL * 3UL * 25501UL) + (3UL * 3UL * 2UL * 25501UL)));
+}
+
+static void runW10SimavrSuite() {
+  testW10GoldenTableAndAvrParity();
+  std::cout << "[PASS] w10 W10-T7: I8 golden table (224 hook outputs + 6 film masses) generated and identical to the PROGMEM copy of "
+               "the AVR suite; AVR tune image == makeDefaultM52Cfg(); AVR I4 points == host.\n";
+  testW10RevBypassRounding();
+  std::cout << "[PASS] w10 W10-T9 / W10-I6 (S5): module off == upstream on the rounded RPMdiv100 for every rpm 0..25500 (fixed / coolant "
+               "HRDLIM, SFTLIM); the committed W6 code was 50 rpm late on 750 + 600 points; Bit 7 on unchanged.\n";
+  testW10GateAndEnvGuards();
+  std::cout << "[PASS] w10 W10-T7: Gate 4 pinned to env m52_pazi88_mega2560_sim_unittest (flags == production), default suites, "
+               "15 integration cases, stack limit 450 B, absolute caps unchanged.\n";
+}
+
 int main() {
   assert(sizeof(struct m52_adv_config_t) == 94);
   std::cout << "[PASS] sizeof(m52_adv_config_t) == " << sizeof(struct m52_adv_config_t)
@@ -5835,6 +6199,9 @@ int main() {
 
   // 16) w09_logger_abi_eeprom: single freeRam() sample per packet, 'r' bounds, .ini / snippet parity, EEPROM cold boot
   runW09LoggerAbiSuite();
+
+  // 17) w10_simavr_full_ecu_suite: golden table for the AVR integration suite, Gate 4 env / suite / cap guards
+  runW10SimavrSuite();
 
   std::cout << "\nALL v3 TESTS PASSED SUCCESSFULLY!\n";
   return 0;
