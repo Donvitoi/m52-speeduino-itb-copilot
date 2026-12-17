@@ -66,6 +66,7 @@ void setup(void)
   initialiseAll();
 #if defined(M52_ADV_FORK)
   static_assert(sizeof(struct config15) == 176U, "config15 size must remain 176 bytes");
+  static_assert((PROTECT_CUT_IGN == M52_PROTECT_CUT_IGN) && (PROTECT_CUT_FUEL == M52_PROTECT_CUT_FUEL), "M52 catalyst interlock constants out of sync");
   m52AdvInit();
 #endif
 }
@@ -804,13 +805,17 @@ void __attribute__((always_inline)) loop(void)
       if ( (currentStatus.flatShiftingHard == true) && (currentStatus.clutchEngagedRPM < maxAllowedRPM) ) { maxAllowedRPM = currentStatus.clutchEngagedRPM; } //Flat shifting is a special case as the RPM limit is based on when the clutch was engaged. It is not divided by 100 as it is set with the actual RPM
     
 #if defined(M52_ADV_FORK)
-      if( (configPage2.hardCutType == HARD_CUT_FULL) && ((currentStatus.RPM > maxAllowedRPM) || BIT_CHECK(currentStatus.status2, BIT_STATUS2_HRDLIM)) )
+      if( (configPage2.hardCutType == HARD_CUT_FULL) && ((currentStatus.RPM > maxAllowedRPM) || (m52RevHystEnabled(M52_CFG) && BIT_CHECK(currentStatus.status2, BIT_STATUS2_HRDLIM))) )
 #else
       if( (configPage2.hardCutType == HARD_CUT_FULL) && (currentStatus.RPM > maxAllowedRPM) )
 #endif
       {
         //Full hard cut turns outputs off completely. 
+#if defined(M52_ADV_FORK)
+        switch(m52CatalystSafeProtectType(configPage6.engineProtectType))
+#else
         switch(configPage6.engineProtectType)
+#endif
         {
           case PROTECT_CUT_OFF:
             //Make sure all channels are turned on
@@ -853,7 +858,11 @@ void __attribute__((always_inline)) loop(void)
           {  
             if( (cutPercent == 100) || (random1to100() < cutPercent) )
             {
+#if defined(M52_ADV_FORK)
+              switch(m52CatalystSafeProtectType(configPage6.engineProtectType))
+#else
               switch(configPage6.engineProtectType)
+#endif
               {
                 case PROTECT_CUT_OFF:
                   //Make sure all channels are turned on
