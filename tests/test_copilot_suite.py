@@ -4049,7 +4049,7 @@ def test_c1_t13_ai_adversarial_llm_sanitization_and_fallback() -> None:
 
     import copilot.m52_ai_tuner_brain as brain
 
-    secret = "sk-test-SUPERSECRET-987654/+=xyz"
+    secret = "sk-" + "test-SUPERSECRET-987654/+=xyz"
     orig_client = brain.httpx.Client
 
     def install_mock(handler):
@@ -5395,6 +5395,627 @@ def test_c2_t6_e2e_api_status_and_frontend_contract() -> None:
     print("[PASS] C2-T6: E2E sim://m52 /api/status, AI config/advise, missions, strict burn & edit-cell contracts")
 
 
+# =============================================================================
+# Wave C4 (W19+W20): Release .hex/.patch, Preflight Gatekeeper & KOEO Checklist
+# NOTE: NEVER invoke scripts/preflight_car_check.py without --skip-gates here
+#       (anti-recursion: Gate 3 runs this suite).
+# =============================================================================
+
+def test_c4_t1_hex_manifest_mirrors_and_sram_baseline() -> None:
+    import hashlib
+    import json
+    import scripts.preflight_car_check as pf
+
+    def sha256(p: Path) -> str:
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+
+    dist_dir = ROOT_DIR / "dist"
+    hex_files = sorted(dist_dir.glob("*.hex"))
+    assert len(hex_files) == 1 and hex_files[0].name == pf.HEX_FILENAME, (
+        f"Expected sole .hex {pf.HEX_FILENAME} in dist/, got {[p.name for p in hex_files]}"
+    )
+    dist_hex_sha = sha256(hex_files[0])
+
+    build_hex = ROOT_DIR / pf.BUILD_HEX_REL
+    if build_hex.is_file():
+        assert sha256(build_hex) == dist_hex_sha, "dist .hex != .pio build firmware.hex"
+
+    manifest_path = ROOT_DIR / pf.MANIFEST_REL
+    manifest_errs = pf.verify_release_sha256(manifest_path, root=ROOT_DIR)
+    assert manifest_errs == [], f"Manifest errors: {manifest_errs}"
+
+    entries = {}
+    for line in manifest_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        digest, rel = line.split("  ", 1)
+        assert rel not in entries, f"Duplicate manifest entry: {rel}"
+        entries[rel] = digest
+    assert set(entries.keys()) == set(pf.RELEASE_MANIFEST_FILES), (
+        f"Manifest set mismatch: {sorted(entries.keys())} != {sorted(pf.RELEASE_MANIFEST_FILES)}"
+    )
+    assert entries[f"dist/{pf.HEX_FILENAME}"] == dist_hex_sha
+
+    for a_rel, b_rel in pf.MIRROR_PAIRS:
+        pa, pb = ROOT_DIR / a_rel, ROOT_DIR / b_rel
+        assert pa.is_file() and pb.is_file(), f"Missing mirror: {a_rel} <-> {b_rel}"
+        assert pa.read_bytes() == pb.read_bytes(), f"Mirror drift: {a_rel} != {b_rel}"
+
+    baseline_path = ROOT_DIR / pf.BASELINE_REL
+    base_errs, metrics = pf.validate_memory_baseline(baseline_path, expected_hex_sha=dist_hex_sha)
+    assert base_errs == [], f"Baseline validation errors: {base_errs}"
+    doc = json.loads(baseline_path.read_text(encoding="utf-8"))
+    limits, base = doc["limits"], doc["baseline"]
+    assert doc["total_sram_bytes"] == 8192
+    assert limits["max_sram_bytes"] == 7520
+    assert limits["min_free_sram_bytes"] == 672
+    assert limits["max_m52_state_bytes"] == 32
+    assert limits["max_flash_bytes"] == 228556
+    assert 0 <= base["sram_bytes"] <= 7520
+    assert base["free_sram_bytes"] >= 672
+    assert base["sram_bytes"] + base["free_sram_bytes"] == 8192
+    assert 0 <= base["m52_state_bytes"] <= 32
+    assert 0 <= base["flash_bytes"] <= 228556
+    assert base["hex_sha256"] == dist_hex_sha == metrics["hex_sha256"]
+    print("[PASS] C4-T1: sole .hex SHA-256, 7-entry manifest, 5 mirror pairs & Option-A SRAM baseline")
+
+
+def test_c4_t2_patch_roundtrip_and_upstream_cleanliness() -> None:
+    import hashlib
+    import shutil
+    import subprocess
+    import tempfile
+    import scripts.preflight_car_check as pf
+
+    def sha256(p: Path) -> str:
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+
+    patch_path = ROOT_DIR / pf.PATCH_REL
+    assert patch_path.is_file()
+    raw = patch_path.read_bytes()
+    assert b"-build_type = debug+build_type = debug" not in raw
+    lines = raw.decode("latin-1").splitlines()
+    found_files = []
+    for i in range(len(lines) - 1):
+        if lines[i].startswith("--- speeduino-m52-adv/") and lines[i + 1].startswith("+++ speeduino-m52-adv/"):
+            found_files.append(lines[i + 1][len("+++ speeduino-m52-adv/"):].split("\t", 1)[0])
+    assert len(found_files) == 14 and set(found_files) == set(pf.UPSTREAM_14_FILES), (
+        f"Patch file list mismatch: {found_files}"
+    )
+
+    before_shas = {rel: sha256(ROOT_DIR / "speeduino-m52-adv" / rel) for rel in pf.UPSTREAM_14_FILES}
+    chk = pf.check_patch_roundtrip(ROOT_DIR)
+    assert chk["status"] == "PASS", f"check_patch_roundtrip failed: {chk}"
+
+    if shutil.which("patch") is not None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            for rel in pf.UPSTREAM_14_FILES:
+                dst = td_p / "speeduino-m52-adv" / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT_DIR / "speeduino-m52-adv" / rel, dst)
+
+            rev = subprocess.run(
+                ["patch", "-p0", "-R", "--batch", "--fuzz=0", "-i", str(patch_path)],
+                cwd=str(td_p),
+                capture_output=True,
+                text=True,
+            )
+            assert rev.returncode == 0, f"Reverse patch failed:\n{rev.stdout}\n{rev.stderr}"
+            for rel in pf.UPSTREAM_14_FILES:
+                rev_bytes = (td_p / "speeduino-m52-adv" / rel).read_bytes()
+                assert b"M52_ADV_FORK" not in rev_bytes, f"Leftover M52_ADV_FORK in reversed {rel}"
+            assert b"m52_pazi88_mega2560" not in (td_p / "speeduino-m52-adv/platformio.ini").read_bytes()
+
+            if shutil.which("git") is not None:
+                has_base = subprocess.run(
+                    ["git", "cat-file", "-e", "f0bb32a^{commit}"],
+                    cwd=str(ROOT_DIR),
+                    capture_output=True,
+                )
+                if has_base.returncode == 0:
+                    for rel in ("speeduino/board_avr2560.cpp", "speeduino/comms.cpp", "speeduino/utilities.cpp"):
+                        ref = subprocess.run(
+                            ["git", "show", f"f0bb32a:speeduino-m52-adv/{rel}"],
+                            cwd=str(ROOT_DIR),
+                            capture_output=True,
+                        )
+                        assert ref.returncode == 0
+                        assert (td_p / "speeduino-m52-adv" / rel).read_bytes() == ref.stdout, (
+                            f"Reversed {rel} differs from f0bb32a upstream snapshot"
+                        )
+
+            fwd = subprocess.run(
+                ["patch", "-p0", "--forward", "--batch", "--fuzz=0", "-i", str(patch_path)],
+                cwd=str(td_p),
+                capture_output=True,
+                text=True,
+            )
+            assert fwd.returncode == 0, f"Forward patch failed:\n{fwd.stdout}\n{fwd.stderr}"
+            assert list(td_p.rglob("*.rej")) == [], "Unexpected .rej files after patch round-trip"
+            assert list(td_p.rglob("*.orig")) == [], "Unexpected .orig files after patch round-trip"
+            for rel in pf.UPSTREAM_14_FILES:
+                assert sha256(td_p / "speeduino-m52-adv" / rel) == before_shas[rel], (
+                    f"Reapplied {rel} SHA-256 mismatch"
+                )
+
+    after_shas = {rel: sha256(ROOT_DIR / "speeduino-m52-adv" / rel) for rel in pf.UPSTREAM_14_FILES}
+    assert after_shas == before_shas, "Repo files mutated by patch round-trip check"
+    print("[PASS] C4-T2: 14-file patch reverse/reapply round-trip (--fuzz=0, 0 .rej, upstream clean)")
+
+
+def test_c4_t3_preflight_cli_positive_and_koeo_print() -> None:
+    import ast
+    import json
+    import subprocess
+    import scripts.preflight_car_check as pf
+
+    script = ROOT_DIR / "scripts/preflight_car_check.py"
+    tree = ast.parse(script.read_text(encoding="utf-8"))
+    forbidden_roots = {
+        "serial", "pyserial", "socket", "urllib", "http", "httpx",
+        "requests", "aiohttp", "ftplib", "smtplib", "ssl", "dulwich",
+    }
+    imported_roots = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported_roots.add(alias.name.split(".", 1)[0])
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported_roots.add(node.module.split(".", 1)[0])
+    assert imported_roots.isdisjoint(forbidden_roots), (
+        f"Forbidden imports in preflight_car_check.py: {sorted(imported_roots & forbidden_roots)}"
+    )
+    if hasattr(sys, "stdlib_module_names"):
+        non_stdlib = imported_roots - set(sys.stdlib_module_names)
+        assert not non_stdlib, f"Non-stdlib imports in preflight_car_check.py: {sorted(non_stdlib)}"
+
+    pythons = [sys.executable]
+    sys_py = Path("/usr/bin/python3")
+    if sys_py.is_file() and str(sys_py.resolve()) != str(Path(sys.executable).resolve()):
+        pythons.append(str(sys_py))
+
+    expected_pass = {
+        "release_artifacts",
+        "patch_roundtrip",
+        "ini_signature_abi",
+        "msq_safety_audit",
+        "zero_trust_secrets",
+        "koeo_checklist_doc",
+    }
+    expected_skip = {"hard_gates_1_to_4", "extra_chaos_tests"}
+
+    for py in pythons:
+        res = subprocess.run(
+            [py, str(script), "--skip-gates", "--no-checklist", "--json"],
+            cwd=str(ROOT_DIR),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert res.returncode == 0, f"{py} --skip-gates failed (rc={res.returncode}):\n{res.stdout}\n{res.stderr}"
+        rep = json.loads(res.stdout)
+        assert rep["ok"] is True
+        assert rep["release_ready"] is False
+        assert rep["mode"] == "skip-gates"
+        assert rep["errors"] == []
+        by_id = {c["id"]: c["status"] for c in rep["checks"]}
+        assert set(by_id.keys()) == expected_pass | expected_skip
+        for cid in expected_pass:
+            assert by_id[cid] == "PASS", f"{py}: check {cid} != PASS ({rep})"
+        for cid in expected_skip:
+            assert by_id[cid] == "SKIP", f"{py}: check {cid} != SKIP ({rep})"
+
+    txt_res = subprocess.run(
+        [sys.executable, str(script), "--skip-gates", "--no-checklist"],
+        cwd=str(ROOT_DIR),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert txt_res.returncode == 0
+    assert pf.RELEASE_BANNER not in txt_res.stdout
+    assert "LIBERADO PARA FLASH NO CARRO" not in txt_res.stdout
+    assert "PRE-VOO PARCIAL OK" in txt_res.stdout
+
+    koeo_res = subprocess.run(
+        [sys.executable, str(script), "--print-koeo-only"],
+        cwd=str(ROOT_DIR),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert koeo_res.returncode == 0
+    out_l = koeo_res.stdout.lower()
+    assert "bobina" in out_l and "#18" in koeo_res.stdout
+    assert "100" in koeo_res.stdout and "103" in koeo_res.stdout
+    print("[PASS] C4-T3: preflight CLI (--skip-gates JSON/text, --print-koeo-only) & stdlib-only AST")
+
+
+def test_c4_t4_preflight_fail_closed_negatives() -> None:
+    import json
+    import re
+    import shutil
+    import tempfile
+    import xml.etree.ElementTree as ET
+    import scripts.preflight_car_check as pf
+
+    stage_a = ROOT_DIR / "dist/M52_StageA_ReadyToRun.msq"
+    orig_msq = stage_a.read_text(encoding="utf-8")
+    ok_errs, ok_warns = pf.audit_msq_file(stage_a, profile="stage_a")
+    assert ok_errs == [], f"Unexpected StageA audit errors: {ok_errs}"
+    assert any("FAN_DISABLED_CLT_AUDIT" in w for w in ok_warns)
+
+    def replace_const(xml_text: str, name: str, new_val: str) -> str:
+        pat = re.compile(rf'(<constant\b[^>]*\bname="{re.escape(name)}"[^>]*>)(.*?)(</constant>)', re.S)
+        out, n = pat.subn(lambda m: f"{m.group(1)}{new_val}{m.group(3)}", xml_text, count=1)
+        assert n == 1, f"Constant {name} not found in StageA MSQ"
+        return out
+
+    # Locate a row index in StageA with load bin >= 85
+    tree = ET.fromstring(orig_msq.encode("utf-8"))
+    consts = {
+        el.attrib["name"]: (el.text or "").strip()
+        for el in tree.iter()
+        if el.tag.split("}")[-1] == "constant" and "name" in el.attrib
+    }
+    bins = [float(x) for x in (consts.get("mapBins1") or consts["ignLoadBins"]).split()]
+    high_row = next(r for r, b in enumerate(bins) if b >= 85.0)
+    adv_vals = consts["advTable1"].split()
+    assert len(adv_vals) == 256
+    adv_vals[high_row * 16 + 8] = "31.0"
+    mutated_adv = "\n" + "\n".join(
+        " ".join(adv_vals[r * 16:(r + 1) * 16]) for r in range(16)
+    ) + "\n"
+
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+
+        # (a) engineProtectType = "Spark Only"
+        p_a = td_p / "spark_only.msq"
+        p_a.write_text(replace_const(orig_msq, "engineProtectType", '"Spark Only"'), encoding="utf-8")
+        errs_a, _ = pf.audit_msq_file(p_a, profile="stage_a")
+        assert any("engineProtectType" in e for e in errs_a), f"Spark Only not rejected: {errs_a}"
+
+        # (b) advTable1 > 28 deg at load >= 85%
+        p_b = td_p / "adv_hot.msq"
+        p_b.write_text(replace_const(orig_msq, "advTable1", mutated_adv), encoding="utf-8")
+        errs_b, _ = pf.audit_msq_file(p_b, profile="stage_a")
+        assert any("advTable1" in e and "28.0" in e for e in errs_b), f"advTable1 31 deg not rejected: {errs_b}"
+
+        # (c) SoftRevLim = 7000
+        p_c = td_p / "soft_rev.msq"
+        p_c.write_text(replace_const(orig_msq, "SoftRevLim", "7000.0"), encoding="utf-8")
+        errs_c, _ = pf.audit_msq_file(p_c, profile="stage_a")
+        assert any("SoftRevLim" in e for e in errs_c), f"SoftRevLim=7000 not rejected: {errs_c}"
+
+        # (d) RELEASE_SHA256.txt tampering (flipped digit, missing entry, path traversal, duplicate)
+        orig_manifest_lines = (ROOT_DIR / pf.MANIFEST_REL).read_text(encoding="utf-8").splitlines()
+        first = orig_manifest_lines[0]
+        flipped_ch = "0" if first[0] != "0" else "1"
+        m_flip = td_p / "m_flip.txt"
+        m_flip.write_text("\n".join([flipped_ch + first[1:]] + orig_manifest_lines[1:]) + "\n", encoding="utf-8")
+        assert pf.verify_release_sha256(m_flip, root=ROOT_DIR), "Flipped SHA-256 digit not rejected"
+
+        m_miss = td_p / "m_miss.txt"
+        m_miss.write_text("\n".join(orig_manifest_lines[:-1]) + "\n", encoding="utf-8")
+        assert pf.verify_release_sha256(m_miss, root=ROOT_DIR), "Missing manifest entry not rejected"
+
+        m_trav = td_p / "m_trav.txt"
+        m_trav.write_text(
+            "\n".join(orig_manifest_lines + ["0" * 64 + "  ../etc/passwd"]) + "\n",
+            encoding="utf-8",
+        )
+        assert pf.verify_release_sha256(m_trav, root=ROOT_DIR), "Path traversal in manifest not rejected"
+
+        m_dup = td_p / "m_dup.txt"
+        m_dup.write_text("\n".join(orig_manifest_lines + [first]) + "\n", encoding="utf-8")
+        assert pf.verify_release_sha256(m_dup, root=ROOT_DIR), "Duplicate manifest entry not rejected"
+
+        # (e) memory_baseline.json tampering
+        base_doc = json.loads((ROOT_DIR / pf.BASELINE_REL).read_text(encoding="utf-8"))
+        for label, mutate in (
+            ("max_sram_8000", lambda d: d["limits"].__setitem__("max_sram_bytes", 8000)),
+            ("min_free_500", lambda d: d["limits"].__setitem__("min_free_sram_bytes", 500)),
+            ("max_sram_bool", lambda d: d["limits"].__setitem__("max_sram_bytes", True)),
+            ("sram_7600", lambda d: d["baseline"].update({"sram_bytes": 7600, "free_sram_bytes": 592})),
+            ("sram_sum_bad", lambda d: d["baseline"].__setitem__("free_sram_bytes", 701)),
+            ("hex_sha_bad", lambda d: d["baseline"].__setitem__("hex_sha256", "f" * 64)),
+        ):
+            mut = json.loads(json.dumps(base_doc))
+            mutate(mut)
+            bp = td_p / f"{label}.json"
+            bp.write_text(json.dumps(mut), encoding="utf-8")
+            b_errs, _ = pf.validate_memory_baseline(bp, expected_hex_sha=base_doc["baseline"]["hex_sha256"])
+            assert b_errs, f"Baseline mutation '{label}' not rejected"
+
+        # (f) Extra .hex and mirror drift in copied minimal root
+        fake_root = td_p / "repo"
+        needed = set(pf.RELEASE_MANIFEST_FILES) | {pf.BASELINE_REL, pf.MANIFEST_REL}
+        for a, b in pf.MIRROR_PAIRS:
+            needed.add(a)
+            needed.add(b)
+        for rel in needed:
+            dst = fake_root / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT_DIR / rel, dst)
+
+        clean_res, _ = pf.check_release_artifacts(fake_root, require_build_hex=False)
+        assert clean_res["status"] == "PASS", f"Copied repo fixture unexpectedly failed: {clean_res}"
+
+        extra_hex = fake_root / "dist/legacy_extra.hex"
+        extra_hex.write_text(":00000001FF\n", encoding="ascii")
+        extra_res, _ = pf.check_release_artifacts(fake_root, require_build_hex=False)
+        assert extra_res["status"] == "FAIL", "Extra .hex in dist/ not rejected"
+        assert any("exatamente 1 .hex" in e for e in extra_res["errors"])
+        extra_hex.unlink()
+
+        mirror_t = fake_root / "tunes/M52_StageA_All_Settings.msqpart"
+        mirror_t.write_bytes(mirror_t.read_bytes() + b"\n")
+        drift_res, _ = pf.check_release_artifacts(fake_root, require_build_hex=False)
+        assert drift_res["status"] == "FAIL", "Mirror drift not rejected"
+        assert any("Drift de espelho" in e for e in drift_res["errors"])
+        shutil.copy2(ROOT_DIR / "tunes/M52_StageA_All_Settings.msqpart", mirror_t)
+
+        # (g) R2 regression: NaN / Inf / -Inf must fail closed in _as_float, _as_float_list & audit_msq_file
+        for bad_tok in ("NaN", "nan", "inf", "-inf", "Infinity", '"NaN"'):
+            assert pf._as_float(bad_tok) is None, f"_as_float accepted {bad_tok!r}"
+        assert pf._as_float("55.0") == 55.0
+        for bad_list in ("1 2 NaN 4", "1 inf", "-inf 2", "1.0 +Infinity"):
+            assert pf._as_float_list(bad_list) is None, f"_as_float_list accepted {bad_list!r}"
+
+        for bad_dfco in ("NaN", "inf", "-inf"):
+            p_dfco = td_p / f"dfco_{bad_dfco}.msq"
+            p_dfco.write_text(replace_const(orig_msq, "dfcoMinCLT", bad_dfco), encoding="utf-8")
+            e_dfco, _ = pf.audit_msq_file(p_dfco, profile="stage_a")
+            assert any("dfcoMinCLT" in e for e in e_dfco), f"dfcoMinCLT={bad_dfco} not rejected: {e_dfco}"
+
+        bins_name = "mapBins1" if "mapBins1" in consts else "ignLoadBins"
+        bad_bins = consts[bins_name].split()
+        bad_bins[15] = "NaN"
+        hot_wot_adv = consts["advTable1"].split()
+        hot_wot_adv[15 * 16 + 8] = "42.0"
+        msq_nan_bin = replace_const(orig_msq, bins_name, "\n" + " ".join(bad_bins) + "\n")
+        msq_nan_bin = replace_const(
+            msq_nan_bin,
+            "advTable1",
+            "\n" + "\n".join(" ".join(hot_wot_adv[r * 16:(r + 1) * 16]) for r in range(16)) + "\n",
+        )
+        p_nan_bin = td_p / "nan_mapbin.msq"
+        p_nan_bin.write_text(msq_nan_bin, encoding="utf-8")
+        e_nan_bin, _ = pf.audit_msq_file(p_nan_bin, profile="stage_a")
+        assert any("mapBins1" in e or "ignLoadBins" in e for e in e_nan_bin), (
+            f"NaN {bins_name}[15] + 42 deg WOT not rejected: {e_nan_bin}"
+        )
+
+        nan_adv = consts["advTable1"].split()
+        nan_adv[0] = "NaN"
+        p_nan_adv = td_p / "nan_adv.msq"
+        p_nan_adv.write_text(replace_const(orig_msq, "advTable1", " ".join(nan_adv)), encoding="utf-8")
+        e_nan_adv, _ = pf.audit_msq_file(p_nan_adv, profile="stage_a")
+        assert any("advTable1" in e for e in e_nan_adv), f"NaN advTable1 not rejected: {e_nan_adv}"
+
+        inf_ve = consts["veTable"].split()
+        inf_ve[0] = "inf"
+        p_inf_ve = td_p / "inf_ve.msq"
+        p_inf_ve.write_text(replace_const(orig_msq, "veTable", " ".join(inf_ve)), encoding="utf-8")
+        e_inf_ve, _ = pf.audit_msq_file(p_inf_ve, profile="stage_a")
+        assert any("veTable" in e for e in e_inf_ve), f"Inf veTable not rejected: {e_inf_ve}"
+
+        nan_afr = consts["afrTable"].split()
+        nan_afr[0] = "NaN"
+        p_nan_afr = td_p / "nan_afr.msq"
+        p_nan_afr.write_text(replace_const(orig_msq, "afrTable", " ".join(nan_afr)), encoding="utf-8")
+        e_nan_afr, _ = pf.audit_msq_file(p_nan_afr, profile="stage_a")
+        assert any("afrTable" in e for e in e_nan_afr), f"NaN afrTable not rejected: {e_nan_afr}"
+
+        # (h) R2 regression: run_preflight runs check_hard_gates_1_to_4 BEFORE check_release_artifacts
+        #     (blocks stale-firmware.hex TOCTOU & supports clean clones) while preserving report check order.
+        from unittest import mock
+
+        expected_order = [
+            "release_artifacts",
+            "patch_roundtrip",
+            "ini_signature_abi",
+            "msq_safety_audit",
+            "hard_gates_1_to_4",
+            "extra_chaos_tests",
+            "zero_trust_secrets",
+            "koeo_checklist_doc",
+        ]
+        real_check_rel = pf.check_release_artifacts
+
+        def _ok_stub(cid: str):
+            def _fn(*_a, **_kw):
+                return {"id": cid, "status": "PASS", "details": "stub", "errors": [], "warnings": []}
+            return _fn
+
+        # Scenario 1: TOCTOU — stale firmware.hex matches dist before Gate 1, rebuilt differently during Gate 1
+        build_hex = fake_root / pf.BUILD_HEX_REL
+        build_hex.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(fake_root / "dist" / pf.HEX_FILENAME, build_hex)
+        call_order = []
+        seen_req_flag = []
+
+        def _gate_mutate_hex(*_a, **_kw):
+            call_order.append("hard_gates_1_to_4")
+            build_hex.write_bytes(b":00000001FF\n")
+            return {"id": "hard_gates_1_to_4", "status": "PASS", "details": "stub", "errors": [], "warnings": []}
+
+        def _wrap_rel(root=pf.ROOT, require_build_hex=True):
+            call_order.append("release_artifacts")
+            seen_req_flag.append(require_build_hex)
+            return real_check_rel(root=root, require_build_hex=require_build_hex)
+
+        with (
+            mock.patch.object(pf, "check_patch_roundtrip", _ok_stub("patch_roundtrip")),
+            mock.patch.object(pf, "check_ini_signature_abi", _ok_stub("ini_signature_abi")),
+            mock.patch.object(pf, "check_msq_safety_audit", _ok_stub("msq_safety_audit")),
+            mock.patch.object(pf, "check_hard_gates_1_to_4", _gate_mutate_hex),
+            mock.patch.object(pf, "check_release_artifacts", _wrap_rel),
+            mock.patch.object(pf, "check_extra_chaos_tests", _ok_stub("extra_chaos_tests")),
+            mock.patch.object(pf, "check_zero_trust_secrets", _ok_stub("zero_trust_secrets")),
+            mock.patch.object(pf, "check_koeo_checklist_doc", _ok_stub("koeo_checklist_doc")),
+        ):
+            rep_toctou = pf.run_preflight(root=fake_root, skip_gates=False)
+
+        assert call_order.index("hard_gates_1_to_4") < call_order.index("release_artifacts"), (
+            f"Expected hard_gates_1_to_4 before release_artifacts, got {call_order}"
+        )
+        assert seen_req_flag == [True]
+        assert [c["id"] for c in rep_toctou["checks"]] == expected_order
+        assert rep_toctou["ok"] is False and rep_toctou["release_ready"] is False
+        assert rep_toctou["checks"][0]["status"] == "FAIL"
+        assert any("build firmware.hex" in e for e in rep_toctou["checks"][0]["errors"]), rep_toctou["checks"][0]
+
+        # Scenario 2: Fresh clone — firmware.hex absent initially, produced by Gate 1 matching dist .hex
+        build_hex.unlink()
+
+        def _gate_create_matching_hex(*_a, **_kw):
+            shutil.copy2(fake_root / "dist" / pf.HEX_FILENAME, build_hex)
+            return {"id": "hard_gates_1_to_4", "status": "PASS", "details": "stub", "errors": [], "warnings": []}
+
+        with (
+            mock.patch.object(pf, "check_patch_roundtrip", _ok_stub("patch_roundtrip")),
+            mock.patch.object(pf, "check_ini_signature_abi", _ok_stub("ini_signature_abi")),
+            mock.patch.object(pf, "check_msq_safety_audit", _ok_stub("msq_safety_audit")),
+            mock.patch.object(pf, "check_hard_gates_1_to_4", _gate_create_matching_hex),
+            mock.patch.object(pf, "check_extra_chaos_tests", _ok_stub("extra_chaos_tests")),
+            mock.patch.object(pf, "check_zero_trust_secrets", _ok_stub("zero_trust_secrets")),
+            mock.patch.object(pf, "check_koeo_checklist_doc", _ok_stub("koeo_checklist_doc")),
+        ):
+            rep_clean = pf.run_preflight(root=fake_root, skip_gates=False)
+
+        assert [c["id"] for c in rep_clean["checks"]] == expected_order
+        assert rep_clean["ok"] is True and rep_clean["release_ready"] is True
+        assert rep_clean["checks"][0]["status"] == "PASS"
+
+    print("[PASS] C4-T4: preflight fail-closed negatives (MSQ, NaN/Inf, manifest, baseline, .hex/TOCTOU, mirrors)")
+
+
+def test_c4_t5_zero_trust_allowlist_and_secret_blocking() -> None:
+    import tempfile
+    import scripts.git_stage_commit as gsc
+    import scripts.preflight_car_check as pf
+
+    # Assemble identifiers & synthetic secrets at runtime so this test file stays
+    # clean even under strict allowlist-free regex checks (e.g. C2-T4).
+    allow_sim = "m52" + "_pazi88_mega2560_sim_unittest"
+    allow_stm = "m52" + "_pazi88_stm32f407_future"
+    expected_allow = {allow_sim.encode("ascii"), allow_stm.encode("ascii")}
+    assert set(gsc.ALLOWLISTED_IDENTIFIERS) == expected_allow
+    assert set(pf.ALLOWLISTED_IDENTIFIERS) == expected_allow
+
+    synthetic_secrets = {
+        "m52_allow_suffix_leak": allow_sim + "_leak",
+        "m52_generic": "m52" + "_" + "x" * 28,
+        "ghp_classic": "ghp" + "_" + "a" * 24,
+        "github_pat_fine": "github_pat" + "_" + "b" * 24,
+        "gho_oauth": "gho" + "_" + "c" * 24,
+        "tskey_auth": "tskey-" + "auth-" + "tok98765",
+        "google_api_key": "AIza" + "A" * 35,
+        "openai_sk": "sk" + "-" + "a" * 24,
+        "private_key_hdr": "-----BEGIN " + "RSA " + "PRIVATE KEY-----",
+    }
+
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+
+        # (a) Allowlisted identifiers pass both scanners
+        clean = td_p / "clean.txt"
+        clean.write_text(f"env = {allow_sim}\nenv = {allow_stm}\n", encoding="utf-8")
+        gsc._scan_for_secrets("clean.txt", clean)
+        assert pf.scan_file_for_secrets(clean, "clean.txt") == []
+
+        # (b) Every synthetic secret is blocked without leaking the secret in error text
+        for name, secret in synthetic_secrets.items():
+            fp = td_p / f"{name}.txt"
+            fp.write_text(f"token = {secret}\n", encoding="utf-8")
+
+            raised_msg = None
+            try:
+                gsc._scan_for_secrets(fp.name, fp)
+            except RuntimeError as exc:
+                raised_msg = str(exc)
+            assert raised_msg is not None, f"git_stage_commit missed synthetic secret '{name}'"
+            assert secret not in raised_msg, f"git_stage_commit leaked secret '{name}' in error message"
+
+            hits = pf.scan_file_for_secrets(fp, fp.name)
+            assert hits, f"preflight missed synthetic secret '{name}'"
+            joined = "\n".join(hits)
+            assert secret not in joined, f"preflight leaked secret '{name}' in error message"
+
+        # (c) Allowlisted identifier followed by a real secret in the same file (finditer guard)
+        co_secret = "m52" + "_" + "z" * 26
+        co_fp = td_p / "cooccur.txt"
+        co_fp.write_text(f"{allow_sim}\n{co_secret}\n", encoding="utf-8")
+        try:
+            gsc._scan_for_secrets("cooccur.txt", co_fp)
+            raise AssertionError("git_stage_commit stopped after allowlisted match")
+        except RuntimeError as exc:
+            assert co_secret not in str(exc)
+        co_hits = pf.scan_file_for_secrets(co_fp, "cooccur.txt")
+        assert co_hits and co_secret not in "\n".join(co_hits)
+
+        # (d) Forbidden filenames vs allowed example
+        for bad in (".env", ".env.colab", ".env.local", "cert.pem", "priv.key", "ts_authkey.txt"):
+            assert pf._is_forbidden_secret_file(bad), f"preflight allowed forbidden file {bad}"
+            assert gsc._is_denied(bad), f"git_stage_commit allowed forbidden file {bad}"
+        for good in (".env.colab.example", "README.md"):
+            assert not pf._is_forbidden_secret_file(good), f"preflight denied {good}"
+            assert not gsc._is_denied(good), f"git_stage_commit denied {good}"
+
+        zt_root = td_p / "zt_repo"
+        zt_root.mkdir()
+        (zt_root / ".env.colab").write_text("X=1\n", encoding="utf-8")
+        zt_res = pf.check_zero_trust_secrets(zt_root)
+        assert zt_res["status"] == "FAIL", "check_zero_trust_secrets missed .env.colab"
+
+    print("[PASS] C4-T5: exact Zero-Trust allowlist & 9 synthetic secret patterns blocked (no leak)")
+
+
+def test_c4_t6_koeo_checklist_doc_completeness() -> None:
+    import hashlib
+    import tempfile
+    import scripts.preflight_car_check as pf
+
+    doc_path = ROOT_DIR / pf.KOEO_DOC_REL
+    assert doc_path.is_file()
+    res = pf.check_koeo_checklist_doc(ROOT_DIR)
+    assert res["status"] == "PASS", f"KOEO checklist check failed: {res}"
+
+    txt = doc_path.read_text(encoding="utf-8")
+    for phase in range(7):
+        assert f"FASE {phase}" in txt, f"Missing FASE {phase} in KOEO checklist"
+
+    hex_sha = hashlib.sha256((ROOT_DIR / "dist" / pf.HEX_FILENAME).read_bytes()).hexdigest()
+    for required in (
+        "bobinas COP",
+        "#18",
+        "2025.01.7",
+        "ochBlockSize = 134",
+        "TPS 240/45",
+        "Baro 91/92",
+        "60-2",
+        "100 °C",
+        "103 °C",
+        "auto_burn = False",
+        "pinFan = 47",
+        hex_sha,
+    ):
+        assert required in txt, f"Missing '{required}' in {pf.KOEO_DOC_REL}"
+
+    # Negative: missing critical marker fails check_koeo_checklist_doc
+    with tempfile.TemporaryDirectory() as td:
+        td_doc = Path(td) / pf.KOEO_DOC_REL
+        td_doc.parent.mkdir(parents=True, exist_ok=True)
+        td_doc.write_text(txt.replace("#18", "FUSE_REMOVED"), encoding="utf-8")
+        bad_res = pf.check_koeo_checklist_doc(Path(td))
+        assert bad_res["status"] == "FAIL", "KOEO checklist check accepted doc missing #18"
+
+    print("[PASS] C4-T6: docs/KOEO_ZERO_STIM_CHECKLIST.md completeness & negative check")
+
+
 if __name__ == "__main__":
     test_safety_alerts_and_cutoff_suppression()
     test_crc32_ram_clamp_snapshot_undo_and_manual_burn()
@@ -5438,4 +6059,10 @@ if __name__ == "__main__":
     test_c2_t4_security_xss_burn_and_zero_trust()
     test_c2_t5_js_syntax_and_runtime_smoke()
     test_c2_t6_e2e_api_status_and_frontend_contract()
+    test_c4_t1_hex_manifest_mirrors_and_sram_baseline()
+    test_c4_t2_patch_roundtrip_and_upstream_cleanliness()
+    test_c4_t3_preflight_cli_positive_and_koeo_print()
+    test_c4_t4_preflight_fail_closed_negatives()
+    test_c4_t5_zero_trust_allowlist_and_secret_blocking()
+    test_c4_t6_koeo_checklist_doc_completeness()
     print("\nALL PHASE 2+ MULTI-TABLE CO-PILOT SUITE TESTS PASSED!")
