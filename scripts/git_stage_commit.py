@@ -161,6 +161,17 @@ def cmd_log(max_entries: int = 10) -> int:
     return 0
 
 
+def cmd_push(remote: str = "origin", branch: str = "main") -> int:
+    repo = Repo(str(ROOT_DIR))
+    cfg = repo.get_config()
+    url = cfg.get((b"remote", remote.encode("utf-8")), b"url").decode("utf-8")
+    refspec = f"refs/heads/{branch}:refs/heads/{branch}".encode("utf-8")
+    res = porcelain.push(repo, remote_location=url, refspecs=[refspec])
+    head_sha = repo.refs[f"refs/heads/{branch}".encode("utf-8")].decode("ascii")[:8]
+    print(f"[OK] Pushed {branch} ({head_sha}) -> {url}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Pure-Python Dulwich Git helper")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -170,6 +181,9 @@ def main() -> int:
     c_p.add_argument("paths", nargs="*")
     sub.add_parser("status")
     sub.add_parser("log")
+    p_p = sub.add_parser("push")
+    p_p.add_argument("--remote", default="origin")
+    p_p.add_argument("--branch", default="main")
     args = parser.parse_args()
 
     if args.cmd == "init":
@@ -180,6 +194,8 @@ def main() -> int:
         return cmd_status()
     if args.cmd == "log":
         return cmd_log()
+    if args.cmd == "push":
+        return cmd_push(args.remote, args.branch)
     return 1
 
 
