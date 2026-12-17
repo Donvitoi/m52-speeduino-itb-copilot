@@ -91,6 +91,7 @@ class M52AdvStateC(ctypes.Structure):
         ("statusFlags", ctypes.c_uint8),
         ("tpsFaultCounter", ctypes.c_uint8),
         ("revHardLatched", ctypes.c_uint8),
+        ("xtauRemNum", ctypes.c_int16),
     ]
 
 
