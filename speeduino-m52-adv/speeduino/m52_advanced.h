@@ -45,6 +45,13 @@
 #define M52_CT_CLT_MAX_C       130        // CLT plausibility ceiling used by the charge-temp blend (deg C)
 #define M52_CT_MAX_RISE_C      30         // max charge-temp rise above IAT (deg C) at load <= 70 %
 
+// Catalyst interlock: "Spark Only" (fuel still injected, burns in the catalyst) is never executed by this fork.
+#define M52_PROTECT_CUT_IGN    1U         // must equal PROTECT_CUT_IGN  (globals.h)
+#define M52_PROTECT_CUT_FUEL   2U         // must equal PROTECT_CUT_FUEL (globals.h)
+static inline uint8_t m52CatalystSafeProtectType(uint8_t protectType) {
+  return (protectType == M52_PROTECT_CUT_IGN) ? (uint8_t)M52_PROTECT_CUT_FUEL : protectType;
+}
+
 /**
  * Exact 94-byte parameter block placed at offset 106 inside struct config15.
  * Uses strictly 8-bit fields -> identical packing on 8-bit AVR and 32-bit ARM STM32.

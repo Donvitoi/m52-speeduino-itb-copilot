@@ -3206,6 +3206,778 @@ static void runW05ChargeTempSuite() {
   testW5AvrParityPoints();
 }
 
+// =============================================================================================
+// w06_rev_limiter_catalyst suite -- docs/specs/w06_rev_limiter_catalyst.md section 7.1 (W6-T1..T8)
+// =============================================================================================
+// Host model of checkRevLimit() (engineProtection.cpp), of the soft limiter timer
+// (corrections.cpp correctionSoftRevLimit) and of the Full / Rolling cut block of the main loop
+// (speeduino.ino), fed by the REAL m52EvalHardRevCut / m52GetEffectiveSoftRevLim / m52RevHystEnabled /
+// m52CatalystSafeProtectType. testW6SourceGuards() pins the production text to this model.
+
+enum { kProtOff = 0, kProtIgn = 1, kProtFuel = 2, kProtBoth = 3 };          // PROTECT_CUT_*
+enum { kRevNone = 0, kRevFixed = 1, kRevCoolant = 2 };                        // HARD_REV_*
+enum { kCutFull = 0, kCutRolling = 1 };                                       // HARD_CUT_*
+enum { kVarUpstream = 0, kVarHead = 1, kVarW06 = 2 };                         // #else / HEAD 8b61102 fork / this wave
+
+struct M52RevPages {
+  uint8_t engineProtectType;
+  uint8_t hardRevMode;
+  uint8_t hardCutType;
+  uint8_t SoftRevLim;            // RPM / 100
+  uint8_t HardRevLim;            // RPM / 100
+  uint8_t SoftLimMax;            // 0.1 s
+  uint8_t SoftLimRetard;         // deg (relative mode)
+  uint8_t coolantLimit;          // table2D_getValue(&coolantProtectTable, ...)
+  uint8_t engineProtectMaxRPM;   // RPM / 100
+  uint8_t lnchHardLim;           // RPM / 100
+  uint8_t StgCycles;
+  int8_t  rollingDelta0;         // rollingProtRPMDelta[0] (RPM / 10, negative)
+  uint8_t rollingCutPercent;     // rollingCutTable lookup below the limit
+  bool    nonSequential4Stroke;  // revolutionsToCut == 4 (wasted COP 6+3)
+};
+
+struct M52RevSim {
+  uint8_t  softLimitTime;
+  bool     hrdlim;               // BIT_STATUS2_HRDLIM
+  bool     sftlim;               // BIT_STATUS2_SFTLIM
+  bool     protRpm;              // ENGINE_PROTECT_BIT_RPM
+  bool     protCoolant;          // ENGINE_PROTECT_BIT_COOLANT
+  uint8_t  fuelChannelsOn;
+  uint8_t  ignitionChannelsOn;
+  uint8_t  ignitionChannelsPending;
+  uint32_t startRevolutions;
+  uint32_t rollingCutLastRev;
+  uint32_t rnd;
+};
+
+struct M52RevInputs {
+  uint16_t rpm;
+  bool     tick10Hz;
+  bool     protectLimitActive;   // checkBoostLimit() || checkOilPressureLimit() || checkAFRLimit()
+  bool     launchingHard;
+  bool     flatShiftingHard;
+  uint16_t clutchEngagedRPM;
+};
+
+static M52RevPages makeTuneRevPages() {       // all project tunes
+  M52RevPages pg;
+  std::memset(&pg, 0, sizeof(pg));
+  pg.engineProtectType = kProtFuel;
+  pg.hardRevMode = kRevFixed;
+  pg.hardCutType = kCutFull;
+  pg.SoftRevLim = 66U;
+  pg.HardRevLim = 68U;
+  pg.SoftLimMax = 10U;
+  pg.SoftLimRetard = 6U;
+  pg.coolantLimit = 255U;
+  pg.engineProtectMaxRPM = 16U;
+  pg.lnchHardLim = 40U;
+  pg.StgCycles = 0U;
+  pg.rollingDelta0 = -30;
+  pg.rollingCutPercent = 50U;
+  pg.nonSequential4Stroke = true;
+  return pg;
+}
+
+static void revSimInit(M52RevSim &sim) {
+  std::memset(&sim, 0, sizeof(sim));
+  sim.fuelChannelsOn = 0xFFU;
+  sim.ignitionChannelsOn = 0xFFU;
+  sim.startRevolutions = 100U;
+  sim.rnd = 0x52D10001UL;
+}
+
+static uint8_t simRandom1to100(M52RevSim &sim) {
+  sim.rnd = sim.rnd * 1664525UL + 1013904223UL;
+  return (uint8_t)(1U + ((sim.rnd >> 16) % 100U));
+}
+
+// correctionSoftRevLimit(): returns the ignition advance after the soft limiter.
+static int simSoftRevLimit(const struct m52_adv_config_t *cfg, const M52RevPages &pg, M52RevSim &sim,
+                           const M52RevInputs &in, int advance, int variant) {
+  sim.sftlim = false;
+  bool enabled;
+  bool atLimit;
+  if (variant == kVarUpstream) {
+    enabled = (pg.engineProtectType == kProtIgn) || (pg.engineProtectType == kProtBoth);
+    atLimit = ((uint8_t)(in.rpm / 100U) >= pg.SoftRevLim);
+  } else {
+    enabled = (pg.engineProtectType == kProtIgn) || (pg.engineProtectType == kProtBoth) ||
+              (m52RevHystEnabled(cfg) && (pg.engineProtectType == kProtFuel));
+    atLimit = (in.rpm >= m52GetEffectiveSoftRevLim(cfg, (uint16_t)((uint16_t)pg.SoftRevLim * 100U)));
+  }
+  if (enabled) {
+    if (atLimit) {
+      sim.sftlim = true;
+      if (sim.softLimitTime < pg.SoftLimMax) {
+        advance -= (int)pg.SoftLimRetard;                 // SOFT_LIMIT_RELATIVE
+        if (in.tick10Hz) { sim.softLimitTime++; }
+      }
+    } else if (in.tick10Hz) {
+      sim.softLimitTime = 0U;
+    }
+  }
+  return advance;
+}
+
+// checkRevLimit(): returns currentLimitRPM (RPM / 100), sets HRDLIM / protect bits.
+static uint8_t simCheckRevLimit(const struct m52_adv_config_t *cfg, const M52RevPages &pg, M52RevSim &sim,
+                                uint16_t rpm, int variant) {
+  uint8_t currentLimitRPM = 255U;
+  const uint8_t rpmDiv100 = (uint8_t)(rpm / 100U);
+  sim.protRpm = false;
+  sim.hrdlim = false;
+  sim.protCoolant = false;
+  if (pg.engineProtectType != kProtOff) {
+    if (pg.hardRevMode == kRevFixed) {
+      currentLimitRPM = pg.HardRevLim;
+      bool cut;
+      if (variant == kVarUpstream) {
+        cut = (rpmDiv100 >= pg.HardRevLim) || ((sim.softLimitTime > pg.SoftLimMax) && (rpmDiv100 >= pg.SoftRevLim));
+      } else {
+        const uint16_t hardLimRpm = (uint16_t)((uint16_t)pg.HardRevLim * 100U);
+        const uint16_t effSoftLimRpm = m52GetEffectiveSoftRevLim(cfg, (uint16_t)((uint16_t)pg.SoftRevLim * 100U));
+        const bool m52Timeout = (pg.SoftLimMax > 0U) && (sim.softLimitTime >= pg.SoftLimMax) && (rpm >= effSoftLimRpm);
+        if (variant == kVarHead) {
+          cut = m52EvalHardRevCut(cfg, rpm, hardLimRpm) || m52Timeout;
+        } else {
+          cut = m52EvalHardRevCut(cfg, rpm, hardLimRpm) ||
+                (m52RevHystEnabled(cfg) ? m52Timeout
+                                        : ((sim.softLimitTime > pg.SoftLimMax) && (rpmDiv100 >= pg.SoftRevLim)));
+        }
+      }
+      if (cut) { sim.hrdlim = true; sim.protRpm = true; }
+      else { sim.hrdlim = false; }
+    } else if (pg.hardRevMode == kRevCoolant) {
+      currentLimitRPM = pg.coolantLimit;
+      bool cut;
+      if (variant == kVarUpstream) {
+        cut = (rpmDiv100 > currentLimitRPM);
+      } else if (variant == kVarHead) {
+        cut = m52EvalHardRevCut(cfg, rpm, (uint16_t)((uint16_t)currentLimitRPM * 100U));
+      } else {
+        const uint16_t m52CoolLimRpm = m52RevHystEnabled(cfg) ? (uint16_t)((uint16_t)currentLimitRPM * 100U)
+                                                              : (uint16_t)(((uint16_t)currentLimitRPM + 1U) * 100U);
+        cut = m52EvalHardRevCut(cfg, rpm, m52CoolLimRpm);
+      }
+      if (cut) { sim.protCoolant = true; sim.hrdlim = true; sim.protRpm = true; }
+    }
+  }
+  return currentLimitRPM;
+}
+
+// Main-loop block: maxAllowedRPM chain, Full / Rolling cut, release. Returns true when a cut branch ran.
+static bool simCutBlock(const struct m52_adv_config_t *cfg, const M52RevPages &pg, M52RevSim &sim,
+                        const M52RevInputs &in, int variant) {
+  const uint16_t rpm = in.rpm;
+  uint16_t maxAllowedRPM = simCheckRevLimit(cfg, pg, sim, rpm, variant);
+  const bool protectActive = in.protectLimitActive && ((uint8_t)(rpm / 100U) > pg.engineProtectMaxRPM);   // checkEngineProtect()
+  if (protectActive && (pg.engineProtectMaxRPM < maxAllowedRPM)) { maxAllowedRPM = pg.engineProtectMaxRPM; }
+  if (in.launchingHard && (pg.lnchHardLim < maxAllowedRPM)) { maxAllowedRPM = pg.lnchHardLim; }
+  maxAllowedRPM = (uint16_t)(maxAllowedRPM * 100U);
+  if (in.flatShiftingHard && (in.clutchEngagedRPM < maxAllowedRPM)) { maxAllowedRPM = in.clutchEngagedRPM; }
+
+  bool fullCut;
+  if (variant == kVarUpstream)   { fullCut = (pg.hardCutType == kCutFull) && (rpm > maxAllowedRPM); }
+  else if (variant == kVarHead)  { fullCut = (pg.hardCutType == kCutFull) && ((rpm > maxAllowedRPM) || sim.hrdlim); }
+  else                           { fullCut = (pg.hardCutType == kCutFull) &&
+                                             ((rpm > maxAllowedRPM) || (m52RevHystEnabled(cfg) && sim.hrdlim)); }
+  const uint8_t switchType = (variant == kVarW06) ? m52CatalystSafeProtectType(pg.engineProtectType) : pg.engineProtectType;
+
+  if (fullCut) {
+    switch (switchType) {
+      case kProtOff:  sim.ignitionChannelsOn = 0xFFU; sim.fuelChannelsOn = 0xFFU; break;
+      case kProtIgn:  sim.ignitionChannelsOn = 0U; break;
+      case kProtFuel: sim.fuelChannelsOn = 0U; break;
+      case kProtBoth: sim.ignitionChannelsOn = 0U; sim.fuelChannelsOn = 0U; break;
+      default:        sim.ignitionChannelsOn = 0U; sim.fuelChannelsOn = 0U; break;
+    }
+    return true;
+  }
+  if ((pg.hardCutType == kCutRolling) && ((int32_t)rpm > ((int32_t)maxAllowedRPM + ((int32_t)pg.rollingDelta0 * 10)))) {
+    const uint8_t revolutionsToCut = pg.nonSequential4Stroke ? (uint8_t)4U : (uint8_t)2U;
+    if (sim.rollingCutLastRev == 0U) { sim.rollingCutLastRev = sim.startRevolutions; }
+    if ((sim.startRevolutions >= (sim.rollingCutLastRev + revolutionsToCut)) || (rpm > maxAllowedRPM)) {
+      const int16_t rpmDelta = (int16_t)(rpm - maxAllowedRPM);
+      const uint8_t cutPercent = (rpmDelta >= 0) ? (uint8_t)100U : pg.rollingCutPercent;
+      for (uint8_t x = 0U; x < 6U; x++) {                               // max(maxIgnOutputs 3, maxInjOutputs 6)
+        if ((cutPercent == 100U) || (simRandom1to100(sim) < cutPercent)) {
+          switch (switchType) {
+            case kProtOff:  sim.ignitionChannelsOn = 0xFFU; sim.fuelChannelsOn = 0xFFU; break;
+            case kProtIgn:  sim.ignitionChannelsOn = (uint8_t)(sim.ignitionChannelsOn & (uint8_t)(~(1U << x))); break;
+            case kProtFuel: sim.fuelChannelsOn = (uint8_t)(sim.fuelChannelsOn & (uint8_t)(~(1U << x))); break;
+            default:        sim.ignitionChannelsOn = (uint8_t)(sim.ignitionChannelsOn & (uint8_t)(~(1U << x)));
+                            sim.fuelChannelsOn = (uint8_t)(sim.fuelChannelsOn & (uint8_t)(~(1U << x))); break;
+          }
+        } else {
+          if ((revolutionsToCut == 4U) && ((sim.fuelChannelsOn & (1U << x)) == 0U) && (pg.engineProtectType == kProtBoth)) {
+            sim.ignitionChannelsPending = (uint8_t)(sim.ignitionChannelsPending | (1U << x));
+          } else {
+            sim.ignitionChannelsOn = (uint8_t)(sim.ignitionChannelsOn | (1U << x));
+          }
+          sim.fuelChannelsOn = (uint8_t)(sim.fuelChannelsOn | (1U << x));
+        }
+      }
+      sim.rollingCutLastRev = sim.startRevolutions;
+    }
+    if ((sim.ignitionChannelsPending > 0U) && (sim.startRevolutions >= (sim.rollingCutLastRev + 2U))) {
+      sim.ignitionChannelsOn = sim.fuelChannelsOn;
+      sim.ignitionChannelsPending = 0U;
+    }
+    return true;
+  }
+  if (sim.startRevolutions >= pg.StgCycles) {
+    sim.ignitionChannelsOn = 0xFFU;
+    sim.fuelChannelsOn = 0xFFU;
+  }
+  return false;
+}
+
+// One main-loop iteration with sync and RPM > 0: ignition corrections first, then the limiter / cut block.
+static int revSimLoop(const struct m52_adv_config_t *cfg, const M52RevPages &pg, M52RevSim &sim,
+                      const M52RevInputs &in, int variant, bool *cutBranch) {
+  const int advance = simSoftRevLimit(cfg, pg, sim, in, 20, variant);
+  const bool cut = simCutBlock(cfg, pg, sim, in, variant);
+  if (cutBranch != NULL) { *cutBranch = cut; }
+  sim.startRevolutions++;
+  return advance;
+}
+
+static M52RevInputs revIn(uint16_t rpm, bool tick) {
+  M52RevInputs in;
+  std::memset(&in, 0, sizeof(in));
+  in.rpm = rpm;
+  in.tick10Hz = tick;
+  return in;
+}
+
+// --- W6-T1: RPM sweep with the tune configuration (Soft 6650 / Hard 6800 / Hyst 120, Fuel Only) ----
+static void testW6TuneSweep() {
+  const struct m52_adv_config_t cfg = makeDefaultM52Cfg();       // Bit 7 on, +50 rpm fine, 120 rpm hysteresis
+  const M52RevPages pg = makeTuneRevPages();
+  M52_REQUIRE(m52GetEffectiveSoftRevLim(&cfg, 6600U) == 6650U && m52RevHystEnabled(&cfg));
+
+  // (a) fast sweep 0 -> 7200 -> 0 (10 rpm per loop, 1 rpm steps around the release point)
+  m52AdvInit();
+  M52RevSim sim;
+  revSimInit(sim);
+  bool latched = false;
+  uint32_t loops = 0U;
+  uint32_t cutLoops = 0U;
+  int rpm = 10;
+  int dir = 10;
+  while (rpm > 0) {
+    const M52RevInputs in = revIn((uint16_t)rpm, (loops % 100U) == 99U);
+    const uint8_t timeBefore = sim.softLimitTime;
+    const int advance = revSimLoop(&cfg, pg, sim, in, kVarW06, NULL);
+    if (rpm >= 6800) { latched = true; }
+    if (rpm <= 6680) { latched = false; }
+    const bool timeout = (sim.softLimitTime >= 10U) && (rpm >= 6650);
+    M52_REQUIRE((sim.fuelChannelsOn == 0U) == (latched || timeout));           // W6-I2
+    M52_REQUIRE(sim.fuelChannelsOn == 0U || sim.fuelChannelsOn == 0xFFU);
+    M52_REQUIRE(sim.ignitionChannelsOn == 0xFFU);                              // spark never cut (Fuel Only)
+    M52_REQUIRE(sim.sftlim == (rpm >= 6650));
+    M52_REQUIRE((advance == 14) == ((rpm >= 6650) && (timeBefore < 10U)));     // 6 deg soft retard, <= 1 s
+    M52_REQUIRE(sim.hrdlim == (latched || timeout));
+    if (sim.fuelChannelsOn == 0U) { cutLoops++; }
+    loops++;
+    if ((dir > 0) && (rpm >= 7200)) { dir = -10; }
+    if (dir < 0) { dir = ((rpm <= 6700) && (rpm > 6660)) ? -1 : -10; }
+    rpm += dir;
+  }
+  M52_REQUIRE(cutLoops > 80U && sim.fuelChannelsOn == 0xFFU && !latched);
+
+  // Exact latch / release points: 6799 no cut, 6800 cut, 6681 still cut, 6680 released.
+  static const uint16_t seq[8] = { 6790U, 6799U, 6800U, 6750U, 6690U, 6681U, 6680U, 6679U };
+  static const bool expectCut[8] = { false, false, true, true, true, true, false, false };
+  m52AdvInit();
+  revSimInit(sim);
+  for (int i = 0; i < 8; i++) {
+    (void)revSimLoop(&cfg, pg, sim, revIn(seq[i], false), kVarW06, NULL);
+    M52_REQUIRE((sim.fuelChannelsOn == 0U) == expectCut[i]);
+    M52_REQUIRE(sim.ignitionChannelsOn == 0xFFU);
+  }
+
+  // (b) soft-limit timeout: hold 6700 rpm -> 6 deg retard for 10 ticks (1 s), then fuel cut while >= 6650.
+  m52AdvInit();
+  revSimInit(sim);
+  uint32_t ticks = 0U;
+  for (uint32_t i = 0; i < 3000U; i++) {
+    const bool tick = ((i % 100U) == 99U);
+    const uint8_t timeBefore = sim.softLimitTime;
+    const int advance = revSimLoop(&cfg, pg, sim, revIn(6700U, tick), kVarW06, NULL);
+    if (tick && (ticks < 10U)) { ticks++; }
+    M52_REQUIRE(sim.softLimitTime == (uint8_t)ticks);
+    M52_REQUIRE((advance == 14) == (timeBefore < 10U));
+    M52_REQUIRE((sim.fuelChannelsOn == 0U) == (sim.softLimitTime >= 10U));     // cut starts in the loop of the 10th tick
+    M52_REQUIRE(sim.ignitionChannelsOn == 0xFFU);
+  }
+  (void)revSimLoop(&cfg, pg, sim, revIn(6649U, false), kVarW06, NULL);         // below 6650: fuel back at once (R3)
+  M52_REQUIRE(sim.fuelChannelsOn == 0xFFU && sim.softLimitTime == 10U);
+  (void)revSimLoop(&cfg, pg, sim, revIn(6649U, true), kVarW06, NULL);          // timer reset on the next 10 Hz tick
+  M52_REQUIRE(sim.softLimitTime == 0U);
+  std::cout << "[PASS] w06 W6-T1: tune sweep -- soft retard >= 6650 for <= 1 s, fuel cut after 10 ticks, latch >= 6800, release exactly at 6680, spark never cut.\n";
+}
+
+// --- W6-T2 (R1): catalyst interlock across protect types, cut types and cut sources ----------------
+struct M52RevTrace {
+  uint8_t fuel[1200];
+  uint8_t ign[1200];
+  uint8_t pending[1200];
+  bool    hrdlim[1200];
+  uint8_t softTime[1200];
+  int     loops;
+  bool    anyFuelCut;
+  bool    anyIgnCut;
+  bool    ignCutWithFuelOn;       // an ignition channel off while its fuel channel is on (raw fuel to the catalyst)
+};
+
+static void runRevScenario(const struct m52_adv_config_t *cfg, M52RevPages pg, int source, int variant, M52RevTrace &tr) {
+  M52RevInputs in = revIn(0U, false);
+  int lo = 6000;
+  int hi = 7100;
+  if (source == 1) { pg.hardRevMode = kRevCoolant; pg.coolantLimit = 50U; lo = 4500; hi = 5300; }      // CLT-based limit
+  if (source == 2) { in.launchingHard = true; lo = 3500; hi = 4300; }                                   // launch (4000)
+  if (source == 3) { in.flatShiftingHard = true; in.clutchEngagedRPM = 5000U; lo = 4500; hi = 5400; }   // flat shift
+  if (source == 4) { in.protectLimitActive = true; lo = 1000; hi = 2200; }                              // oil / AFR / boost (1600)
+  m52AdvInit();
+  M52RevSim sim;
+  revSimInit(sim);
+  std::memset(&tr, 0, sizeof(tr));
+  int rpm = lo;
+  int dir = 5;
+  for (int i = 0; i < 1200; i++) {
+    in.rpm = (uint16_t)rpm;
+    in.tick10Hz = ((i % 50) == 49);
+    const M52RevSim before = sim;
+    (void)revSimLoop(cfg, pg, sim, in, variant, NULL);
+    tr.fuel[i] = sim.fuelChannelsOn; tr.ign[i] = sim.ignitionChannelsOn; tr.pending[i] = sim.ignitionChannelsPending;
+    tr.hrdlim[i] = sim.hrdlim; tr.softTime[i] = sim.softLimitTime;
+    if ((sim.fuelChannelsOn & 0x3FU) != 0x3FU) { tr.anyFuelCut = true; }
+    if ((sim.ignitionChannelsOn & 0x3FU) != 0x3FU) { tr.anyIgnCut = true; }
+    if (((uint8_t)(~sim.ignitionChannelsOn) & sim.fuelChannelsOn & 0x3FU) != 0U) { tr.ignCutWithFuelOn = true; }
+    if (variant == kVarW06) {
+      // W6-I1: an ignition channel is never switched off while its fuel channel stays on.
+      const uint8_t ignLost = (uint8_t)(before.ignitionChannelsOn & (uint8_t)(~sim.ignitionChannelsOn));
+      M52_REQUIRE((ignLost & sim.fuelChannelsOn) == 0U);
+      if (pg.engineProtectType != kProtBoth) { M52_REQUIRE(ignLost == 0U && sim.ignitionChannelsOn == 0xFFU); }
+    }
+    rpm += dir;
+    if (rpm >= hi) { dir = -5; }
+    if (rpm <= lo) { dir = 5; }
+  }
+  tr.loops = 1200;
+}
+
+static void testW6CatalystInterlock() {
+  // W6-T6: only "Spark Only" (1) is remapped, to "Fuel Only" (2).
+  for (int t = 0; t <= 255; t++) {
+    M52_REQUIRE(m52CatalystSafeProtectType((uint8_t)t) == ((t == 1) ? 2U : (uint8_t)t));
+  }
+  M52_REQUIRE(M52_PROTECT_CUT_IGN == (unsigned)kProtIgn && M52_PROTECT_CUT_FUEL == (unsigned)kProtFuel);
+
+  const struct m52_adv_config_t on = makeDefaultM52Cfg();
+  struct m52_adv_config_t off = on;
+  off.m52AdvFlags = (uint8_t)(off.m52AdvFlags & (uint8_t)(~M52_FLAG_REV_HYST));
+  static M52RevTrace spark;
+  static M52RevTrace fuel;
+  static M52RevTrace other;
+  uint32_t headSparkRawFuel = 0U;
+  bool bothRollingPendingWindow = false;
+
+  for (int bit7 = 0; bit7 < 2; bit7++) {
+    const struct m52_adv_config_t *cfg = (bit7 != 0) ? &on : &off;
+    for (int cutType = kCutFull; cutType <= kCutRolling; cutType++) {
+      for (int nonSeq = 0; nonSeq < 2; nonSeq++) {
+        for (int source = 0; source < 5; source++) {
+          M52RevPages pg = makeTuneRevPages();
+          pg.hardCutType = (uint8_t)cutType;
+          pg.nonSequential4Stroke = (nonSeq != 0);
+
+          // "Spark Only" executes exactly as "Fuel Only": injectors cut, coils keep firing.
+          pg.engineProtectType = kProtIgn;
+          runRevScenario(cfg, pg, source, kVarW06, spark);
+          pg.engineProtectType = kProtFuel;
+          runRevScenario(cfg, pg, source, kVarW06, fuel);
+          M52_REQUIRE(std::memcmp(spark.fuel, fuel.fuel, sizeof(fuel.fuel)) == 0);
+          M52_REQUIRE(std::memcmp(spark.ign, fuel.ign, sizeof(fuel.ign)) == 0);
+          M52_REQUIRE(std::memcmp(spark.pending, fuel.pending, sizeof(fuel.pending)) == 0);
+          M52_REQUIRE(std::memcmp(spark.hrdlim, fuel.hrdlim, sizeof(fuel.hrdlim)) == 0);
+          if (bit7 != 0) { M52_REQUIRE(std::memcmp(spark.softTime, fuel.softTime, sizeof(fuel.softTime)) == 0); }
+          M52_REQUIRE(spark.anyFuelCut && !spark.anyIgnCut && !spark.ignCutWithFuelOn);     // the cut really happened
+          M52_REQUIRE(fuel.anyFuelCut && !fuel.anyIgnCut);
+
+          // HEAD 8b61102 executed "Spark Only" literally: coils off, injectors on (documents R1).
+          pg.engineProtectType = kProtIgn;
+          runRevScenario(cfg, pg, source, kVarHead, other);
+          M52_REQUIRE(other.anyIgnCut && other.ignCutWithFuelOn && !other.anyFuelCut);
+          headSparkRawFuel++;
+
+          // "Off": never any cut. "Both": coils and injectors go off together.
+          pg.engineProtectType = kProtOff;
+          runRevScenario(cfg, pg, source, kVarW06, other);
+          if (source <= 1) { M52_REQUIRE(!other.anyFuelCut && !other.anyIgnCut); }             // rev / CLT limits disabled
+          M52_REQUIRE(!other.anyIgnCut);
+          pg.engineProtectType = kProtBoth;
+          runRevScenario(cfg, pg, source, kVarW06, other);
+          M52_REQUIRE(other.anyFuelCut && other.anyIgnCut);
+          if (cutType == kCutFull) { M52_REQUIRE(!other.ignCutWithFuelOn); }
+          if ((cutType == kCutRolling) && (nonSeq != 0) && other.ignCutWithFuelOn) { bothRollingPendingWindow = true; }
+        }
+      }
+    }
+  }
+  M52_REQUIRE(headSparkRawFuel == 40U);
+  // Known upstream behaviour OUTSIDE this wave (not used by the tunes: they are Full + Fuel Only):
+  // "Both" + Rolling on a non-sequential 4-stroke re-enables fuel one cycle before the spark
+  // (ignitionChannelsPending), i.e. unburnt fuel reaches the exhaust. Kept visible here on purpose.
+  M52_REQUIRE(bothRollingPendingWindow);
+  std::cout << "[PASS] w06 W6-T2/T6 (R1): \"Spark Only\" runs exactly as \"Fuel Only\" for rev / CLT / launch / flat-shift / protect cuts (Full + Rolling); "
+               "spark is never cut without fuel.\n";
+}
+
+// --- W6-T3 / W6-T4: bypass == upstream 202501.7, Bit 7 on == HEAD 8b61102 ---------------------------
+struct M52RevDecision {
+  bool    hrdlim;
+  bool    protRpm;
+  bool    protCoolant;
+  bool    cutBranch;
+  uint8_t fuel;
+  uint8_t ign;
+};
+
+static M52RevDecision revDecide(const struct m52_adv_config_t *cfg, const M52RevPages &pg, uint8_t softLimitTime,
+                                uint16_t rpm, int variant) {
+  M52RevSim sim;
+  revSimInit(sim);
+  sim.softLimitTime = softLimitTime;
+  M52RevDecision d;
+  d.cutBranch = simCutBlock(cfg, pg, sim, revIn(rpm, false), variant);
+  d.hrdlim = sim.hrdlim; d.protRpm = sim.protRpm; d.protCoolant = sim.protCoolant;
+  d.fuel = sim.fuelChannelsOn; d.ign = sim.ignitionChannelsOn;
+  return d;
+}
+
+static bool revDecisionEqual(const M52RevDecision &a, const M52RevDecision &b) {
+  return (a.hrdlim == b.hrdlim) && (a.protRpm == b.protRpm) && (a.protCoolant == b.protCoolant) &&
+         (a.cutBranch == b.cutBranch) && (a.fuel == b.fuel) && (a.ign == b.ign);
+}
+
+static void testW6BypassAndHeadEquivalence() {
+  struct m52_adv_config_t zeroCfg;
+  std::memset(&zeroCfg, 0x00, sizeof(zeroCfg));
+  struct m52_adv_config_t ffCfg;
+  std::memset(&ffCfg, 0xFF, sizeof(ffCfg));
+  struct m52_adv_config_t bit7Off = makeDefaultM52Cfg();
+  bit7Off.m52AdvFlags = (uint8_t)(bit7Off.m52AdvFlags & (uint8_t)(~M52_FLAG_REV_HYST));
+  const struct m52_adv_config_t bit7On = makeDefaultM52Cfg();
+  const struct m52_adv_config_t *bypass[4] = { &bit7Off, &zeroCfg, &ffCfg, NULL };
+  static const uint8_t softTimesFull[9] = { 0U, 1U, 9U, 10U, 11U, 100U, 101U, 254U, 255U };
+  static const uint8_t softTimesFast[6] = { 0U, 1U, 9U, 10U, 11U, 255U, };
+  // Default: every 100-rpm bucket of 0..25 500 + all edges around the configured limits (soft, soft + 50,
+  // hard, hard - 120, CLT limit). M52_FULL_GRID=1 sweeps all three edges of every bucket (literal spec grid).
+  const char *fullEnv = std::getenv("M52_FULL_GRID");
+  const bool fullGrid = (fullEnv != NULL) && (fullEnv[0] == '1');
+  const uint8_t *softTimes = fullGrid ? softTimesFull : softTimesFast;
+  const int nSoftTimes = fullGrid ? 9 : 6;
+  static const int fineOffsets[9] = { -1, 0, 1, 49, 50, 51, 79, 80, 81 };
+  static const uint8_t limits[5] = { 0U, 1U, 66U, 68U, 255U };
+  static const uint8_t coolantL[4] = { 0U, 50U, 68U, 255U };
+  uint32_t points = 0U;
+  uint32_t headDiffers = 0U;
+
+  for (int type = kProtOff; type <= kProtBoth; type++) {
+    for (int mode = kRevFixed; mode <= kRevCoolant; mode++) {
+      for (int cutType = kCutFull; cutType <= kCutRolling; cutType++) {
+        for (int si = 0; si < 5; si++) {
+          for (int hi = 0; hi < 5; hi++) {
+            if ((mode == kRevCoolant) && ((si > 0) || (hi >= 4))) { continue; }      // Coolant: hi indexes L
+            M52RevPages pg = makeTuneRevPages();
+            pg.engineProtectType = (uint8_t)type;
+            pg.hardRevMode = (uint8_t)mode;
+            pg.hardCutType = (uint8_t)cutType;
+            pg.SoftRevLim = limits[si];
+            pg.HardRevLim = limits[hi];
+            if (mode == kRevCoolant) { pg.coolantLimit = coolantL[hi]; }
+            for (int ti = 0; ti < nSoftTimes; ti++) {
+              for (int mi = 0; mi < nSoftTimes; mi++) {
+                pg.SoftLimMax = softTimes[mi];
+                for (uint32_t k = 0U; k <= 255U; k++) {                              // RPM 0 .. 25 500
+                  const int lim = (mode == kRevCoolant) ? (int)pg.coolantLimit : (int)pg.HardRevLim;
+                  const bool nearLimit = (absInt((int)k - lim) <= 2) || (absInt((int)k - (int)pg.SoftRevLim) <= 2) ||
+                                         (absInt((int)k - (int)pg.lnchHardLim) <= 1) || (k <= 1U) || (k >= 254U);
+                  const int nEdges = nearLimit ? 9 : (fullGrid ? 3 : 1);
+                  for (int ei = 0; ei < nEdges; ei++) {
+                    const int e = nearLimit ? fineOffsets[ei] : (fullGrid ? (ei - 1) : 0);
+                    const int32_t r = ((int32_t)k * 100) + e;
+                    if ((r < 0) || (r > 25500)) { continue; }
+                    const uint16_t rpm = (uint16_t)r;
+                    // W6-T3: module disabled / Page 15 erased -> exactly the upstream decision.
+                    m52AdvInit();
+                    const M52RevDecision up = revDecide(NULL, pg, softTimes[ti], rpm, kVarUpstream);
+                    for (int b = 0; b < 4; b++) {
+                      m52AdvInit();
+                      m52State.revHardLatched = 1U;                                  // a stale latch must not matter
+                      M52RevDecision d = revDecide(bypass[b], pg, softTimes[ti], rpm, kVarW06);
+                      if (type == kProtIgn) {
+                        // Interlock is unconditional: same decision, but injectors are cut instead of coils.
+                        M52_REQUIRE(d.hrdlim == up.hrdlim && d.cutBranch == up.cutBranch && d.protRpm == up.protRpm);
+                        M52_REQUIRE(d.ign == 0xFFU && (d.fuel == 0xFFU) == (up.ign == 0xFFU));
+                      } else {
+                        M52_REQUIRE(revDecisionEqual(d, up));
+                      }
+                      // (with "Off" the limiter is not evaluated at all, so the stale latch is simply ignored: R4)
+                      if (type != kProtOff) { M52_REQUIRE(m52State.revHardLatched == 0U); }
+                    }
+                    // HEAD fork in bypass was NOT upstream (documents R2).
+                    m52AdvInit();
+                    const M52RevDecision headByp = revDecide(&bit7Off, pg, softTimes[ti], rpm, kVarHead);
+                    if (!revDecisionEqual(headByp, up)) { headDiffers++; }
+                    // W6-T4: Bit 7 on -> exactly HEAD 8b61102, with a released and with a held latch.
+                    for (int latch = 0; latch < 2; latch++) {
+                      m52AdvInit();
+                      m52State.revHardLatched = (uint8_t)latch;
+                      const M52RevDecision head = revDecide(&bit7On, pg, softTimes[ti], rpm, kVarHead);
+                      const uint8_t latchAfterHead = m52State.revHardLatched;
+                      m52AdvInit();
+                      m52State.revHardLatched = (uint8_t)latch;
+                      const M52RevDecision now = revDecide(&bit7On, pg, softTimes[ti], rpm, kVarW06);
+                      M52_REQUIRE(m52State.revHardLatched == latchAfterHead);
+                      if (type == kProtIgn) {
+                        M52_REQUIRE(now.hrdlim == head.hrdlim && now.cutBranch == head.cutBranch);
+                        M52_REQUIRE(now.ign == 0xFFU && (now.fuel == 0xFFU) == (head.ign == 0xFFU));
+                      } else {
+                        M52_REQUIRE(revDecisionEqual(now, head));
+                      }
+                    }
+                    points++;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  M52_REQUIRE(points > 1000000UL && headDiffers > 50000UL);
+  std::cout << "[PASS] w06 W6-T3/T4 (R2): " << points << " (RPM, softLimitTime, SoftLimMax, limits, mode, type) points -- Bit 7 off / 0x00 / 0xFF / NULL "
+               "== upstream 202501.7 (HEAD differed in " << headDiffers << "), Bit 7 on == HEAD 8b61102.\n";
+}
+
+// --- W6-T5: stall / cranking with a held latch -------------------------------------------------------
+static void testW6StallAndCranking() {
+  const struct m52_adv_config_t cfg = makeDefaultM52Cfg();
+  const M52RevPages pg = makeTuneRevPages();
+  static const uint16_t restart[4] = { 200U, 400U, 6680U, 1U };
+  for (int i = 0; i < 4; i++) {
+    m52AdvInit();
+    M52RevSim sim;
+    revSimInit(sim);
+    (void)revSimLoop(&cfg, pg, sim, revIn(6850U, false), kVarW06, NULL);
+    M52_REQUIRE(sim.fuelChannelsOn == 0U && m52State.revHardLatched == 1U);
+    // Sync lost at the limiter: the stall block zeroes both masks, checkRevLimit() is not evaluated.
+    sim.fuelChannelsOn = 0U;
+    sim.ignitionChannelsOn = 0U;
+    sim.startRevolutions = 0U;
+    M52_REQUIRE(m52State.revHardLatched == 1U);                    // latch still held while stalled
+    // Engine cranks again: the first evaluation releases the latch, no residual fuel cut (W6-I4).
+    (void)revSimLoop(&cfg, pg, sim, revIn(restart[i], false), kVarW06, NULL);
+    M52_REQUIRE(m52State.revHardLatched == 0U && !sim.hrdlim);
+    M52_REQUIRE(sim.fuelChannelsOn == 0xFFU && sim.ignitionChannelsOn == 0xFFU);
+  }
+  // Never a latch-driven cut at or below the release point, whatever the history.
+  m52AdvInit();
+  M52RevSim sim;
+  revSimInit(sim);
+  uint32_t rng = 0x57A11C0DUL;
+  bool latched = false;
+  for (int i = 0; i < 200000; i++) {
+    rng = rng * 1664525UL + 1013904223UL;
+    uint16_t rpm = (uint16_t)(6500U + ((rng >> 8) % 500U));
+    if (((rng >> 28) & 0x7U) == 0U) { rpm = (uint16_t)((rng >> 8) % 7500U); }
+    (void)simCutBlock(&cfg, pg, sim, revIn(rpm, false), kVarW06);
+    if (rpm >= 6800U) { latched = true; }
+    if (rpm <= 6680U) { latched = false; }
+    M52_REQUIRE((sim.fuelChannelsOn == 0U) == latched);
+    M52_REQUIRE(sim.ignitionChannelsOn == 0xFFU);
+    if (rpm <= 6680U) { M52_REQUIRE(sim.fuelChannelsOn == 0xFFU && !sim.hrdlim); }
+  }
+  std::cout << "[PASS] w06 W6-T5: latch held through a stall is released on the first evaluation at cranking speed; no cut at or below 6680 rpm.\n";
+}
+
+// --- W6-T7: source guards pinning the model to the production text ----------------------------------
+static std::string readFirmwareSourceStripped(const char *relPath) {
+  std::string root;
+  const std::string self(__FILE__);
+  const size_t tail = self.rfind("tests/test_m52_advanced.cpp");
+  if (tail != std::string::npos) { root = self.substr(0, tail); }
+  const std::string roots[3] = { root, std::string("./"), std::string("../") };
+  std::string raw;
+  bool found = false;
+  for (int i = 0; (i < 3) && !found; i++) { found = readTextFile(roots[i] + relPath, raw); }
+  M52_REQUIRE(found);                                   // fail closed
+  return stripCommentsAndWhitespace(raw);
+}
+
+static void testW6SourceGuards() {
+  const std::string ino = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/speeduino.ino");
+  const std::string prot = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/engineProtection.cpp");
+  const std::string corr = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/corrections.cpp");
+  const std::string m52 = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/m52_advanced.cpp");
+  const std::string glob = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/globals.h");
+  const std::string hdr = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/m52_advanced.h");
+
+  // Constants the interlock and the model rely on.
+  M52_REQUIRE(glob.find("#definePROTECT_CUT_OFF0#definePROTECT_CUT_IGN1#definePROTECT_CUT_FUEL2#definePROTECT_CUT_BOTH3") != std::string::npos);
+  M52_REQUIRE(glob.find("#defineHARD_CUT_FULL0#defineHARD_CUT_ROLLING1") != std::string::npos);
+  M52_REQUIRE(countOccurrences(ino,
+      "static_assert((PROTECT_CUT_IGN==M52_PROTECT_CUT_IGN)&&(PROTECT_CUT_FUEL==M52_PROTECT_CUT_FUEL),"
+      "\"M52catalystinterlockconstantsoutofsync\");") == 1U);
+  M52_REQUIRE(countOccurrences(hdr,
+      "#defineM52_PROTECT_CUT_IGN1U#defineM52_PROTECT_CUT_FUEL2U"
+      "staticinlineuint8_tm52CatalystSafeProtectType(uint8_tprotectType){"
+      "return(protectType==M52_PROTECT_CUT_IGN)?(uint8_t)M52_PROTECT_CUT_FUEL:protectType;}") == 1U);
+
+  // speeduino.ino: limit chain, Full condition (R2), both interlocked switches (R1), release.
+  M52_REQUIRE(countOccurrences(ino,
+      "uint16_tmaxAllowedRPM=checkRevLimit();"
+      "if(checkEngineProtect()&&(configPage4.engineProtectMaxRPM<maxAllowedRPM)){maxAllowedRPM=configPage4.engineProtectMaxRPM;}"
+      "if((currentStatus.launchingHard==true)&&(configPage6.lnchHardLim<maxAllowedRPM)){maxAllowedRPM=configPage6.lnchHardLim;}"
+      "maxAllowedRPM=maxAllowedRPM*100;"
+      "if((currentStatus.flatShiftingHard==true)&&(currentStatus.clutchEngagedRPM<maxAllowedRPM)){maxAllowedRPM=currentStatus.clutchEngagedRPM;}"
+      "#ifdefined(M52_ADV_FORK)"
+      "if((configPage2.hardCutType==HARD_CUT_FULL)&&((currentStatus.RPM>maxAllowedRPM)||(m52RevHystEnabled(M52_CFG)&&BIT_CHECK(currentStatus.status2,BIT_STATUS2_HRDLIM))))"
+      "#else"
+      "if((configPage2.hardCutType==HARD_CUT_FULL)&&(currentStatus.RPM>maxAllowedRPM))"
+      "#endif"
+      "{"
+      "#ifdefined(M52_ADV_FORK)"
+      "switch(m52CatalystSafeProtectType(configPage6.engineProtectType))"
+      "#else"
+      "switch(configPage6.engineProtectType)"
+      "#endif"
+      "{casePROTECT_CUT_OFF:ignitionChannelsOn=0xFF;fuelChannelsOn=0xFF;currentStatus.engineProtectStatus=0;break;"
+      "casePROTECT_CUT_IGN:ignitionChannelsOn=0;break;"
+      "casePROTECT_CUT_FUEL:fuelChannelsOn=0;break;"
+      "casePROTECT_CUT_BOTH:ignitionChannelsOn=0;fuelChannelsOn=0;break;"
+      "default:ignitionChannelsOn=0;fuelChannelsOn=0;break;}}"
+      "elseif((configPage2.hardCutType==HARD_CUT_ROLLING)&&(currentStatus.RPM>(maxAllowedRPM+(configPage15.rollingProtRPMDelta[0]*10))))") == 1U);
+  M52_REQUIRE(countOccurrences(ino,
+      "if((cutPercent==100)||(random1to100()<cutPercent)){"
+      "#ifdefined(M52_ADV_FORK)"
+      "switch(m52CatalystSafeProtectType(configPage6.engineProtectType))"
+      "#else"
+      "switch(configPage6.engineProtectType)"
+      "#endif"
+      "{casePROTECT_CUT_OFF:ignitionChannelsOn=0xFF;fuelChannelsOn=0xFF;break;"
+      "casePROTECT_CUT_IGN:BIT_CLEAR(ignitionChannelsOn,x);disablePendingIgnSchedule(x);break;"
+      "casePROTECT_CUT_FUEL:BIT_CLEAR(fuelChannelsOn,x);disablePendingFuelSchedule(x);break;"
+      "casePROTECT_CUT_BOTH:BIT_CLEAR(ignitionChannelsOn,x);BIT_CLEAR(fuelChannelsOn,x);disablePendingFuelSchedule(x);disablePendingIgnSchedule(x);break;"
+      "default:BIT_CLEAR(ignitionChannelsOn,x);BIT_CLEAR(fuelChannelsOn,x);break;}}") == 1U);
+  M52_REQUIRE(countOccurrences(ino,
+      "else{currentStatus.engineProtectStatus=0;if(currentStatus.startRevolutions>=configPage4.StgCycles){ignitionChannelsOn=0xff;fuelChannelsOn=0xff;}}") == 1U);
+  // No other place may switch the coils off: 2 interlocked switches (their IGN case is now dead code,
+  // BOTH / default cut fuel too) + the stall block.
+  M52_REQUIRE(countOccurrences(ino, "switch(m52CatalystSafeProtectType(configPage6.engineProtectType))") == 2U);
+  M52_REQUIRE(countOccurrences(ino, "switch(configPage6.engineProtectType)") == 2U);
+  M52_REQUIRE(countOccurrences(ino, "ignitionChannelsOn=0;") == 4U);
+  M52_REQUIRE(countOccurrences(ino, "BIT_CLEAR(ignitionChannelsOn,x);") == 3U);
+  M52_REQUIRE(countOccurrences(ino, "ignitionChannelsOn=fuelChannelsOn;") == 1U);
+  M52_REQUIRE(ino.find("ignitionCount=0;ignitionChannelsOn=0;fuelChannelsOn=0;") != std::string::npos);     // stall block
+
+  // engineProtection.cpp: the whole checkRevLimit().
+  M52_REQUIRE(countOccurrences(prot,
+      "bytecheckRevLimit(void){bytecurrentLimitRPM=UINT8_MAX;"
+      "BIT_CLEAR(currentStatus.engineProtectStatus,ENGINE_PROTECT_BIT_RPM);"
+      "BIT_CLEAR(currentStatus.status2,BIT_STATUS2_HRDLIM);"
+      "BIT_CLEAR(currentStatus.engineProtectStatus,ENGINE_PROTECT_BIT_COOLANT);"
+      "if(configPage6.engineProtectType!=PROTECT_CUT_OFF){"
+      "if(configPage9.hardRevMode==HARD_REV_FIXED){currentLimitRPM=configPage4.HardRevLim;"
+      "#ifdefined(M52_ADV_FORK)"
+      "uint16_thardLimRpm=(uint16_t)configPage4.HardRevLim*100U;"
+      "uint16_teffSoftLimRpm=m52GetEffectiveSoftRevLim(M52_CFG,(uint16_t)configPage4.SoftRevLim*100U);"
+      "if(m52EvalHardRevCut(M52_CFG,currentStatus.RPM,hardLimRpm)||"
+      "(m52RevHystEnabled(M52_CFG)"
+      "?((configPage4.SoftLimMax>0U)&&(softLimitTime>=configPage4.SoftLimMax)&&(currentStatus.RPM>=effSoftLimRpm))"
+      ":((softLimitTime>configPage4.SoftLimMax)&&(currentStatus.RPMdiv100>=configPage4.SoftRevLim))))"
+      "#else"
+      "if((currentStatus.RPMdiv100>=configPage4.HardRevLim)||((softLimitTime>configPage4.SoftLimMax)&&(currentStatus.RPMdiv100>=configPage4.SoftRevLim)))"
+      "#endif"
+      "{BIT_SET(currentStatus.status2,BIT_STATUS2_HRDLIM);BIT_SET(currentStatus.engineProtectStatus,ENGINE_PROTECT_BIT_RPM);}"
+      "else{BIT_CLEAR(currentStatus.status2,BIT_STATUS2_HRDLIM);}}"
+      "elseif(configPage9.hardRevMode==HARD_REV_COOLANT){"
+      "currentLimitRPM=(int16_t)(table2D_getValue(&coolantProtectTable,currentStatus.coolant+CALIBRATION_TEMPERATURE_OFFSET));"
+      "#ifdefined(M52_ADV_FORK)"
+      "uint16_tm52CoolLimRpm=m52RevHystEnabled(M52_CFG)?(uint16_t)((uint16_t)currentLimitRPM*100U):(uint16_t)(((uint16_t)currentLimitRPM+1U)*100U);"
+      "if(m52EvalHardRevCut(M52_CFG,currentStatus.RPM,m52CoolLimRpm))"
+      "#else"
+      "if(currentStatus.RPMdiv100>currentLimitRPM)"
+      "#endif"
+      "{BIT_SET(currentStatus.engineProtectStatus,ENGINE_PROTECT_BIT_COOLANT);BIT_SET(currentStatus.status2,BIT_STATUS2_HRDLIM);"
+      "BIT_SET(currentStatus.engineProtectStatus,ENGINE_PROTECT_BIT_RPM);}}}returncurrentLimitRPM;}") == 1U);
+  M52_REQUIRE(prot.find("bytecheckEngineProtect(void){byteprotectActive=0;if(checkBoostLimit()||checkOilPressureLimit()||checkAFRLimit()){"
+                        "if(currentStatus.RPMdiv100>configPage4.engineProtectMaxRPM){protectActive=1;}}returnprotectActive;}") != std::string::npos);
+
+  // corrections.cpp: soft limiter timer mirrored by simSoftRevLimit().
+  M52_REQUIRE(countOccurrences(corr,
+      "#ifdefined(M52_ADV_FORK)"
+      "boolsoftProtEnabled=(configPage6.engineProtectType==PROTECT_CUT_IGN)||(configPage6.engineProtectType==PROTECT_CUT_BOTH)||"
+      "(m52RevHystEnabled(M52_CFG)&&(configPage6.engineProtectType==PROTECT_CUT_FUEL));"
+      "uint16_teffSoftLimRpm=m52GetEffectiveSoftRevLim(M52_CFG,(uint16_t)configPage4.SoftRevLim*100U);"
+      "if(softProtEnabled){if(currentStatus.RPM>=effSoftLimRpm)"
+      "#else"
+      "if(configPage6.engineProtectType==PROTECT_CUT_IGN||configPage6.engineProtectType==PROTECT_CUT_BOTH){"
+      "if(currentStatus.RPMdiv100>=configPage4.SoftRevLim)"
+      "#endif"
+      "{BIT_SET(currentStatus.status2,BIT_STATUS2_SFTLIM);if(softLimitTime<configPage4.SoftLimMax){"
+      "if(configPage2.SoftLimitMode==SOFT_LIMIT_RELATIVE){ignSoftRevValue=ignSoftRevValue-configPage4.SoftLimRetard;}"
+      "elseif(configPage2.SoftLimitMode==SOFT_LIMIT_FIXED){ignSoftRevValue=configPage4.SoftLimRetard;}"
+      "if(BIT_CHECK(LOOP_TIMER,BIT_TIMER_10HZ)){softLimitTime++;}}}"
+      "elseif(BIT_CHECK(LOOP_TIMER,BIT_TIMER_10HZ)){softLimitTime=0;}}") == 1U);
+
+  // m52_advanced.cpp: Module 6 untouched by this wave (limits 6650 / 6800 / 120 come from here).
+  M52_REQUIRE(countOccurrences(m52,
+      "boolm52RevHystEnabled(conststructm52_adv_config_t*cfg){if(m52CfgInvalidOrErased(cfg)){returnfalse;}"
+      "return((cfg->m52AdvFlags&M52_FLAG_REV_HYST)!=0U);}") == 1U);
+  M52_REQUIRE(countOccurrences(m52,
+      "uint16_tm52GetEffectiveSoftRevLim(conststructm52_adv_config_t*cfg,uint16_tbaseSoftLimRpm){"
+      "if(!m52RevHystEnabled(cfg)){returnbaseSoftLimRpm;}"
+      "uint16_tfine=(uint16_t)cfg->revSoftFine10Rpm*10U;if(fine>90U){fine=90U;}"
+      "return(uint16_t)(baseSoftLimRpm+fine);}") == 1U);
+  M52_REQUIRE(countOccurrences(m52,
+      "boolm52EvalHardRevCut(conststructm52_adv_config_t*cfg,uint16_trpm,uint16_thardLimRpm){"
+      "if(!m52RevHystEnabled(cfg)){m52State.revHardLatched=0U;m52State.statusFlags&=(uint8_t)(~M52_STAT_REV_HARD_LATCH);return(rpm>=hardLimRpm);}"
+      "uint16_thyst=(uint16_t)cfg->revHardHyst10Rpm*10U;if(hyst>500U){hyst=500U;}"
+      "uint16_treleaseRpm=(hardLimRpm>hyst)?(uint16_t)(hardLimRpm-hyst):0U;"
+      "if(rpm>=hardLimRpm){m52State.revHardLatched=1U;}elseif(rpm<=releaseRpm){m52State.revHardLatched=0U;}"
+      "if(m52State.revHardLatched!=0U){m52State.statusFlags|=M52_STAT_REV_HARD_LATCH;returntrue;}"
+      "m52State.statusFlags&=(uint8_t)(~M52_STAT_REV_HARD_LATCH);returnfalse;}") == 1U);
+  std::cout << "[PASS] w06 W6-T7 source guards: static_assert + interlocked switches (Full / Rolling), R2 conditions, checkRevLimit(), soft limiter and Module 6 text pinned.\n";
+}
+
+// W6-T9 parity: the exact points asserted on the ATmega2560 in test_m52_perf.cpp (simavr, Gate 4).
+static void testW6AvrParityPoints() {
+  const struct m52_adv_config_t cfg = makeDefaultM52Cfg();
+  m52AdvInit();
+  M52_REQUIRE(m52CatalystSafeProtectType(0U) == 0U && m52CatalystSafeProtectType(1U) == 2U);
+  M52_REQUIRE(m52CatalystSafeProtectType(2U) == 2U && m52CatalystSafeProtectType(3U) == 3U);
+  M52_REQUIRE(m52GetEffectiveSoftRevLim(&cfg, 6600U) == 6650U);
+  static const uint16_t rpm[6] = { 6750U, 6800U, 6720U, 6681U, 6680U, 200U };
+  static const bool cut[6] = { false, true, true, true, false, false };
+  for (int i = 0; i < 6; i++) { M52_REQUIRE(m52EvalHardRevCut(&cfg, rpm[i], 6800U) == cut[i]); }
+  std::cout << "[PASS] w06 W6-T9 parity: host reproduces the simavr rev-limiter / interlock points.\n";
+}
+
+static void runW06RevLimiterSuite() {
+  testW6TuneSweep();
+  testW6CatalystInterlock();
+  testW6BypassAndHeadEquivalence();
+  testW6StallAndCranking();
+  testW6SourceGuards();
+  testW6AvrParityPoints();
+}
+
 int main() {
   assert(sizeof(struct m52_adv_config_t) == 94);
   std::cout << "[PASS] sizeof(m52_adv_config_t) == " << sizeof(struct m52_adv_config_t)
@@ -3384,6 +4156,9 @@ int main() {
 
   // 12) w05_charge_temp_airden: charge-temp blend (WOT never leaner than IAT, CLT ceiling, load proxy)
   runW05ChargeTempSuite();
+
+  // 13) w06_rev_limiter_catalyst: catalyst interlock (Spark Only -> Fuel Only), upstream-transparent bypass
+  runW06RevLimiterSuite();
 
   std::cout << "\nALL v3 TESTS PASSED SUCCESSFULLY!\n";
   return 0;

@@ -90,6 +90,22 @@ static void test_m52_avr_functional_sanity(void) {
   TEST_ASSERT_GREATER_OR_EQUAL_UINT16(2950, p0);
   TEST_ASSERT_GREATER_THAN_UINT16(6600, p1);
 
+  // W6-T9 (docs/specs/w06_rev_limiter_catalyst.md 7.2): catalyst interlock + rev limiter on the real
+  // 8-bit target; same numbers as the host test (testW6AvrParityPoints).
+  TEST_ASSERT_EQUAL_UINT8(0, m52CatalystSafeProtectType(0));                    // Off stays Off
+  TEST_ASSERT_EQUAL_UINT8(2, m52CatalystSafeProtectType(1));                    // "Spark Only" -> "Fuel Only"
+  TEST_ASSERT_EQUAL_UINT8(2, m52CatalystSafeProtectType(2));
+  TEST_ASSERT_EQUAL_UINT8(3, m52CatalystSafeProtectType(3));
+  m52AdvInit();
+  TEST_ASSERT_EQUAL_UINT16(6650, m52GetEffectiveSoftRevLim(&s_cfg, 6600));
+  TEST_ASSERT_FALSE(m52EvalHardRevCut(&s_cfg, 6750, 6800));
+  TEST_ASSERT_TRUE(m52EvalHardRevCut(&s_cfg, 6800, 6800));                      // latch at 6800
+  TEST_ASSERT_TRUE(m52EvalHardRevCut(&s_cfg, 6720, 6800));
+  TEST_ASSERT_TRUE(m52EvalHardRevCut(&s_cfg, 6681, 6800));                      // still inside the 120 rpm hysteresis
+  TEST_ASSERT_FALSE(m52EvalHardRevCut(&s_cfg, 6680, 6800));                     // released exactly at 6680
+  TEST_ASSERT_FALSE(m52EvalHardRevCut(&s_cfg, 200, 6800));
+  TEST_ASSERT_TRUE((m52State.statusFlags & M52_STAT_REV_HARD_LATCH) == 0U);
+
   // W5-T13 (docs/specs/w05_charge_temp_airden.md 7.2): charge-temp blend on the real 8-bit target; same
   // numbers as the host test (testW5AvrParityPoints).
   TEST_ASSERT_EQUAL_INT16(82, m52CalcChargeTemp(&s_cfg, 66, 108, 800, 20));     // heat-soak idle: unchanged
