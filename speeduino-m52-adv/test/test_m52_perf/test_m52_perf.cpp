@@ -90,6 +90,20 @@ static void test_m52_avr_functional_sanity(void) {
   TEST_ASSERT_GREATER_OR_EQUAL_UINT16(2950, p0);
   TEST_ASSERT_GREATER_THAN_UINT16(6600, p1);
 
+  // W5-T13 (docs/specs/w05_charge_temp_airden.md 7.2): charge-temp blend on the real 8-bit target; same
+  // numbers as the host test (testW5AvrParityPoints).
+  TEST_ASSERT_EQUAL_INT16(82, m52CalcChargeTemp(&s_cfg, 66, 108, 800, 20));     // heat-soak idle: unchanged
+  TEST_ASSERT_EQUAL_INT16(66, m52CalcChargeTemp(&s_cfg, 66, 108, 1500, 90));    // C1: WOT never leaner than IAT
+  TEST_ASSERT_EQUAL_INT16(68, m52CalcChargeTemp(&s_cfg, 66, 108, 1500, 84));    // taper: cap 2 C at 84 % load
+  TEST_ASSERT_EQUAL_INT16(60, m52CalcChargeTemp(&s_cfg, 30, 215, 800, 20));     // C3: CLT ceiling + 30 C rise cap
+  TEST_ASSERT_EQUAL_INT16(44, m52CalcChargeTemp(&s_cfg, 60, 20, 800, 20));      // colder engine: rich side, not limited
+  TEST_ASSERT_EQUAL_INT16(150, m52CalcChargeTemp(&s_cfg, 32767, -32768, 800, 20));   // C4: int16 extremes, no overflow
+  TEST_ASSERT_EQUAL_INT16(-40, m52CalcChargeTemp(&s_cfg, -32768, 32767, 800, 20));
+  TEST_ASSERT_EQUAL_UINT8(97, m52ChargeTempLoadPct(false, 0, 78, 80));          // C2: MAP / baro, not MAP kPa
+  TEST_ASSERT_EQUAL_UINT8(100, m52ChargeTempLoadPct(true, 150, 78, 80));
+  TEST_ASSERT_EQUAL_UINT8(100, m52ChargeTempLoadPct(false, 0, 700, 100));       // MAP clamp before the 16-bit x100
+  TEST_ASSERT_EQUAL_UINT8(100, m52ChargeTempLoadPct(false, 0, 1000, 255));
+
   // W4-T12 (docs/specs/w04_itb_load_axis.md 7.2): ITB load axis on the real 8-bit target; same numbers
   // as the host test (testW4AvrParityPoints).
   {

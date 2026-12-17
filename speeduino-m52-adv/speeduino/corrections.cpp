@@ -490,7 +490,7 @@ byte correctionIATDensity(void)
 {
   byte IATValue = 100;
 #if defined(M52_ADV_FORK)
-  uint8_t m52LoadPct = (currentStatus.fuelLoad > 100) ? 100U : (uint8_t)((currentStatus.fuelLoad < 0) ? 0 : currentStatus.fuelLoad);
+  uint8_t m52LoadPct = m52ChargeTempLoadPct(m52UseItbForFuel(M52_CFG), currentStatus.fuelLoad, currentStatus.MAP, currentStatus.baro);
   int16_t effChargeTemp = m52CalcChargeTemp(M52_CFG, currentStatus.IAT, currentStatus.coolant, currentStatus.RPM, m52LoadPct);
   IATValue = table2D_getValue(&IATDensityCorrectionTable, effChargeTemp + CALIBRATION_TEMPERATURE_OFFSET);
 #else
