@@ -1,23 +1,28 @@
-# AGENT CONTINUATION HANDOFF — M52B28 ITB Speeduino 202501.7 M52 v3 + Co-Pilot v5
+# AGENT CONTINUATION HANDOFF — M52B28 ITB Speeduino 202501.7 M52 v3 + Co-Pilot v6
 
 Este documento foi escrito especificamente para que **qualquer outro ambiente agêntico** (Claude Code, Codex, Cursor, Antigravity, etc.) possa assumir este repositório imediatamente com **100% de contexto técnico**, sem repetir trabalho já feito e sem violar nenhuma trava de segurança do motor.
 
 ---
 
-## 1. Snapshot do Estado Atual (2026-12-16)
+## 1. Snapshot do Estado Atual (2026-12-17 — Pós-Campanha W1–W12 + C1–C4)
 
 ### O que JÁ está pronto, compilado e testado
-- **Firmware `Speeduino 202501.7 M52 v3`** completo em [`speeduino-m52-adv/`](speeduino-m52-adv/) e binário auditado único em [`dist/speeduino_m52_202501.7_pazi88.hex`](dist/speeduino_m52_202501.7_pazi88.hex) (`SHA-256: af979553733342a11fcd8e768bb34e115d4cab0994605c20f834406e2f1a2b27`).
-  - Flash: `213.324 B` (`81.4%`) | Data SRAM: `7.490 B` (`91.4%`, ~`702 B` livres) — ATmega2560 com `-O2` e `-DM52_DISABLE_SERIAL3=1`.
-  - Testes C++ do módulo (`firmware/m52_advanced.cpp` + `tests/test_m52_advanced.cpp`) passando com `-Wall -Wextra -Werror`.
-- **M52 Virtual Tuner Co-Pilot v5.1** completo em [`copilot/`](copilot/) com painel único ao vivo (`127.0.0.1:8080`), edição inline de todas as 8 tabelas + 8 flags + 9 escalares, `Auto-Apply RAM ao Vivo` (sem efeito elástico e sem runaway), feed em tempo real, Undo multi-página, Burn estritamente manual e banner de verificação de firmware (`#fw-alert-banner`).
-  - Todas as **9 suítes** em [`tests/test_copilot_suite.py`](tests/test_copilot_suite.py) passando (`exit 0`).
+- **Firmware `Speeduino 202501.7 M52 v3`** completo em [`speeduino-m52-adv/`](speeduino-m52-adv/) e binário auditado único em [`dist/speeduino_m52_202501.7_pazi88.hex`](dist/speeduino_m52_202501.7_pazi88.hex) (`SHA-256: d3cfbf5e325915aeb7cc084829d61171540a64648f1e932fb2b7640111551ba1`).
+  - Flash: `215.078 / 253.952 B` (`84.7%`) | Data SRAM: `7.492 / 8.192 B` (`91.5%`, `700 B` livres; teto `<= 7.520 B`, piso `>= 672 B`) | `m52State`: `22 B` (`<= 32 B`) | `M52_STACK`: `95 B` (`<= 450 B`) — ATmega2560 com `-O2` e `-DM52_DISABLE_SERIAL3=1`.
+  - Patch unificado de 14 arquivos upstream regenerado e verificado bit-a-bit (`--fuzz=0`) em [`patches/speeduino_202501.7_m52_v3.patch`](patches/speeduino_202501.7_m52_v3.patch); manifesto canônico em [`dist/RELEASE_SHA256.txt`](dist/RELEASE_SHA256.txt); baseline ancorado em [`scripts/gates/memory_baseline.json`](scripts/gates/memory_baseline.json) com tetos invioláveis preservados.
+  - Tunes e presets distribuíveis endurecidos (`dist/M52_StageA_ReadyToRun.msq`, `dist/M52_StageB_ITB_Blended.msq`, `dist/M52_StageA_All_Settings.msqpart` espelhado em `tunes/`, `dist/veal_m52_preset.json` espelhado em `tunerstudio/`): `dfcoMinCLT = 55 °C`, `useExtBaro = "Yes"`, `CTPSEnabled = "Off"`, `resetControl = "Prevent When Running"`, `egoCount = 8`, EGO limitado (`1000 RPM / 70% TPS / ±10% / AFR 10.2..16.5`), standby Fan (`fanSP = 93 °C / fanHyster = 4 °C / fanWhenOff = "No"`), `itbSwitchTps = [8.0, 10.0, 13.0, 16.5, 20.0, 27.0]`, VE sem penhasco WOT e `custom_filter` VEAL com `TPSdot`/`MAPdot`/`DFCOOn`/`coolant`.
+  - 4 Hard Gates (`gate1..gate4`), testes C++ (`-Wall -Wextra -Werror` + UBSan), simavr (`gate4`) e replay de 5/5 `.mlg` reais (`53.002` amostras) integrados.
+- **M52 Virtual Tuner Co-Pilot v6** completo em [`copilot/`](copilot/) com painel único ao vivo (`127.0.0.1:8080`, 60 fps offline, áudio), 7 missões guiadas (`m52_calibration_missions.py`), AI Tuner Brain offline-first (`m52_ai_tuner_brain.py`), edição inline de todas as 8 tabelas + 8 flags + 9 escalares, `Auto-Apply RAM ao Vivo` (sem efeito elástico e sem runaway), feed em tempo real, Undo multi-página, Burn estritamente manual e banner de verificação de firmware (`#fw-alert-banner`).
+  - Suítes [`tests/test_copilot_suite.py`](tests/test_copilot_suite.py) e [`tests/test_copilot_chaos.py`](tests/test_copilot_chaos.py) passando (`exit 0`).
+- **Gatekeeper de Pré-Voo & Protocolo KOEO (Zero-Stim):**
+  - Executar [`scripts/preflight_car_check.py`](scripts/preflight_car_check.py) (stdlib-only, read-only, zero serial/rede) antes de qualquer gravação no carro e exigir o selo `LIBERADO PARA FLASH NO CARRO`.
+  - Seguir estritamente as 7 fases de [`docs/KOEO_ZERO_STIM_CHECKLIST.md`](docs/KOEO_ZERO_STIM_CHECKLIST.md) (isolamento físico de 6 bobinas COP e fusível `#18` da bomba, flash `2025.01.7`, 10 pontos KOEO, cranking a seco 60-2 e auditoria térmica `100/103 °C`).
 - **Logs reais de rua e tunes arquivados** em [`logs_and_tunes/`](logs_and_tunes/) (incluindo os 4 `.mlg` de 14/12/2026, o `.mlg` baseline de 13/12/2026, todos os `restorePoints/*.msq`, o `CurrentTune.msq` mais recente e os logs da sessão de rua do Co-Pilot).
 
 ### ⚠️ O que AINDA falta fazer fisicamente no carro (Ponto Exato de Continuidade!)
 1. **A ECU física do carro ainda está rodando `Speeduino 2025.01.6`!**
    - O usuário ainda não gravou o `.hex` `dist/speeduino_m52_202501.7_pazi88.hex` na placa Pazi88.
-   - Assim que gravar (via SpeedyLoader ou TunerStudio MS, motor desligado, bobinas/bomba protegidas) e recarregar o `CurrentTune.msq`, o firmware passará a reportar `Speeduino 2025.01.7`, os 4 canais M52 (`130..133`) ganharão vida e o Co-Pilot destravará automaticamente a gravação em RAM das **5 tabelas da Page 15**.
+   - Assim que aprovar `python3 scripts/preflight_car_check.py`, seguir [`docs/KOEO_ZERO_STIM_CHECKLIST.md`](docs/KOEO_ZERO_STIM_CHECKLIST.md) (bobinas COP e fusível `#18` isolados), gravar `dist/speeduino_m52_202501.7_pazi88.hex` e carregar **`dist/M52_StageA_ReadyToRun.msq`** (não carregar `CurrentTune.msq` antigo diretamente sem passar por `scripts/patch_current_tune_msq.py`). O firmware passará a reportar `Speeduino 2025.01.7`, os 4 canais M52 (`130..133`) ganharão vida e o Co-Pilot destravará automaticamente a gravação em RAM das **5 tabelas da Page 15**.
 2. **Revisar arrefecimento do motor antes de novas puxadas:**
    - Nos logs reais de 14/12/2026 (`logs_and_tunes/M52-202501-7-M52v3/DataLogs/2026-12-14_21.32.12.mlg`), `CLT` ficou `>= 100 °C` em **77,6%** do log (pico `107 °C` no TunerStudio e `108 °C` no Co-Pilot; `IAT` chegou a `66 °C`).
    - Em `CurrentTune.msq`, `fanEnable = "Off"`. Confirmar com o usuário se a ventoinha é controlada pela Speeduino ou mecânica/viscosa.
