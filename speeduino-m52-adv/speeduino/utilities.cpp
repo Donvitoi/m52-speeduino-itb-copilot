@@ -264,7 +264,16 @@ int16_t ProgrammableIOGetData(uint16_t index)
   int16_t result;
   if ( index < LOG_ENTRY_SIZE )
   {
-    if(is2ByteEntry(index)) { result = word(getTSLogEntry(index+1), getTSLogEntry(index)); }
+    if(is2ByteEntry(index))
+    {
+#if defined(M52_ADV_FORK)
+      const uint8_t m52Lo = getTSLogEntry(index);       // low byte first (samples e.g. freeRAM once)
+      const uint8_t m52Hi = getTSLogEntry(index + 1U);
+      result = word(m52Hi, m52Lo);
+#else
+      result = word(getTSLogEntry(index+1), getTSLogEntry(index));
+#endif
+    }
     else { result = getTSLogEntry(index); }
     
     //Special cases for temperatures

@@ -43,6 +43,31 @@ SERIAL_RC_UKWN_ERR = 0x83
 SERIAL_RC_RANGE_ERR = 0x84
 SERIAL_RC_BUSY_ERR = 0x85
 
+SERIAL_BUFFER_SIZE = 264  # AVR serialPayload capacity (256 + 7 + 1, board_avr2560.h)
+MIN_FREE_RAM_BYTES = 250  # campaign invariant (never configurable below)
+AUTO_BURN = False  # invariant: the driver never burns on its own
+SAMPLE_MAX_AGE_S = 2.0
+PAGE_SIZES = {
+    1: 128, 2: 288, 3: 288, 4: 128, 5: 288, 6: 128, 7: 240, 8: 384,
+    9: 192, 10: 192, 11: 288, 12: 192, 13: 128, 14: 288, 15: 256,
+}  # == ini_page_sizes (pages.cpp:27)
+
+
+class SpeeduinoProtocolError(RuntimeError):
+    """Raised on framing, CRC32, length-mismatch, or ECU return-code protocol errors."""
+
+
+class SpeeduinoDisconnected(ConnectionError):
+    """Raised when the ECU serial transport fails or is closed."""
+
+
+class WriteVerifyError(SpeeduinoProtocolError):
+    """Raised when post-write RAM read-back does not match the bytes written."""
+
+
+class BurnRefused(PermissionError):
+    """Raised when an EEPROM burn or locked Page 15 write violates safety preconditions."""
+
 CONFIG2_PAGE_NUM = 1
 VE_PAGE_NUM = 2
 IGN_PAGE_NUM = 3
@@ -357,21 +382,29 @@ class SimulatedSpeeduinoECU:
         return buf
 
     def handle_payload(self, payload: bytes) -> bytes:
-        cmd = chr(payload[0]) if payload else ""
+        if not payload or len(payload) > SERIAL_BUFFER_SIZE:
+            return bytes([SERIAL_RC_RANGE_ERR])
+        cmd = chr(payload[0])
         if cmd == "Q":
             return bytes([SERIAL_RC_OK]) + b"speeduino 202501"
         if cmd == "S":
             return bytes([SERIAL_RC_OK]) + b"Speeduino 2025.01.7"
         if cmd == "A":
             return bytes([SERIAL_RC_OK]) + bytes(self._build_live_bytes())
-        if cmd == "r" and len(payload) >= 7 and payload[2] == 0x30:
-            offset = struct.unpack_from("<H", payload, 3)[0]
-            length = struct.unpack_from("<H", payload, 5)[0]
-            live = self._build_live_bytes()
-            if offset + length > len(live):
+        if cmd == "r":
+            if len(payload) < 7:
                 return bytes([SERIAL_RC_RANGE_ERR])
-            return bytes([SERIAL_RC_OK]) + bytes(live[offset:offset + length])
-        if cmd == "p" and len(payload) >= 7:
+            if payload[2] == 0x30:
+                offset = struct.unpack_from("<H", payload, 3)[0]
+                length = struct.unpack_from("<H", payload, 5)[0]
+                live = self._build_live_bytes()
+                if offset + length > len(live):
+                    return bytes([SERIAL_RC_RANGE_ERR])
+                return bytes([SERIAL_RC_OK]) + bytes(live[offset:offset + length])
+            return bytes([SERIAL_RC_UKWN_ERR])
+        if cmd == "p":
+            if len(payload) < 7:
+                return bytes([SERIAL_RC_RANGE_ERR])
             page = struct.unpack_from(">H", payload, 1)[0]
             offset = struct.unpack_from("<H", payload, 3)[0]
             length = struct.unpack_from("<H", payload, 5)[0]
@@ -384,13 +417,17 @@ class SimulatedSpeeduinoECU:
                 M52_PAGE_NUM: self.page15_ram,
             }
             buf = page_map.get(page)
-            if buf is not None and offset + length <= len(buf):
+            if buf is not None and offset + length <= len(buf) and (length + 1) <= SERIAL_BUFFER_SIZE:
                 return bytes([SERIAL_RC_OK]) + bytes(buf[offset:offset + length])
             return bytes([SERIAL_RC_RANGE_ERR])
-        if cmd == "M" and len(payload) >= 7:
+        if cmd == "M":
+            if len(payload) < 7:
+                return bytes([SERIAL_RC_RANGE_ERR])
             page = struct.unpack_from(">H", payload, 1)[0]
             offset = struct.unpack_from("<H", payload, 3)[0]
             length = struct.unpack_from("<H", payload, 5)[0]
+            if 7 + length > len(payload):
+                return bytes([SERIAL_RC_RANGE_ERR])
             data = payload[7:7 + length]
             ram_map = {
                 VE_PAGE_NUM: self.page2_ram,
@@ -404,7 +441,24 @@ class SimulatedSpeeduinoECU:
             buf[offset:offset + length] = data
             self.ram_write_count += 1
             return bytes([SERIAL_RC_OK])
-        if cmd == "b" and len(payload) >= 3:
+        if cmd == "t":
+            if len(payload) < 7:
+                return bytes([SERIAL_RC_RANGE_ERR])
+            sub = payload[2]
+            offset = struct.unpack_from(">H", payload, 3)[0]
+            cal_len = struct.unpack_from(">H", payload, 5)[0]
+            if 7 + cal_len > len(payload):
+                return bytes([SERIAL_RC_RANGE_ERR])
+            if sub == 2:  # O2_CALIBRATION_PAGE
+                if offset + cal_len > 1024:
+                    return bytes([SERIAL_RC_RANGE_ERR])
+                return bytes([SERIAL_RC_OK])
+            if sub in (0, 1):  # IAT/CLT calibration pages
+                return bytes([SERIAL_RC_OK]) if cal_len == 64 else bytes([SERIAL_RC_RANGE_ERR])
+            return bytes([SERIAL_RC_RANGE_ERR])
+        if cmd == "b":
+            if len(payload) < 3:
+                return bytes([SERIAL_RC_RANGE_ERR])
             page = struct.unpack_from(">H", payload, 1)[0]
             burn_map = {
                 VE_PAGE_NUM: (self.page2_ram, self.page2_eeprom),
@@ -422,12 +476,15 @@ class SimulatedSpeeduinoECU:
 
     def exchange_frame(self, raw_frame: bytes) -> bytes:
         """Process raw wire bytes (used by Mode 1 TCP proxy in simulator mode)."""
-        idx = 0
         resp_frames = bytearray()
         with self._lock:
             self._rx_buf.extend(raw_frame)
             while len(self._rx_buf) >= 2:
                 (plen,) = struct.unpack_from(">H", self._rx_buf, 0)
+                if plen == 0 or plen > SERIAL_BUFFER_SIZE:
+                    self._rx_buf.clear()
+                    resp_frames.extend(encode_crc_frame(bytes([SERIAL_RC_RANGE_ERR])))
+                    break
                 total = 2 + plen + 4
                 if len(self._rx_buf) < total:
                     break
@@ -438,7 +495,6 @@ class SimulatedSpeeduinoECU:
                     resp_frames.extend(encode_crc_frame(bytes([SERIAL_RC_CRC_ERR])))
                 else:
                     resp_frames.extend(encode_crc_frame(self.handle_payload(payload)))
-                idx += 1
         return bytes(resp_frames)
 
 
@@ -460,8 +516,19 @@ class SpeeduinoCRCClient:
         self.sim_ecu: Optional[SimulatedSpeeduinoECU] = sim_ecu
         self._och_length: int = 134
         self._fuel_load_feedback_scale: float = 1.0
+        self.signature: str = ""
+        self.product: str = ""
+        self.is_m52_v3: bool = False
+        self.och_m52_ok: bool = False
+        self._closed: bool = False
 
     def open(self) -> None:
+        self._closed = False
+        self._och_length = 134
+        self.signature = ""
+        self.product = ""
+        self.is_m52_v3 = False
+        self.och_m52_ok = False
         if self.port.startswith("sim://"):
             if self.sim_ecu is None:
                 self.sim_ecu = SimulatedSpeeduinoECU()
@@ -471,9 +538,14 @@ class SpeeduinoCRCClient:
         except Exception as exc:
             raise ConnectionError(f"Cannot open serial port '{self.port}' (close TunerStudio or check USB): {exc}") from exc
         time.sleep(2.2)  # Allow Mega2560 bootloader finish if DTR reset occurred on open
-        self._ser.reset_input_buffer()
+        try:
+            self._ser.reset_input_buffer()
+        except (serial.SerialException, OSError) as exc:
+            self.close()
+            raise SpeeduinoDisconnected(f"ECU desconectada: {exc}") from exc
 
     def close(self) -> None:
+        self._closed = True
         if self._ser is not None:
             try:
                 self._ser.close()
@@ -482,7 +554,7 @@ class SpeeduinoCRCClient:
 
     @property
     def is_connected(self) -> bool:
-        return self.sim_ecu is not None or (self._ser is not None and self._ser.is_open)
+        return (self.sim_ecu is not None and not self._closed) or (self._ser is not None and self._ser.is_open)
 
     def _read_exact(self, n: int) -> bytes:
         assert self._ser is not None
@@ -494,87 +566,158 @@ class SpeeduinoCRCClient:
                 out.extend(chunk)
         return bytes(out)
 
-    def send_command(self, payload: bytes) -> bytes:
-        frame = encode_crc_frame(payload)
-        with self._lock:
-            if self.sim_ecu is not None and self._ser is None:
-                resp_wire = self.sim_ecu.exchange_frame(frame)
-                pos = 0
-
-                def _sim_read(n: int) -> bytes:
-                    nonlocal pos
-                    chunk = resp_wire[pos:pos + n]
-                    pos += len(chunk)
-                    return chunk
-
-                return decode_crc_frame(_sim_read)
-            if self._ser is None or not self._ser.is_open:
-                raise ConnectionError("Serial port is not open")
+    def _resync(self) -> None:
+        if self._ser is not None and self._ser.is_open:
+            time.sleep(0.15)
             self._ser.reset_input_buffer()
-            self._ser.write(frame)
-            self._ser.flush()
-            return decode_crc_frame(self._read_exact)
+
+    def send_command(self, payload: bytes, expect_len: Optional[int] = None, retries: int = 0) -> bytes:
+        frame = encode_crc_frame(payload)
+        attempts = max(0, int(retries)) + 1
+        cmd_hex = f"0x{payload[0]:02x}" if payload else "empty"
+        last_err: Optional[Exception] = None
+        with self._lock:
+            for attempt in range(attempts):
+                try:
+                    if self.sim_ecu is not None and self._ser is None:
+                        if self._closed:
+                            raise SpeeduinoDisconnected("ECU desconectada: simulador fechado")
+                        resp_wire = self.sim_ecu.exchange_frame(frame)
+                        pos = 0
+
+                        def _sim_read(n: int) -> bytes:
+                            nonlocal pos
+                            chunk = resp_wire[pos:pos + n]
+                            pos += len(chunk)
+                            return chunk
+
+                        resp = decode_crc_frame(_sim_read)
+                    else:
+                        if self._ser is None or not self._ser.is_open:
+                            raise SpeeduinoDisconnected("ECU desconectada: porta serial fechada")
+                        try:
+                            self._ser.reset_input_buffer()
+                            self._ser.write(frame)
+                            self._ser.flush()
+                            resp = decode_crc_frame(self._read_exact)
+                        except (TimeoutError, serial.SerialTimeoutException) as exc:
+                            raise TimeoutError(str(exc)) from exc
+                        except (serial.SerialException, OSError) as exc:
+                            self.close()
+                            raise SpeeduinoDisconnected(f"ECU desconectada: {exc}") from exc
+
+                    if expect_len is not None and resp and resp[0] == SERIAL_RC_OK and len(resp) != expect_len:
+                        raise ValueError(
+                            f"Unexpected response length for cmd {cmd_hex}: got {len(resp)}, expected {expect_len}"
+                        )
+                    return resp
+                except (TimeoutError, ValueError) as exc:
+                    last_err = exc
+                    try:
+                        self._resync()
+                    except (serial.SerialException, OSError) as rexc:
+                        self.close()
+                        raise SpeeduinoDisconnected(f"ECU desconectada: {rexc}") from rexc
+                    if attempt + 1 >= attempts:
+                        raise SpeeduinoProtocolError(str(exc)) from exc
+        raise SpeeduinoProtocolError(str(last_err) if last_err else "Protocol error")
 
     def ping_signature(self) -> Tuple[str, str]:
         q_resp: bytes = b""
+        q_expect = 1 + len("speeduino 202501")
         retry_delays = (0.6, 1.2, 1.5, 0.0)
         for attempt, delay in enumerate(retry_delays, 1):
             try:
-                q_resp = self.send_command(b"Q")
+                q_resp = self.send_command(b"Q", expect_len=q_expect, retries=1)
                 if not q_resp or q_resp[0] != SERIAL_RC_OK:
-                    raise RuntimeError(f"Unexpected Q response: {q_resp!r}")
+                    raise SpeeduinoProtocolError(f"Unexpected Q response: {q_resp!r}")
                 break
             except (TimeoutError, ValueError, RuntimeError):
                 if self._ser is None or attempt >= len(retry_delays):
                     raise
                 # Wait for Mega2560 bootloader / flush stray 0xF0 / framing noise and retry
                 time.sleep(delay)
-                self._ser.reset_input_buffer()
+                try:
+                    self._ser.reset_input_buffer()
+                except (serial.SerialException, OSError) as exc:
+                    self.close()
+                    raise SpeeduinoDisconnected(f"ECU desconectada: {exc}") from exc
 
         try:
-            s_resp = self.send_command(b"S")
-        except (TimeoutError, ValueError):
+            s_resp = self.send_command(b"S", retries=1)
+        except (TimeoutError, ValueError, SpeeduinoProtocolError):
             if self._ser is None:
                 raise
             time.sleep(0.2)
-            self._ser.reset_input_buffer()
-            s_resp = self.send_command(b"S")
+            try:
+                self._ser.reset_input_buffer()
+            except (serial.SerialException, OSError) as exc:
+                self.close()
+                raise SpeeduinoDisconnected(f"ECU desconectada: {exc}") from exc
+            s_resp = self.send_command(b"S", retries=1)
+
+        if s_resp and s_resp[0] == SERIAL_RC_OK and len(s_resp) > 65:
+            with self._lock:
+                try:
+                    self._resync()
+                except (serial.SerialException, OSError) as exc:
+                    self.close()
+                    raise SpeeduinoDisconnected(f"ECU desconectada: {exc}") from exc
+            raise SpeeduinoProtocolError(f"Unexpected S product length: {len(s_resp) - 1} (> 64)")
 
         sig = q_resp[1:].decode("ascii", errors="ignore").strip()
         prod = s_resp[1:].decode("ascii", errors="ignore").strip() if s_resp and s_resp[0] == SERIAL_RC_OK else ""
+        self.signature = sig
+        self.product = prod
+        self.is_m52_v3 = (self.signature == "speeduino 202501") and ("2025.01.7" in self.product)
         return sig, prod
 
     def read_live_data(self, t_sec: float) -> TelemetrySample:
         cmd = b"r\x00\x30" + struct.pack("<HH", 0, self._och_length)
-        resp = self.send_command(cmd)
+        resp = self.send_command(cmd, expect_len=1 + self._och_length, retries=1)
         if resp and resp[0] == SERIAL_RC_RANGE_ERR and self._och_length == 134:
             # Fallback automatically once to stock 130-byte liveData if ECU runs non-M52 firmware
             self._och_length = 130
             cmd = b"r\x00\x30" + struct.pack("<HH", 0, self._och_length)
-            resp = self.send_command(cmd)
+            resp = self.send_command(cmd, expect_len=1 + self._och_length, retries=1)
         if not resp or resp[0] != SERIAL_RC_OK:
-            raise RuntimeError(f"liveData 'r\\x30' failed: rc=0x{resp[0]:02x}" if resp else "Empty liveData")
+            raise SpeeduinoProtocolError(f"liveData 'r\\x30' failed: rc=0x{resp[0]:02x}" if resp else "Empty liveData")
+        self.och_m52_ok = (self._och_length == 134)
         return decode_live_data(resp[1:], t_sec=t_sec, fuel_load_scale=self._fuel_load_feedback_scale)
 
+    @staticmethod
+    def _validate_page_range(page: int, offset: int, length: int) -> None:
+        if isinstance(page, bool) or page not in PAGE_SIZES:
+            raise ValueError(f"Invalid Speeduino page: {page}")
+        if isinstance(offset, bool) or isinstance(length, bool) or offset < 0 or length < 0:
+            raise ValueError(f"Invalid page range: page={page}, offset={offset}, length={length}")
+        if offset + length > PAGE_SIZES[page]:
+            raise ValueError(
+                f"Page {page} range out of bounds: offset={offset}, length={length}, size={PAGE_SIZES[page]}"
+            )
+
     def read_page_raw(self, page: int, offset: int, length: int) -> bytes:
+        self._validate_page_range(page, offset, length)
         buf = bytearray()
         chunk_size = 64
         pos = 0
         while pos < length:
             ln = min(chunk_size, length - pos)
             cmd = b"p" + struct.pack(">H", page) + struct.pack("<H", offset + pos) + struct.pack("<H", ln)
-            resp = self.send_command(cmd)
+            resp = self.send_command(cmd, expect_len=ln + 1, retries=1)
             if not resp or resp[0] != SERIAL_RC_OK:
-                raise RuntimeError(f"Page {page} read failed at offset {offset + pos}: {resp!r}")
+                raise SpeeduinoProtocolError(f"Page {page} read failed at offset {offset + pos}: {resp!r}")
             buf.extend(resp[1:])
             pos += ln
         return bytes(buf)
 
-    def write_page_ram_raw(self, page: int, offset: int, data: bytes) -> None:
+    def write_page_ram_raw(self, page: int, offset: int, data: bytes, verify: bool = True) -> None:
+        raw = bytes(data)
+        self._validate_page_range(page, offset, len(raw))
         chunk_size = 64
         pos = 0
-        while pos < len(data):
-            chunk = data[pos:pos + chunk_size]
+        while pos < len(raw):
+            chunk = raw[pos:pos + chunk_size]
             cmd = (
                 b"M"
                 + struct.pack(">H", page)
@@ -582,17 +725,61 @@ class SpeeduinoCRCClient:
                 + struct.pack("<H", len(chunk))
                 + chunk
             )
-            resp = self.send_command(cmd)
+            resp = self.send_command(cmd, expect_len=1, retries=1)
             if not resp or resp[0] != SERIAL_RC_OK:
-                raise RuntimeError(f"Page {page} RAM write failed at offset {offset + pos}: {resp!r}")
+                raise SpeeduinoProtocolError(f"Page {page} RAM write failed at offset {offset + pos}: {resp!r}")
             pos += len(chunk)
+        if verify and raw:
+            readback = self.read_page_raw(page, offset, len(raw))
+            if readback != raw:
+                for i, (wrote_b, read_b) in enumerate(zip(raw, readback)):
+                    if wrote_b != read_b:
+                        raise WriteVerifyError(
+                            f"page {page} offset {offset + i}: wrote 0x{wrote_b:02x} read 0x{read_b:02x}"
+                        )
+                raise WriteVerifyError(
+                    f"page {page} offset {offset}: length mismatch ({len(raw)} vs {len(readback)})"
+                )
 
-    def burn_page_manual(self, page: int) -> None:
+    def burn_page_manual(
+        self,
+        page: int,
+        *,
+        confirm: bool,
+        free_ram_bytes: Optional[int],
+        sample_age_s: Optional[float],
+    ) -> None:
         """Explicitly burn one page RAM -> EEPROM ('b' command). Only call on explicit user confirmation."""
-        cmd = b"b" + struct.pack(">H", page)
-        resp = self.send_command(cmd)
-        if not resp or resp[0] != SERIAL_RC_BURN_OK:
-            raise RuntimeError(f"Manual burn on page {page} failed: {resp!r}")
+        if AUTO_BURN:  # defensive: must stay False
+            raise BurnRefused("auto_burn must be False")
+        if confirm is not True:
+            raise BurnRefused("Burn requires explicit confirm=True")
+        if (
+            free_ram_bytes is None
+            or isinstance(free_ram_bytes, bool)
+            or sample_age_s is None
+            or isinstance(sample_age_s, bool)
+        ):
+            raise BurnRefused("Burn requires a fresh liveData sample (<= 2 s)")
+        try:
+            age_val = float(sample_age_s)
+        except (TypeError, ValueError) as exc:
+            raise BurnRefused("Burn requires a fresh liveData sample (<= 2 s)") from exc
+        if math.isnan(age_val) or age_val < 0.0 or age_val > SAMPLE_MAX_AGE_S:
+            raise BurnRefused("Burn requires a fresh liveData sample (<= 2 s)")
+        try:
+            ram_val = int(free_ram_bytes)
+        except (TypeError, ValueError) as exc:
+            raise BurnRefused("Burn requires a fresh liveData sample (<= 2 s)") from exc
+        if ram_val < MIN_FREE_RAM_BYTES:
+            raise BurnRefused(f"ECU freeRAM {free_ram_bytes} B < {MIN_FREE_RAM_BYTES} B")
+        if isinstance(page, bool) or page not in PAGE_SIZES:
+            raise ValueError(f"Invalid Speeduino page: {page}")
+        if page == M52_PAGE_NUM and not (self.is_m52_v3 and self.och_m52_ok):
+            raise BurnRefused("Page 15 burn locked: firmware 2025.01.7 M52 v3 not confirmed")
+        resp = self.send_command(b"b" + struct.pack(">H", page), expect_len=1, retries=0)
+        if not resp or resp[0] != SERIAL_RC_BURN_OK or len(resp) != 1:
+            raise SpeeduinoProtocolError(f"Manual burn on page {page} failed: {resp!r}")
 
     def read_ve_page(self) -> Tuple[List[List[int]], List[int], List[int]]:
         """Read Page 2 (288 bytes) + Page 1 fuelAlgorithm: returns (16x16 ve_table, 16 rpm_bins, 16 load_bins)."""
@@ -663,6 +850,8 @@ class SpeeduinoCRCClient:
         return M52Page15Config.from_bytes(raw)
 
     def write_m52_page15_ram(self, cfg: M52Page15Config) -> None:
+        if not (self.is_m52_v3 and self.och_m52_ok):
+            raise BurnRefused("Page 15 locked: firmware 2025.01.7 M52 v3 not confirmed")
         self.write_page_ram_raw(M52_PAGE_NUM, M52_CFG_OFFSET, cfg.to_bytes())
 
     def write_ve_chunk(self, offset: int, data: bytes) -> None:
@@ -678,6 +867,17 @@ class SpeeduinoCRCClient:
         flat = bytes(max(1, min(255, int(round(table_16x16[li][ri])))) for li in range(16) for ri in range(16))
         self.write_page_ram_raw(VE_PAGE_NUM, 0, flat)
 
-    def burn_ve_page_manual(self) -> None:
+    def burn_ve_page_manual(
+        self,
+        *,
+        confirm: bool,
+        free_ram_bytes: Optional[int],
+        sample_age_s: Optional[float],
+    ) -> None:
         """Explicitly burn Page 2 RAM -> EEPROM ('b' command). Only call on explicit user confirmation."""
-        self.burn_page_manual(VE_PAGE_NUM)
+        self.burn_page_manual(
+            VE_PAGE_NUM,
+            confirm=confirm,
+            free_ram_bytes=free_ram_bytes,
+            sample_age_s=sample_age_s,
+        )

@@ -178,7 +178,8 @@ def test_crc32_ram_clamp_snapshot_undo_and_manual_burn() -> None:
     assert ram_after_undo == base_ve, "1-click Undo did not restore exact baseline VE bytes"
     assert ecu.burn_count == 0
 
-    cli.burn_ve_page_manual()
+    # W11 (P4): the driver itself refuses a Burn without explicit confirmation + a fresh liveData sample with freeRAM >= 250 B.
+    cli.burn_ve_page_manual(confirm=True, free_ram_bytes=live.free_ram_bytes, sample_age_s=0.1)
     assert ecu.burn_count == 1
     assert ecu.page2_eeprom == ecu.page2_ram
     cli.close()
@@ -633,6 +634,902 @@ def test_audit_fixes_no_elastic_pullback_phase_advance_and_no_runaway() -> None:
     print("[PASS] Audit fixes: no VE elastic pullback, Phase 2->3 Auto-RAM advance, no multi-table runaway, X-Tau sign & 2025.01.6 fallback")
 
 
+# =====================================================================================================
+# Wave 11 (docs/specs/w11_speeduino_crc32_protocol.md) - Co-Pilot protocol hardening, W11-T4 .. W11-T11
+# All of it runs against an in-memory serial port (FakeSerial) wired to the simulated ECU: no physical port is opened.
+# =====================================================================================================
+class FakeSerial:
+    """In-memory stand-in for serial.Serial, answering through a SimulatedSpeeduinoECU, with fault injection.
+
+    `plan` holds one action per frame written by the client (default "ok"):
+      "ok"            normal reply
+      "drop"          no reply at all (timeout)
+      "lateN"         the reply is delayed: it shows up right after the N-th reset_input_buffer() from now
+      "crc"           reply with a corrupted CRC32
+      "partial"       reply truncated by 3 bytes
+      "extra_before"  one stray byte in front of the reply
+      "extra_after"   one stray byte after the reply
+      "short"/"long"  well-formed frame (valid CRC) whose payload is one byte shorter / longer
+      callable        (request_payload, reply_frame) -> bytes placed in the receive buffer
+    """
+
+    def __init__(self, ecu):
+        self.ecu = ecu
+        self.is_open = True
+        self.rx = bytearray()
+        self.late = []
+        self.writes = []
+        self.resets = 0
+        self.plan = []
+        self.raise_on_write = None
+        self.raise_on_read = None
+        self.raise_on_reset = None
+        self.reset_fail_from = None                     # resets counter value from which reset_input_buffer() raises
+        self.reset_fail_exc = None
+        self.io_after_close = 0
+
+    def reset_input_buffer(self):
+        if not self.is_open:
+            self.io_after_close += 1
+        if self.raise_on_reset is not None:
+            raise self.raise_on_reset
+        if self.reset_fail_from is not None and self.resets >= self.reset_fail_from:
+            raise self.reset_fail_exc
+        self.resets += 1
+        self.rx.clear()
+        keep = []
+        for left, data in self.late:
+            if left <= 1:
+                self.rx.extend(data)
+            else:
+                keep.append((left - 1, data))
+        self.late = keep
+
+    def write(self, frame):
+        import struct as _st
+
+        if not self.is_open:
+            self.io_after_close += 1
+        if self.raise_on_write is not None:
+            raise self.raise_on_write
+        (plen,) = _st.unpack_from(">H", frame, 0)
+        payload = bytes(frame[2:2 + plen])
+        self.writes.append(payload)
+        reply = self.ecu.exchange_frame(bytes(frame))
+        act = self.plan.pop(0) if self.plan else "ok"
+        if callable(act):
+            self.rx.extend(act(payload, reply))
+        elif act == "ok":
+            self.rx.extend(reply)
+        elif act == "drop":
+            pass
+        elif act.startswith("late"):
+            self.late.append((int(act[4:] or 1), reply))
+        elif act == "crc":
+            self.rx.extend(reply[:-1] + bytes([reply[-1] ^ 0x55]))
+        elif act == "partial":
+            self.rx.extend(reply[:-3])
+        elif act == "extra_before":
+            self.rx.extend(b"\x00" + reply)
+        elif act == "extra_after":
+            self.rx.extend(reply + b"\x00")
+        elif act in ("short", "long"):
+            body = _frame_payload(reply)
+            self.rx.extend(encode_crc_frame(body[:-1] if act == "short" else body + b"\x00"))
+        else:
+            raise AssertionError(f"unknown FakeSerial action {act!r}")
+        return len(frame)
+
+    def flush(self):
+        pass
+
+    def read(self, n):
+        if not self.is_open:
+            self.io_after_close += 1
+        if self.raise_on_read is not None:
+            raise self.raise_on_read
+        chunk = bytes(self.rx[:n])
+        del self.rx[:n]
+        return chunk
+
+    def close(self):
+        self.is_open = False
+
+    def sent(self, cmd: str):
+        return [w for w in self.writes if w[:1] == cmd.encode()]
+
+
+def _frame_payload(frame: bytes) -> bytes:
+    pos = [0]
+
+    def rd(n: int) -> bytes:
+        c = frame[pos[0]:pos[0] + n]
+        pos[0] += len(c)
+        return c
+
+    return decode_crc_frame(rd)
+
+
+def _fake_client(ecu=None, timeout: float = 0.05):
+    """A SpeeduinoCRCClient on a FakeSerial transport (never calls open(): no physical port)."""
+    ecu = ecu or SimulatedSpeeduinoECU()
+    cli = SpeeduinoCRCClient(port="fake://ecu", timeout=timeout)
+    fs = FakeSerial(ecu)
+    cli._ser = fs
+    cli._closed = False
+    return cli, fs, ecu
+
+
+def _expect_raises(exc_type, fn, *args, **kwargs):
+    try:
+        fn(*args, **kwargs)
+    except exc_type as exc:
+        return exc
+    except Exception as exc:  # pragma: no cover - diagnostic path
+        raise AssertionError(f"expected {exc_type.__name__}, got {type(exc).__name__}: {exc}") from exc
+    raise AssertionError(f"expected {exc_type.__name__}, nothing raised")
+
+
+def _wait_until(pred, timeout: float = 3.0, step: float = 0.02) -> bool:
+    import time as _time
+
+    end = _time.monotonic() + timeout
+    while _time.monotonic() < end:
+        if pred():
+            return True
+        _time.sleep(step)
+    return bool(pred())
+
+
+def _forgetful(ecu, enabled):
+    """Make the simulated ECU acknowledge 'M' writes but keep the OLD value of the first byte that would change."""
+    import struct as _st
+
+    orig = type(ecu).handle_payload
+
+    def handler(payload: bytes) -> bytes:
+        if enabled[0] and payload[:1] == b"M" and len(payload) >= 7:
+            page = _st.unpack_from(">H", payload, 1)[0]
+            off, ln = _st.unpack_from("<HH", payload, 3)
+            ram = {2: ecu.page2_ram, 3: ecu.page3_ram, 7: ecu.page7_ram, 15: ecu.page15_ram}.get(page)
+            if ram is not None and 7 + ln <= len(payload) and off + ln <= len(ram):
+                for i in range(ln):
+                    if ram[off + i] != payload[7 + i]:
+                        keep = ram[off + i]
+                        resp = orig(ecu, payload)
+                        ram[off + i] = keep
+                        ecu.forgotten.append((page, off + i))
+                        return resp
+        return orig(ecu, payload)
+
+    ecu.forgotten = []
+    ecu.handle_payload = handler
+
+
+def test_w11_frame_format_resync_and_stale_responses() -> None:
+    from copilot.speeduino_protocol import SpeeduinoDisconnected, SpeeduinoProtocolError
+
+    # --- W11-T4: the late reply of the PREVIOUS command arrives after the next command's reset_input_buffer() ---
+    cli, fs, ecu = _fake_client()
+    for i in range(288):
+        ecu.page2_ram[i] = (i * 7 + 3) & 0xFF
+    truth = bytes(ecu.page2_ram[:64])
+    fs.plan = ["drop", "late2"]                       # 'M': 1st attempt lost, 2nd answered far too late
+    exc = _expect_raises(SpeeduinoProtocolError, cli.write_page_ram_raw, 2, 100, b"\x21" * 8, verify=False)
+    assert not isinstance(exc, SpeeduinoDisconnected) and "Timed out" in str(exc)
+    assert cli.is_connected and fs.is_open, "a response timeout is not a disconnection (Python: TimeoutError is an OSError)"
+    assert len(fs.sent("M")) == 2, "an idempotent 'M' is retried exactly once"
+    n_p = len(fs.sent("p"))
+    got = cli.read_page_raw(2, 0, 64)                 # the stale 1-byte 'M' ack is in front of the real 'p' reply
+    assert got == truth, "stale reply of the previous command was accepted as page data"
+    assert len(fs.sent("p")) - n_p == 2, "stale reply must be rejected by format and the read retried once"
+
+    # ... the other way round: a stale 65-byte 'p' reply in front of an 'M' ack, and a stale 'r' block in front of a 'p'.
+    cli, fs, ecu = _fake_client()
+    fs.plan = ["drop", "late2"]
+    _expect_raises(SpeeduinoProtocolError, cli.read_page_raw, 2, 0, 64)
+    cli.write_page_ram_raw(2, 0, bytes(range(1, 33)), verify=False)
+    assert len(fs.sent("M")) == 2, "a stale 65-byte page reply (return code OK) was taken for the 'M' acknowledge"
+    assert bytes(ecu.page2_ram[:32]) == bytes(range(1, 33)) and cli.read_page_raw(2, 0, 32) == bytes(range(1, 33))
+    cli, fs, ecu = _fake_client()
+    fs.plan = ["drop", "late2"]
+    _expect_raises(SpeeduinoProtocolError, cli.read_page_raw, 2, 0, 64)
+    cli.write_page_ram_raw(2, 0, bytes(range(1, 33)))  # same, with the read-back verification on
+    assert bytes(ecu.page2_ram[:32]) == bytes(range(1, 33))
+    cli, fs, ecu = _fake_client()
+    fs.plan = ["drop", "late2"]
+    _expect_raises(SpeeduinoProtocolError, cli.read_live_data, 0.0)
+    assert cli.read_page_raw(3, 0, 16) == bytes(ecu.page3_ram[:16])
+
+    # --- W11-I4: every framing fault is retried once after a resync; persistent faults surface as protocol errors ---
+    for fault in ("drop", "crc", "partial", "extra_before", "short", "long"):
+        cli, fs, ecu = _fake_client()
+        fs.plan = [fault]
+        resets0 = fs.resets
+        assert cli.read_page_raw(2, 0, 64) == bytes(ecu.page2_ram[:64]), fault
+        assert len(fs.sent("p")) == 2 and fs.resets - resets0 >= 3, f"{fault}: expected resync + one retry"
+        cli, fs, ecu = _fake_client()
+        fs.plan = [fault, fault]
+        exc = _expect_raises(SpeeduinoProtocolError, cli.read_page_raw, 2, 0, 64)
+        assert not isinstance(exc, SpeeduinoDisconnected), fault
+        assert cli.is_connected and len(fs.sent("p")) == 2, fault
+        assert cli.read_page_raw(2, 0, 64) == bytes(ecu.page2_ram[:64]), f"{fault}: link must be usable after the error"
+    cli, fs, ecu = _fake_client()
+    fs.plan = ["extra_after"]                          # a stray byte after a good frame is dropped by the next reset
+    assert cli.read_page_raw(2, 0, 64) == bytes(ecu.page2_ram[:64]) and len(fs.sent("p")) == 1
+    assert cli.read_page_raw(2, 64, 64) == bytes(ecu.page2_ram[64:128])
+
+    # liveData: reply length is checked too (a 130-byte block for a 134-byte request is not accepted silently).
+    cli, fs, ecu = _fake_client()
+    fs.plan = [lambda req, rep: encode_crc_frame(_frame_payload(rep)[:131])] * 2
+    _expect_raises(SpeeduinoProtocolError, cli.read_live_data, 0.0)
+    assert cli.och_m52_ok is False
+    assert cli.read_live_data(0.1).free_ram_bytes == 760 and cli.och_m52_ok is True
+
+    # 'b' is never retried (a lost reply must not turn into two EEPROM burns).
+    cli, fs, ecu = _fake_client()
+    cli.ping_signature()
+    cli.read_live_data(0.0)
+    fs.plan = ["drop"]
+    _expect_raises(SpeeduinoProtocolError, cli.burn_page_manual, 2, confirm=True, free_ram_bytes=760, sample_age_s=0.1)
+    assert len(fs.sent("b")) == 1 and ecu.burn_count == 1
+    # ... and only SERIAL_RC_BURN_OK counts as a Burn that happened.
+    for rc in (0x84, 0x85, 0x83, 0x00, 0x80):
+        fs.plan = [lambda req, rep_frame, rc=rc: encode_crc_frame(bytes([rc]))]
+        exc = _expect_raises(SpeeduinoProtocolError, cli.burn_page_manual, 2, confirm=True, free_ram_bytes=760, sample_age_s=0.1)
+        assert "burn" in str(exc).lower(), exc
+    sim_cli = SpeeduinoCRCClient(port="sim://m52")
+    sim_cli.open()
+    _expect_raises(SpeeduinoProtocolError, sim_cli.burn_page_manual, 1, confirm=True, free_ram_bytes=760, sample_age_s=0.1)
+    assert sim_cli.sim_ecu.burn_count == 0
+    sim_cli.close()
+
+    # The simulator path (sim://) goes through the same reply validation.
+    class _ShortPageECU(SimulatedSpeeduinoECU):
+        def handle_payload(self, payload: bytes) -> bytes:
+            resp = super().handle_payload(payload)
+            return resp[:-1] if payload[:1] == b"p" else resp
+
+    sim_cli = SpeeduinoCRCClient(port="sim://short", sim_ecu=_ShortPageECU())
+    sim_cli.open()
+    _expect_raises(SpeeduinoProtocolError, sim_cli.read_page_raw, 2, 0, 64)
+    sim_cli.close()
+    _expect_raises(SpeeduinoDisconnected, sim_cli.read_page_raw, 2, 0, 64)
+    print("[PASS] W11-T4: stale / late / corrupt / truncated replies rejected by format, resync + single retry, timeout != disconnect, 'b' never retried")
+
+
+def test_w11_page_bounds_verify_and_page15_lock() -> None:
+    import re
+    import struct as _st
+
+    from copilot import speeduino_protocol as sp
+    from copilot.speeduino_protocol import BurnRefused, SpeeduinoProtocolError, WriteVerifyError
+
+    # Constants are the firmware's (pages.cpp ini_page_sizes, board_avr2560.h SERIAL_BUFFER_SIZE) and the campaign invariants.
+    pages_cpp = (ROOT_DIR / "speeduino-m52-adv" / "speeduino" / "pages.cpp").read_text(encoding="utf-8")
+    m = re.search(r"ini_page_sizes\[\]\s*=\s*\{([^}]*)\}", pages_cpp)
+    assert m, "ini_page_sizes not found in pages.cpp"
+    fw_sizes = [int(x) for x in m.group(1).split(",")]
+    assert len(fw_sizes) == 16 and fw_sizes[0] == 0
+    assert sp.PAGE_SIZES == {i: fw_sizes[i] for i in range(1, 16)}, "Co-Pilot PAGE_SIZES != firmware ini_page_sizes"
+    board_h = (ROOT_DIR / "speeduino-m52-adv" / "speeduino" / "board_avr2560.h").read_text(encoding="utf-8")
+    assert "#define SERIAL_BUFFER_SIZE (256+7+1)" in board_h and sp.SERIAL_BUFFER_SIZE == 264
+    assert sp.MIN_FREE_RAM_BYTES == 250 and sp.AUTO_BURN is False and sp.SAMPLE_MAX_AGE_S == 2.0
+
+    # --- W11-T5: page limits are validated locally, before a single byte is sent ---
+    cli, fs, ecu = _fake_client()
+    bad = [(0, 0, 1), (16, 0, 1), (255, 0, 1), (-1, 0, 1), (True, 0, 1), (2, 288, 1), (2, 0, 289), (2, 287, 2), (2, -1, 1),
+           (2, 0, -1), (15, 200, 57), (8, 384, 1), (1, 128, 1), (2, 65535, 2)]
+    for page, off, ln in bad:
+        _expect_raises(ValueError, cli.read_page_raw, page, off, ln)
+        if ln >= 0:
+            _expect_raises(ValueError, cli.write_page_ram_raw, page, off, b"\x00" * ln)
+    assert fs.writes == [], f"out-of-range requests reached the wire: {fs.writes}"
+    assert cli.read_page_raw(2, 288, 0) == b"" and fs.writes == []
+    assert cli.read_page_raw(2, 280, 8) == bytes(ecu.page2_ram[280:288])          # exactly up to the page size
+    assert cli.read_page_raw(15, 106, 94) == bytes(ecu.page15_ram[106:200])
+    # reply one byte short / long (valid CRC) -> protocol error, never silently misaligned data
+    for fault in ("short", "long"):
+        cli, fs, ecu = _fake_client()
+        fs.plan = ["ok", fault, fault]                 # 2nd block of a 128-byte read
+        exc = _expect_raises(SpeeduinoProtocolError, cli.read_page_raw, 2, 0, 128)
+        assert "expected 65" in str(exc), exc
+
+    # --- W11-T6 (driver): an ECU that acknowledges but "forgets" one byte is caught by the read-back ---
+    cli, fs, ecu = _fake_client()
+    flag = [True]
+    _forgetful(ecu, flag)
+    base = bytes(ecu.page2_ram[:256])
+    new = bytearray(base)
+    new[77] = (base[77] + 9) & 0xFF
+    new[200] = (base[200] + 5) & 0xFF
+    exc = _expect_raises(WriteVerifyError, cli.write_page_ram_raw, 2, 0, bytes(new))
+    assert isinstance(exc, SpeeduinoProtocolError)
+    assert f"page 2 offset 77: wrote 0x{new[77]:02x} read 0x{base[77]:02x}" in str(exc), exc
+    assert ecu.forgotten[0] == (2, 77)
+    exc = _expect_raises(WriteVerifyError, cli.write_page_ram_raw, 3, 16, bytes((b + 1) & 0xFF for b in ecu.page3_ram[16:20]))
+    assert "page 3 offset 16:" in str(exc), exc
+    # Every table writer goes through the verified path.
+    ve = [[int(ecu.page2_ram[li * 16 + ri]) for ri in range(16)] for li in range(16)]
+    ve[3][4] = min(255, ve[3][4] + 4)
+    _expect_raises(WriteVerifyError, cli.write_ve_table_ram, ve)
+    ign = [[int(ecu.page3_ram[li * 16 + ri]) - 40 for ri in range(16)] for li in range(16)]
+    ign[2][2] += 1
+    _expect_raises(WriteVerifyError, cli.write_ign_table_ram, ign)
+    vvt = [[ecu.page7_ram[80 + li * 8 + ri] * 0.5 for ri in range(8)] for li in range(8)]
+    vvt[1][1] = 50.0 if vvt[1][1] != 50.0 else 40.0
+    _expect_raises(WriteVerifyError, cli.write_vvt_table_ram, vvt)
+    _expect_raises(WriteVerifyError, cli.write_ve_chunk, 0, bytes((b + 1) & 0xFF for b in ecu.page2_ram[:4]))
+    flag[0] = False
+    cli.write_ve_table_ram(ve)                           # healthy ECU: verified write succeeds
+    assert ecu.page2_ram[3 * 16 + 4] == ve[3][4]
+    _expect_raises(ValueError, cli.write_ve_chunk, 250, b"\x01" * 8)               # VE cells only (0..255)
+    assert ecu.burn_count == 0
+
+    # --- W11-T8: Page 15 writes are locked in the driver until signature + product + 134-byte liveData are confirmed ---
+    cli, fs, ecu = _fake_client()
+    cfg = M52Page15Config.from_bytes(bytes(ecu.page15_ram[106:200]))
+    cfg.apply_field_edit("itb_baro_switch_pct", 88)
+    before15 = bytes(ecu.page15_ram)
+    _expect_raises(BurnRefused, cli.write_m52_page15_ram, cfg)                      # nothing identified yet
+    cli.ping_signature()
+    assert cli.is_m52_v3 is True and cli.och_m52_ok is False
+    _expect_raises(BurnRefused, cli.write_m52_page15_ram, cfg)                      # liveData length not confirmed yet
+    assert fs.sent("M") == [] and bytes(ecu.page15_ram) == before15, "Page 15 bytes were sent while locked"
+    cli.read_live_data(0.0)
+    assert cli.och_m52_ok is True
+    cli.write_m52_page15_ram(cfg)
+    assert bytes(ecu.page15_ram[106:200]) == cfg.to_bytes() and bytes(ecu.page15_ram[:106]) == before15[:106]
+
+    class _Stock6ECU(SimulatedSpeeduinoECU):             # stock firmware: other product string
+        def handle_payload(self, payload: bytes) -> bytes:
+            if payload[:1] == b"S":
+                return bytes([0x00]) + b"Speeduino 2025.01.6"
+            return super().handle_payload(payload)
+
+    class _Och130ECU(SimulatedSpeeduinoECU):             # 130-byte liveData only
+        def handle_payload(self, payload: bytes) -> bytes:
+            if payload[:1] == b"r" and len(payload) >= 7 and sum(_st.unpack_from("<HH", payload, 3)) > 130:
+                return bytes([0x84])
+            return super().handle_payload(payload)
+
+    class _OtherSigECU(SimulatedSpeeduinoECU):
+        def handle_payload(self, payload: bytes) -> bytes:
+            if payload[:1] == b"Q":
+                return bytes([0x00]) + b"speeduino 202402"
+            return super().handle_payload(payload)
+
+    for ecu_cls in (_Stock6ECU, _Och130ECU, _OtherSigECU):
+        cli, fs, ecu = _fake_client(ecu_cls())
+        cli.ping_signature()
+        cli.read_live_data(0.0)
+        assert not (cli.is_m52_v3 and cli.och_m52_ok), ecu_cls.__name__
+        before15 = bytes(ecu.page15_ram)
+        _expect_raises(BurnRefused, cli.write_m52_page15_ram, cfg)
+        _expect_raises(BurnRefused, cli.burn_page_manual, 15, confirm=True, free_ram_bytes=760, sample_age_s=0.1)
+        assert fs.sent("M") == [] and fs.sent("b") == [] and bytes(ecu.page15_ram) == before15 and ecu.burn_count == 0
+        cli.burn_page_manual(2, confirm=True, free_ram_bytes=760, sample_age_s=0.1)   # other pages are not affected by the lock
+        assert ecu.burn_count == 1
+    # A reconnect forgets the identification (open() on the simulator path).
+    sim_cli = SpeeduinoCRCClient(port="sim://m52")
+    sim_cli.open()
+    sim_cli.ping_signature()
+    sim_cli.read_live_data(0.0)
+    assert sim_cli.is_m52_v3 and sim_cli.och_m52_ok
+    sim_cli.open()
+    assert not sim_cli.is_m52_v3 and not sim_cli.och_m52_ok
+    sim_cli.close()
+
+    # --- simulated ECU mirrors firmware rules F1-F4 (raw frames) ---
+    ecu = SimulatedSpeeduinoECU()
+
+    def raw(payload: bytes) -> bytes:
+        return _frame_payload(ecu.exchange_frame(encode_crc_frame(payload)))
+
+    assert _frame_payload(ecu.exchange_frame(b"\x00\x00")) == b"\x84"                 # empty frame header
+    assert _frame_payload(ecu.exchange_frame(_st.pack(">H", 265) + b"p")) == b"\x84"  # header above the 264 B buffer
+    assert _frame_payload(ecu.exchange_frame(_st.pack(">H", 0x7200))) == b"\x84"
+    assert raw(b"p\x00\x02" + _st.pack("<HH", 0, 263))[0] == 0x00 and len(raw(b"p\x00\x02" + _st.pack("<HH", 0, 263))) == 264
+    assert raw(b"p\x00\x02" + _st.pack("<HH", 0, 264)) == b"\x84"                    # reply would not fit
+    assert raw(b"p\x00\x02" + _st.pack("<HH", 281, 8)) == b"\x84"
+    assert raw(b"p\x00\x02" + _st.pack("<HH", 0xFFFF, 2)) == b"\x84"
+    assert raw(b"p\x00\x10" + _st.pack("<HH", 0, 1)) == b"\x84"                      # page 16
+    assert raw(b"p\x00\x02") == b"\x84"
+    ram0 = bytes(ecu.page2_ram)
+    assert raw(b"M\x00\x02" + _st.pack("<HH", 0, 100) + b"\x55" * 4) == b"\x84"      # header says 100, 4 bytes sent
+    assert raw(b"M\x00\x02" + _st.pack("<HH", 285, 4) + b"\x55" * 4) == b"\x84"
+    assert raw(b"M\x00\x02" + _st.pack("<HH", 0xFFFF, 2) + b"\x55" * 2) == b"\x84"
+    assert bytes(ecu.page2_ram) == ram0 and ecu.ram_write_count == 0
+    assert raw(b"t\x00\x02" + _st.pack(">HH", 768, 256) + bytes(256)) == b"\x00"
+    assert raw(b"t\x00\x02" + _st.pack(">HH", 769, 256) + bytes(256)) == b"\x84"
+    assert raw(b"t\x00\x02" + _st.pack(">HH", 0, 256) + bytes(255)) == b"\x84"
+    assert raw(b"t\x00\x01" + _st.pack(">HH", 0, 64) + bytes(20)) == b"\x84"
+    for cal_page in (0, 1):
+        assert raw(bytes([0x74, 0, cal_page]) + _st.pack(">HH", 0, 64) + bytes(64)) == b"\x00"
+        assert raw(bytes([0x74, 0, cal_page]) + _st.pack(">HH", 0, 32) + bytes(32)) == b"\x84"
+    assert raw(b"t\x00\x03" + _st.pack(">HH", 0, 64) + bytes(64)) == b"\x84"
+    print("[PASS] W11-T5/T6/T8: page limits validated locally, short/long replies rejected, read-back verify with exact offset, Page 15 driver lock")
+
+
+def test_w11_burn_gate_matrix() -> None:
+    import inspect
+
+    from copilot import speeduino_protocol as sp
+    from copilot.speeduino_protocol import BurnRefused
+
+    assert sp.AUTO_BURN is False
+    # keyword-only, no defaults: a Burn cannot be requested without stating confirmation, freeRAM and sample age.
+    for fn in (SpeeduinoCRCClient.burn_page_manual, SpeeduinoCRCClient.burn_ve_page_manual):
+        params = inspect.signature(fn).parameters
+        for name in ("confirm", "free_ram_bytes", "sample_age_s"):
+            assert params[name].kind is inspect.Parameter.KEYWORD_ONLY and params[name].default is inspect.Parameter.empty, (fn.__name__, name)
+    cli, fs, ecu = _fake_client()
+    cli.ping_signature()
+    cli.read_live_data(0.0)
+    _expect_raises(TypeError, cli.burn_page_manual, 2)
+    _expect_raises(TypeError, cli.burn_page_manual, 2, True, 760, 0.1)
+    _expect_raises(TypeError, cli.burn_ve_page_manual)
+    _expect_raises(TypeError, cli.burn_page_manual, 2, confirm=True, free_ram_bytes=760)
+    assert fs.sent("b") == [] and ecu.burn_count == 0
+
+    confirms = [True, False, 1, "true", None]
+    rams = [None, 0, 249, 250, 760]
+    ages = [None, 0.5, 2.0, 2.01]
+    combos = 0
+    allowed = 0
+    for page in (2, 15):
+        for v3 in (True, False):
+            for och in (True, False):
+                for confirm in confirms:
+                    for ram in rams:
+                        for age in ages:
+                            cli.is_m52_v3 = v3
+                            cli.och_m52_ok = och
+                            expect = (confirm is True) and (ram is not None and ram >= 250) and (age is not None and age <= 2.0) \
+                                and (page != 15 or (v3 and och))
+                            burns0 = ecu.burn_count
+                            sent0 = len(fs.sent("b"))
+                            try:
+                                cli.burn_page_manual(page, confirm=confirm, free_ram_bytes=ram, sample_age_s=age)
+                                ok = True
+                            except BurnRefused:
+                                ok = False
+                            combos += 1
+                            allowed += 1 if ok else 0
+                            ctx = (page, v3, och, confirm, ram, age)
+                            assert ok == expect, f"burn gate mismatch for {ctx}: allowed={ok}"
+                            assert ecu.burn_count - burns0 == (1 if expect else 0), ctx
+                            assert len(fs.sent("b")) - sent0 == (1 if expect else 0), ctx   # refused = not a byte on the wire
+    assert combos == 2 * 2 * 2 * 5 * 5 * 4 and allowed == (4 + 1) * 4 and ecu.burn_count == allowed
+    cli.is_m52_v3 = True
+    cli.och_m52_ok = True
+    # Hostile sample values: never a Burn, never a frame.
+    sent0 = len(fs.sent("b"))
+    for ram, age in ((float("nan"), 0.1), (760, float("nan")), (760, -0.1), (760, True), (True, 0.1), (249.99, 0.1), (-1, 0.1),
+                     (760, float("inf")), ("abc", 0.1), (760, "old"), ([760], 0.1)):
+        _expect_raises(BurnRefused, cli.burn_page_manual, 2, confirm=True, free_ram_bytes=ram, sample_age_s=age)
+    try:
+        cli.burn_page_manual(2, confirm=True, free_ram_bytes=float("inf"), sample_age_s=0.1)
+        raise AssertionError("free_ram=inf must not burn")
+    except (BurnRefused, OverflowError):
+        pass
+    for page in (0, 16, 255, -1, True, None, "2"):
+        try:
+            cli.burn_page_manual(page, confirm=True, free_ram_bytes=760, sample_age_s=0.1)
+            raise AssertionError(f"burn of invalid page {page!r} accepted")
+        except (ValueError, TypeError, BurnRefused):
+            pass
+    assert len(fs.sent("b")) == sent0, "a refused / invalid Burn put bytes on the wire"
+    # burn_ve_page_manual forwards the very same gate.
+    _expect_raises(BurnRefused, cli.burn_ve_page_manual, confirm=1, free_ram_bytes=760, sample_age_s=0.1)
+    _expect_raises(BurnRefused, cli.burn_ve_page_manual, confirm=True, free_ram_bytes=249, sample_age_s=0.1)
+    _expect_raises(BurnRefused, cli.burn_ve_page_manual, confirm=True, free_ram_bytes=760, sample_age_s=2.5)
+    b0 = ecu.burn_count
+    cli.burn_ve_page_manual(confirm=True, free_ram_bytes=250, sample_age_s=2.0)
+    assert ecu.burn_count == b0 + 1 and fs.sent("b")[-1] == b"b\x00\x02"
+
+    # W11-I6: the only place in the Co-Pilot that can emit a 'b' frame is the gated driver method, and the web layer
+    # reaches it only through its two manual-burn handlers.
+    import re
+
+    proto_src = (ROOT_DIR / "copilot" / "speeduino_protocol.py").read_text(encoding="utf-8")
+    web_src = (ROOT_DIR / "copilot" / "web_app.py").read_text(encoding="utf-8")
+    assert len(re.findall(r'send_command\(\s*b"b"', proto_src)) == 1
+    for other in sorted((ROOT_DIR / "copilot").glob("*.py")):
+        if other.name != "speeduino_protocol.py":
+            src = other.read_text(encoding="utf-8")
+            assert 'b"b"' not in src and "b'b'" not in src, f"raw burn frame built in {other.name}"
+    assert len(re.findall(r"\.burn_page_manual\b", web_src)) == 1 and len(re.findall(r"\.burn_ve_page_manual\b", web_src)) == 1
+    assert web_src.count("confirm=True,") == 2 and "auto_burn" in web_src
+    print(f"[PASS] W11-T7: burn gate matrix {combos} combinations ({allowed} allowed), keyword-only, hostile values, single gated 'b' path")
+
+
+def test_w11_disconnect_detection_driver_and_web() -> None:
+    import threading
+    import time as _time
+
+    import serial as _serial
+
+    from copilot.speeduino_protocol import SpeeduinoDisconnected, SpeeduinoProtocolError
+
+    # --- driver: a transport exception closes the port and is reported as a disconnection ---
+    for where in ("write", "read", "reset"):
+        for exc_obj in (_serial.SerialException("device reports readiness to read but returned no data"), OSError(5, "Input/output error")):
+            cli, fs, ecu = _fake_client()
+            cli.read_live_data(0.0)
+            setattr(fs, "raise_on_" + where, exc_obj)
+            exc = _expect_raises(SpeeduinoDisconnected, cli.read_live_data, 0.1)
+            assert isinstance(exc, ConnectionError) and "ECU desconectada" in str(exc)
+            assert fs.is_open is False and cli._ser is None and cli.is_connected is False, (where, exc_obj)
+            _expect_raises(SpeeduinoDisconnected, cli.read_page_raw, 2, 0, 4)
+            _expect_raises(SpeeduinoDisconnected, cli.write_page_ram_raw, 2, 0, b"\x10")
+            _expect_raises(SpeeduinoDisconnected, cli.burn_page_manual, 2, confirm=True, free_ram_bytes=760, sample_age_s=0.1)
+            assert fs.io_after_close == 0, "the closed port was used again"
+    # the port dies while the driver is resynchronising after a timeout
+    cli, fs, ecu = _fake_client()
+    fs.plan = ["drop"]
+    fs.reset_fail_from = fs.resets + 1
+    fs.reset_fail_exc = _serial.SerialException("device disconnected")
+    _expect_raises(SpeeduinoDisconnected, cli.read_page_raw, 2, 0, 4)
+    assert fs.is_open is False and cli.is_connected is False and len(fs.sent("p")) == 1 and fs.io_after_close == 0
+    # mid-write disconnection: the error surfaces, nothing is retried on a dead port
+    cli, fs, ecu = _fake_client()
+
+    def die_on_second(req, rep):
+        fs.raise_on_read = _serial.SerialException("unplugged")
+        return rep
+
+    fs.plan = ["ok", die_on_second]
+    _expect_raises(SpeeduinoDisconnected, cli.write_page_ram_raw, 2, 0, bytes(range(200)))
+    assert cli.is_connected is False and len(fs.sent("M")) == 2
+    # a timeout is NOT a disconnection (regression: TimeoutError is a subclass of OSError)
+    cli, fs, ecu = _fake_client()
+    fs.plan = ["drop", "drop"]
+    exc = _expect_raises(SpeeduinoProtocolError, cli.read_live_data, 0.0)
+    assert not isinstance(exc, ConnectionError) and cli.is_connected and fs.is_open
+
+    # --- web: the poll loop notices within one cycle, switches auto-apply off and stops ---
+    with TestClient(app) as tc:
+        assert tc.post("/api/mode", json={"mode": 2}).status_code == 200
+        assert tc.post("/api/connect", json={"port": "sim://m52"}).status_code == 200
+        cli = controller.client
+        fs = FakeSerial(cli.sim_ecu)
+        cli._ser = fs                                    # same client, now on the fake serial transport
+        cli.sim_ecu = None
+        assert _wait_until(lambda: len(fs.sent("r")) >= 3), "poll loop is not using the fake transport"
+        assert tc.post("/api/live-auto-apply", json={"enabled": True, "tables": ["ve"], "interval_sec": 1.5}).status_code == 200
+        st = tc.get("/api/status").json()
+        assert st["connected"] is True and st["live_auto_apply"] is True
+        t0 = _time.monotonic()
+        fs.raise_on_read = _serial.SerialException("device disconnected")
+        assert _wait_until(lambda: controller.connected is False, timeout=2.0), "poll loop did not notice the disconnection"
+        took = _time.monotonic() - t0
+        st = tc.get("/api/status").json()
+        assert st["connected"] is False and st["live_auto_apply"] is False and st["last_error"] == "ECU desconectada", st.get("last_error")
+        assert cli.is_connected is False and fs.is_open is False
+        assert took < 0.6, f"disconnection took {took:.2f} s to show (poll cycle is 0.1 s)"
+        n_r = len(fs.writes)
+        _time.sleep(0.3)
+        assert len(fs.writes) == n_r and fs.io_after_close == 0, "polling continued on a closed port"
+        assert tc.post("/api/ve/burn", json={"confirm": True}).status_code == 400          # not connected
+        assert tc.post("/api/disconnect").status_code == 200
+
+        # 5 consecutive generic failures == disconnected; fewer are only reported
+        assert tc.post("/api/connect", json={"port": "sim://m52"}).status_code == 200
+        cli = controller.client
+        real_read = cli.read_live_data
+        fails = [0]
+        limit = [3]
+
+        def flaky(t_sec):
+            if fails[0] < limit[0]:
+                fails[0] += 1
+                raise RuntimeError("boom")
+            return real_read(t_sec)
+
+        cli.read_live_data = flaky
+        assert _wait_until(lambda: fails[0] == 3 and controller.last_error is None, timeout=3.0), "3 failures must be survivable"
+        assert controller.connected is True and cli.is_connected is True
+        assert tc.post("/api/live-auto-apply", json={"enabled": True, "tables": ["ve"], "interval_sec": 1.5}).status_code == 200
+        fails[0] = 0
+        limit[0] = 10 ** 6
+        assert _wait_until(lambda: controller.connected is False, timeout=3.0), "5 consecutive failures must disconnect"
+        assert fails[0] == 5, f"expected exactly 5 failed polls before giving up, saw {fails[0]}"
+        st = tc.get("/api/status").json()
+        assert st["connected"] is False and st["live_auto_apply"] is False and st["last_error"] == "ECU desconectada"
+        assert cli.is_connected is False
+        assert tc.post("/api/disconnect").status_code == 200
+    assert threading.active_count() < 50
+    print("[PASS] W11-T9: SerialException/OSError -> SpeeduinoDisconnected + port closed; web poll loop disconnects in one cycle / after 5 failures, auto-apply off")
+
+
+def test_w11_web_burn_endpoints_fail_closed() -> None:
+    import threading
+    import time as _time
+
+    with TestClient(app) as tc:
+        assert tc.post("/api/mode", json={"mode": 2}).status_code == 200
+        assert tc.post("/api/connect", json={"port": "sim://m52"}).status_code == 200
+        cli = controller.client
+        ecu = cli.sim_ecu
+        assert _wait_until(lambda: controller._last_sample_mono is not None and cli.och_m52_ok)
+        assert tc.get("/api/status").json()["auto_burn"] is False
+        real_read = cli.read_live_data
+
+        # Freeze the poll loop inside read_live_data so that the "last sample" can be staged deterministically.
+        gate = threading.Event()
+        entered = threading.Event()
+
+        def blocked(t_sec):
+            entered.set()
+            gate.wait(timeout=10.0)
+            return real_read(t_sec)
+
+        cli.read_live_data = blocked
+        assert entered.wait(timeout=3.0)
+        good = controller.copilot.last_sample
+        assert good is not None and good.free_ram_bytes == 760
+
+        def sample(free_ram):
+            return TelemetrySample(t_sec=good.t_sec, rpm=900, map_kpa=34, baro_kpa=92, tps=0.5, afr=14.6, afr_target=14.7,
+                                   clt=86, iat=35, load=22, ve_current=45, free_ram_bytes=free_ram)
+
+        # Spy on the driver gate: the web layer has to refuse on its own (first gate) BEFORE asking the driver, and when
+        # it does ask, it must hand over the real sample (freeRAM and age), not constants.
+        driver_calls = []
+        real_burn = cli.burn_page_manual
+
+        def burn_spy(page, **kw):
+            driver_calls.append((page, kw))
+            return real_burn(page, **kw)
+
+        cli.burn_page_manual = burn_spy
+
+        def burn_all(expect_status, why):
+            b0 = ecu.burn_count
+            c0 = len(driver_calls)
+            r1 = tc.post("/api/ve/burn", json={"confirm": True})
+            r2 = tc.post("/api/tables/burn", json={"confirm": True, "pages": [3]})
+            assert r1.status_code == expect_status and r2.status_code == expect_status, f"{why}: {r1.status_code}/{r2.status_code} {r1.text[:120]}"
+            assert ecu.burn_count == b0 + (2 if expect_status == 200 else 0), why
+            assert len(driver_calls) == c0 + (2 if expect_status == 200 else 0), f"{why}: the web gate let the request through to the driver"
+
+        burns_before = ecu.burn_count
+        # no explicit confirmation
+        assert tc.post("/api/ve/burn", json={"confirm": False}).status_code == 400
+        assert tc.post("/api/tables/burn", json={"confirm": False, "pages": [3]}).status_code == 400
+        for body in ({}, {"confirm": 0}, {"confirm": "false"}, {"pages": [3]}):         # a missing confirmation is a refusal too
+            assert tc.post("/api/ve/burn", json=body).status_code == 400, body
+            assert tc.post("/api/tables/burn", json=dict(body, pages=[3])).status_code == 400, body
+        assert tc.post("/api/ve/burn", json={"confirm": None}).status_code == 422
+        # sample missing / stale
+        controller._last_sample_mono = None
+        burn_all(409, "no sample timestamp")
+        controller._last_sample_mono = _time.monotonic()
+        controller.copilot.last_sample = None
+        burn_all(409, "no sample")
+        controller.copilot.last_sample = good
+        controller._last_sample_mono = _time.monotonic() - 2.5
+        burn_all(409, "stale sample")
+        # freeRAM: 0 used to slip through the old `0 < free < min` test
+        for free in (0, 1, 249):
+            controller._last_sample_mono = _time.monotonic()
+            controller.copilot.last_sample = sample(free)
+            burn_all(409, f"freeRAM {free}")
+        # a configured threshold below 250 cannot lower the invariant; above 250 it is honoured
+        controller.copilot.cfg.min_free_ram_bytes = 10
+        controller._last_sample_mono = _time.monotonic()
+        controller.copilot.last_sample = sample(249)
+        burn_all(409, "min_free_ram_bytes below the invariant")
+        controller.copilot.cfg.min_free_ram_bytes = 400
+        controller._last_sample_mono = _time.monotonic()
+        controller.copilot.last_sample = sample(399)
+        burn_all(409, "configured threshold 400")
+        controller.copilot.cfg.min_free_ram_bytes = 250
+        assert ecu.burn_count == burns_before, "a refused Burn reached the ECU"
+        # fresh sample, enough RAM, explicit confirmation -> both endpoints burn
+        controller._last_sample_mono = _time.monotonic()
+        controller.copilot.last_sample = sample(250)
+        burn_all(200, "fresh sample with 250 B")
+        assert [c[0] for c in driver_calls[-2:]] == [2, 3]
+        for _pg, kw in driver_calls[-2:]:
+            assert sorted(kw) == ["confirm", "free_ram_bytes", "sample_age_s"] and kw["confirm"] is True, kw
+            assert kw["free_ram_bytes"] == 250 and 0.0 <= kw["sample_age_s"] <= 2.0, kw
+        # second gate (driver): Page 15 refused when the driver has not confirmed the M52 v3 firmware, even if the web flag says writable
+        controller._last_sample_mono = _time.monotonic()
+        controller.copilot.last_sample = sample(760)
+        assert controller.copilot.multitable.page15_writable is True
+        cli.is_m52_v3 = False
+        b0 = ecu.burn_count
+        c0 = len(driver_calls)
+        r = tc.post("/api/tables/burn", json={"confirm": True, "pages": [15]})
+        assert r.status_code == 409 and "Page 15" in r.text and ecu.burn_count == b0, r.text
+        assert len(driver_calls) == c0 + 1 and driver_calls[-1][0] == 15 and driver_calls[-1][1]["free_ram_bytes"] == 760
+        cli.is_m52_v3 = True
+        controller.copilot.multitable.page15_writable = False                     # first gate (web)
+        assert tc.post("/api/tables/burn", json={"confirm": True, "pages": [15]}).status_code == 409 and ecu.burn_count == b0
+        assert len(driver_calls) == c0 + 1
+        controller.copilot.multitable.page15_writable = True
+        controller._last_sample_mono = _time.monotonic()
+        r = tc.post("/api/tables/burn", json={"confirm": True, "pages": [15]})
+        assert r.status_code == 200 and ecu.burn_count == b0 + 1
+
+        # Live auto-apply obeys the same fail-closed sample rule (and never burns). The tick is driven on the app's own
+        # event loop (the poll loop is still frozen), with real pending VE changes so that a tick that runs does write.
+        t = 50.0
+        for _ in range(40):
+            controller.copilot.process_sample(TelemetrySample(
+                t_sec=t, rpm=2600.0, map_kpa=62.0, baro_kpa=92.0, tps=15.0, afr=15.0, afr_target=12.8, clt=88.0, iat=35.0,
+                load=45.0, ve_current=60.0, pw_ms=3.5, ego_corr=105.0))
+            t += 0.05
+        assert len(controller.copilot.compute_target_ve_table()[1]) > 0
+        assert tc.post("/api/live-auto-apply", json={"enabled": True, "tables": ["ve"], "interval_sec": 1.5}).status_code == 200
+        w0 = ecu.ram_write_count
+        for stage in ("none", "no-clock", "stale", "low0", "low249"):
+            controller.copilot.last_sample = None if stage == "none" else sample({"low0": 0, "low249": 249}.get(stage, 760))
+            controller._last_sample_mono = None if stage == "no-clock" else \
+                ((_time.monotonic() - 2.5) if stage == "stale" else _time.monotonic())
+            assert tc.portal.call(controller._run_live_auto_apply_tick, True) == 0, stage
+            assert ecu.ram_write_count == w0, f"auto-apply wrote to the ECU with sample state {stage!r}"
+        controller.copilot.last_sample = sample(250)
+        controller._last_sample_mono = _time.monotonic()
+        assert tc.portal.call(controller._run_live_auto_apply_tick, True) >= 1, "positive control: a fresh sample with 250 B must apply"
+        assert ecu.ram_write_count > w0 and controller.copilot.current_ve_table == [
+            [int(ecu.page2_ram[li * 16 + ri]) for ri in range(16)] for li in range(16)]
+        assert ecu.burn_count == b0 + 1, "auto-apply must never burn"
+        controller.live_auto_apply = False
+        b_end = ecu.burn_count
+
+        del cli.burn_page_manual
+        cli.read_live_data = real_read
+        gate.set()
+        assert _wait_until(lambda: controller.copilot.last_sample is not None and controller.copilot.last_sample.free_ram_bytes == 760)
+        assert ecu.burn_count == b_end
+        assert tc.post("/api/disconnect").status_code == 200
+        # disconnected -> 400, and the sample clock is cleared
+        assert controller._last_sample_mono is None
+        assert tc.post("/api/ve/burn", json={"confirm": True}).status_code == 400
+    print("[PASS] W11-T10: /api/ve/burn and /api/tables/burn fail closed (no / stale sample, freeRAM 0..249, threshold floor 250), double Page 15 gate")
+
+
+def test_w11_verified_writes_keep_local_state_consistent() -> None:
+    with TestClient(app, raise_server_exceptions=False) as tc:
+        assert tc.post("/api/mode", json={"mode": 2}).status_code == 200
+        assert tc.post("/api/connect", json={"port": "sim://m52"}).status_code == 200
+        cli = controller.client
+        ecu = cli.sim_ecu
+        assert _wait_until(lambda: cli.och_m52_ok)
+        flag = [False]
+        _forgetful(ecu, flag)
+        mt = controller.copilot.multitable
+
+        def ecu_ve():
+            return [[int(ecu.page2_ram[li * 16 + ri]) for ri in range(16)] for li in range(16)]
+
+        def ecu_ign():
+            return [[int(ecu.page3_ram[li * 16 + ri]) - 40 for ri in range(16)] for li in range(16)]
+
+        def ecu_vvt():
+            return [[ecu.page7_ram[80 + li * 8 + ri] * 0.5 for ri in range(8)] for li in range(8)]
+
+        def local_state():
+            return (
+                [row[:] for row in controller.copilot.current_ve_table], [row[:] for row in mt.ign_table],
+                [row[:] for row in mt.vvt_table], mt.page15_cfg.to_bytes(), len(controller.copilot.ve_snapshots), len(mt.snapshots),
+                sorted(controller.dirty_pages), controller.ram_write_count, len(controller.recent_changes),
+            )
+
+        def assert_in_sync(why):
+            assert controller.copilot.current_ve_table == ecu_ve(), f"{why}: VE local != ECU RAM"
+            assert [[int(v) for v in row] for row in mt.ign_table] == ecu_ign(), f"{why}: ignition local != ECU RAM"
+            assert [[float(v) for v in row] for row in mt.vvt_table] == ecu_vvt(), f"{why}: VANOS local != ECU RAM"
+            assert mt.page15_cfg.to_bytes() == bytes(ecu.page15_ram[106:200]), f"{why}: Page 15 local != ECU RAM"
+
+        assert_in_sync("after connect")
+
+        # 1) healthy edits: the value the ECU gets is exactly the value the Co-Pilot keeps (clamps included)
+        wot_row = max(range(16), key=lambda i: mt.ign_load_bins[i])
+        low_row = min(range(16), key=lambda i: mt.ign_load_bins[i])
+        assert mt.ign_load_bins[wot_row] >= 85.0 > mt.ign_load_bins[low_row]
+        for v in (-3, 5.4, 5.5, 6.5, 27.5, 28.49, 28.5, 35, 41.5, 42.5, 60):
+            for row in (wot_row, low_row):
+                r = tc.post("/api/tables/edit-cell", json={"table_id": "ign", "li": row, "ri": 5, "value": v})
+                assert r.status_code == 200, r.text
+                got = ecu.page3_ram[row * 16 + 5] - 40
+                assert got == mt.ign_table[row][5] == r.json()["new"], f"ign edit {v}: ECU {got}, local {mt.ign_table[row][5]}, reply {r.json()['new']}"
+                assert 6 <= got <= (28 if row == wot_row else 42), f"ignition clamp violated: {got} deg in row {row}"
+        for v in (0, 0.4, 0.5, 1.5, 254.5, 255.5, 300, 77.5, 78.5):
+            r = tc.post("/api/tables/edit-cell", json={"table_id": "ve", "li": 2, "ri": 9, "value": v})
+            assert r.status_code == 200 and ecu.page2_ram[2 * 16 + 9] == controller.copilot.current_ve_table[2][9] == r.json()["new"], (v, r.text)
+            assert 1 <= ecu.page2_ram[2 * 16 + 9] <= 255
+        for v in (-5, 0.2, 0.25, 0.75, 49.74, 99.8, 150):
+            r = tc.post("/api/tables/edit-cell", json={"table_id": "vvt", "li": 4, "ri": 4, "value": v})
+            assert r.status_code == 200 and ecu.page7_ram[80 + 4 * 8 + 4] * 0.5 == mt.vvt_table[4][4] == r.json()["new"], (v, r.text)
+        r = tc.post("/api/tables/edit-cell", json={"table_id": "page15", "field": "ego_delay_ms", "index": 0, "value": 450})
+        assert r.status_code == 200
+        assert_in_sync("after healthy edits")
+        for bad in ({"table_id": "ve", "li": 99, "ri": 0, "value": 50}, {"table_id": "ign", "li": 0, "ri": -1, "value": 20},
+                    {"table_id": "ve", "li": 0, "ri": 0, "value": "abc"}, {"table_id": "vvt", "li": 8, "ri": 0, "value": 10}):
+            before = local_state()
+            assert tc.post("/api/tables/edit-cell", json=bad).status_code == 400, bad
+            assert local_state() == before
+        assert_in_sync("after rejected edits")
+
+        # 2) W11-I5: the ECU acknowledges but keeps an old byte -> the request fails and NOTHING local changes
+        flag[0] = True
+        edits = [
+            {"table_id": "ve", "li": 0, "ri": 0, "value": controller.copilot.current_ve_table[0][0] + 3},
+            {"table_id": "ign", "li": low_row, "ri": 1, "value": mt.ign_table[low_row][1] + 2},
+            {"table_id": "vvt", "li": 1, "ri": 1, "value": 50.0 if mt.vvt_table[1][1] != 50.0 else 40.0},
+            {"table_id": "page15", "field": "itb_baro_switch_pct", "value": 88 if mt.page15_cfg.to_dict()["itb_baro_switch_pct"] != 88 else 87},
+        ]
+        for body in edits:
+            before = local_state()
+            n_forgot = len(ecu.forgotten)
+            r = tc.post("/api/tables/edit-cell", json=body)
+            assert r.status_code == 500, f"{body}: {r.status_code} {r.text[:120]}"
+            assert len(ecu.forgotten) == n_forgot + 1
+            assert local_state() == before, f"local state changed although the write could not be verified: {body}"
+        # /api/ve/apply-ram with real pending changes
+        t = 50.0
+        for _ in range(40):
+            controller.copilot.process_sample(TelemetrySample(
+                t_sec=t, rpm=2600.0, map_kpa=62.0, baro_kpa=92.0, tps=15.0, afr=15.0, afr_target=12.8, clt=88.0, iat=35.0,
+                load=45.0, ve_current=60.0, pw_ms=3.5, ego_corr=105.0))
+            t += 0.05
+        _, pending, _ = controller.copilot.compute_target_ve_table()
+        assert len(pending) > 0
+        before = local_state()
+        assert tc.post("/api/ve/apply-ram").status_code == 500
+        assert local_state() == before
+        # /api/tables/apply-ram (Page 15 card): the proposal builder is pinned so that the write really changes one byte
+        p15_new = mt.page15_cfg.from_bytes(mt.page15_cfg.to_bytes())
+        p15_new.apply_field_edit("itb_baro_switch_pct", 91 if mt.page15_cfg.to_dict()["itb_baro_switch_pct"] != 91 else 90)
+        assert p15_new.to_bytes() != mt.page15_cfg.to_bytes()
+        mt.build_patched_page15 = lambda _tid: p15_new.from_bytes(p15_new.to_bytes())
+        try:
+            before = local_state()
+            n_forgot = len(ecu.forgotten)
+            r = tc.post("/api/tables/apply-ram", json={"table_id": "itb_switch"})
+            assert r.status_code == 500 and len(ecu.forgotten) == n_forgot + 1, f"{r.status_code} {r.text[:120]}"
+            assert local_state() == before, "Page 15 local state changed although the apply could not be verified"
+            flag[0] = False
+            assert tc.post("/api/tables/apply-ram", json={"table_id": "itb_switch"}).status_code == 200
+            assert mt.page15_cfg.to_bytes() == p15_new.to_bytes() == bytes(ecu.page15_ram[106:200])
+            flag[0] = True
+        finally:
+            del mt.build_patched_page15
+        # Undo: one good edit first (creates the snapshot to go back to), then a failing undo
+        flag[0] = False
+        tc.post("/api/ve/apply-ram")                                                    # heal: push the pending VE for real
+        v0 = controller.copilot.current_ve_table[7][7]
+        assert tc.post("/api/tables/edit-cell", json={"table_id": "ve", "li": 7, "ri": 7, "value": v0 + 6}).status_code == 200
+        i0 = mt.ign_table[low_row][3]
+        assert tc.post("/api/tables/edit-cell", json={"table_id": "ign", "li": low_row, "ri": 3, "value": i0 + 3}).status_code == 200
+        assert_in_sync("before undo")
+        flag[0] = True
+        for path in ("/api/ve/undo", "/api/tables/undo"):
+            before = local_state()
+            r = tc.post(path)
+            assert r.status_code == 500, f"{path}: {r.status_code} {r.text[:120]}"
+            assert local_state() == before, f"{path}: local state rolled back although the ECU RAM write was not verified"
+        assert controller.copilot.current_ve_table[7][7] == v0 + 6 and mt.ign_table[low_row][3] == i0 + 3
+        assert ecu.burn_count == 0
+
+        # 3) healthy again: undo really restores, and local == ECU RAM for every table afterwards
+        flag[0] = False
+        assert tc.post("/api/tables/undo").status_code == 200
+        assert_in_sync("after undo-all")
+        assert tc.post("/api/ve/undo").status_code == 200
+        assert_in_sync("after VE undo")
+        for _ in range(6):
+            assert tc.post("/api/tables/undo").status_code == 200
+            assert_in_sync("after repeated undo")
+        assert ecu.burn_count == 0, "no path of this test may burn"
+        assert tc.post("/api/disconnect").status_code == 200
+    print("[PASS] W11-T6 / W11-I5: unverified RAM writes leave Co-Pilot state untouched (apply / edit / undo); verified ones keep local == ECU RAM")
+
+
 if __name__ == "__main__":
     test_safety_alerts_and_cutoff_suppression()
     test_crc32_ram_clamp_snapshot_undo_and_manual_burn()
@@ -643,4 +1540,10 @@ if __name__ == "__main__":
     test_multitable_all_7_optimizers_ram_undo_and_burn()
     test_single_page_live_edits_auto_apply_and_html()
     test_audit_fixes_no_elastic_pullback_phase_advance_and_no_runaway()
+    test_w11_frame_format_resync_and_stale_responses()
+    test_w11_page_bounds_verify_and_page15_lock()
+    test_w11_burn_gate_matrix()
+    test_w11_disconnect_detection_driver_and_web()
+    test_w11_web_burn_endpoints_fail_closed()
+    test_w11_verified_writes_keep_local_state_consistent()
     print("\nALL PHASE 2+ MULTI-TABLE CO-PILOT SUITE TESTS PASSED!")

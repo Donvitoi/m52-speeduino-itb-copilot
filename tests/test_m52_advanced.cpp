@@ -5851,7 +5851,7 @@ static void testW10GateAndEnvGuards() {
     M52_REQUIRE(countOccurrences(avr, "staticvoid" + name + "(void)") == 1U);
     M52_REQUIRE(countOccurrences(gate, "\"" + name + "\",") == 1U);                   // and required by the gate
   }
-  M52_REQUIRE(countOccurrences(avr, "RUN_TEST_P(") == 15U);
+  M52_REQUIRE(countOccurrences(avr, "RUN_TEST_P(") == 18U);                            // 15 of Wave 10 + 3 of Wave 11 (W11-T3)
   M52_REQUIRE(countOccurrences(avr, "RUN_TEST_P(test_m52i_I9_freeram_high_water);RUN_TEST_P(test_m52i_I6_coil_preload_going_low);") == 1U);  // I9 first
   // The AVR suite paints exactly like production and reports / enforces the same stack limit as the gate.
   M52_REQUIRE(countOccurrences(avr, "voidsetup(){#ifdefined(M52_ADV_FORK)&&defined(CORE_AVR)m52PaintFreeRam();#endif") == 1U);
@@ -6007,6 +6007,688 @@ static void runW10SimavrSuite() {
   testW10GateAndEnvGuards();
   std::cout << "[PASS] w10 W10-T7: Gate 4 pinned to env m52_pazi88_mega2560_sim_unittest (flags == production), default suites, "
                "15 integration cases, stack limit 450 B, absolute caps unchanged.\n";
+}
+
+// =====================================================================================================
+// w11_speeduino_crc32_protocol (docs/specs/w11_speeduino_crc32_protocol.md) - firmware side (W11-T1 / W11-T2)
+//   F1: frame header length 0 / > SERIAL_BUFFER_SIZE     F2: 'p' range     F3: 'M' range + data actually received
+//   F4: 't' calibration ranges                            F5: 'U' with the engine turning     F6: ProgrammableIOGetData order
+// comms.cpp does not compile on the host: a literal host model of the receive path and of 'p' / 'M' / 't' / 'U'
+// (M52 branch and the upstream #else branch) over a 264 B serialPayload followed by canaries, plus exact-text guards
+// that tie the model to the real source. The Co-Pilot side of this wave lives in tests/test_copilot_suite.py.
+// =====================================================================================================
+static const uint16_t W11_PAGE_SIZES[16] = { 0, 128, 288, 288, 128, 288, 128, 240, 384, 192, 192, 288, 192, 128, 288, 256 };
+static const uint32_t W11_BUF = 264U;                 // AVR SERIAL_BUFFER_SIZE
+enum { W11_RC_OK = 0x00, W11_RC_RANGE = 0x84, W11_RC_BUSY = 0x85, W11_RC_NONE = 0xEE };
+enum { W11_CAL_CLT = 0, W11_CAL_IAT = 1, W11_CAL_O2 = 2 };
+
+struct W11Ecu {
+  uint8_t  mem[264U + 70000U];        // serialPayload[264], then whatever lives after it in RAM
+  uint8_t  pages[16][384U + 8U];      // page images (largest page 384 B) + guard bytes
+  uint8_t  o2Values[32U + 4200U];     // o2Calibration_values[32], then what follows
+  uint16_t o2Bins[32U + 4200U];
+  uint16_t tempValues[2][32];
+  uint16_t serialPayloadLength;
+  uint32_t serialBytesRxTx;
+  bool     receiving;
+  bool     rxFlushed;
+  uint8_t  rc;                        // return code of the last reply (W11_RC_NONE: none)
+  uint32_t txLen;                     // payload bytes handed to sendSerialPayloadNonBlocking()
+  uint32_t commandsRun;               // processSerialCommand() invocations
+  uint32_t pageWrites;                // setPageValue() calls inside a page
+  uint32_t pageWritesOutside;         // setPageValue() calls with an offset outside the page
+  uint32_t staleReads;                // serialPayload bytes used that were not part of the frame just received
+  uint32_t o2Stores;
+  uint32_t tempUpdates;
+  uint16_t rpm;
+  bool     resetControlEnabled;
+  bool     mainLoopBlocked;           // 'U' reached the blocking `while (available() == 0) {}`
+};
+
+static uint16_t w11PageSize(uint8_t page) { return (page < 16U) ? W11_PAGE_SIZES[page] : (uint16_t)0xFFFFU; }   // upstream reads past the table
+static uint16_t w11Word(uint8_t hi, uint8_t lo) { return (uint16_t)(((uint16_t)hi << 8U) | lo); }
+
+static void w11Reset(W11Ecu &e) {
+  for (uint32_t i = 0; i < W11_BUF; i++) { e.mem[i] = (uint8_t)(0x30U + (i % 7U)); }
+  std::memset(e.mem + W11_BUF, 0xC5, sizeof(e.mem) - W11_BUF);
+  for (int p = 0; p < 16; p++) {
+    for (uint32_t i = 0; i < sizeof(e.pages[p]); i++) { e.pages[p][i] = (i < W11_PAGE_SIZES[p]) ? (uint8_t)((p * 16U) + (i % 13U)) : (uint8_t)0xC5U; }
+  }
+  std::memset(e.o2Values, 0xC5, sizeof(e.o2Values));
+  for (uint32_t i = 0; i < (32U + 4200U); i++) { e.o2Bins[i] = 0xC5C5U; }
+  std::memset(e.tempValues, 0, sizeof(e.tempValues));
+  e.serialPayloadLength = 0U; e.serialBytesRxTx = 0U; e.receiving = false; e.rxFlushed = false;
+  e.rc = W11_RC_NONE; e.txLen = 0U; e.commandsRun = 0U; e.pageWrites = 0U; e.pageWritesOutside = 0U; e.staleReads = 0U;
+  e.o2Stores = 0U; e.tempUpdates = 0U; e.rpm = 0U; e.resetControlEnabled = false; e.mainLoopBlocked = false;
+}
+
+static bool w11CanariesIntact(const W11Ecu &e) {
+  for (size_t i = W11_BUF; i < sizeof(e.mem); i++) { if (e.mem[i] != 0xC5U) { return false; } }
+  for (int p = 0; p < 16; p++) {
+    for (size_t i = W11_PAGE_SIZES[p]; i < sizeof(e.pages[p]); i++) { if (e.pages[p][i] != 0xC5U) { return false; } }
+  }
+  for (size_t i = 32U; i < sizeof(e.o2Values); i++) { if (e.o2Values[i] != 0xC5U) { return false; } }
+  for (size_t i = 32U; i < (32U + 4200U); i++) { if (e.o2Bins[i] != 0xC5C5U) { return false; } }
+  return true;
+}
+
+static uint8_t w11Payload(W11Ecu &e, uint32_t index) {              // read of serialPayload[index] by a command handler
+  if (index >= (uint32_t)e.serialPayloadLength) { e.staleReads++; }
+  return e.mem[index];
+}
+
+static void w11SetPageValue(W11Ecu &e, uint8_t page, uint16_t offset, uint8_t value) {
+  if ((page < 16U) && (offset < W11_PAGE_SIZES[page])) { e.pages[page][offset] = value; e.pageWrites++; }
+  else { e.pageWritesOutside++; }                                   // map_page_offset_to_entity(): no entity -> ignored
+}
+
+// processSerialCommand(): 'M', 'p', 't', 'U' (every other command only counts as executed).
+static void w11Process(W11Ecu &e, bool m52) {
+  e.commandsRun++;
+  uint8_t *sp = e.mem;
+  switch (sp[0]) {
+    case 'M': {
+      if (m52) {
+        const uint16_t m52Len = w11Word(sp[6], sp[5]);
+        if ((e.serialPayloadLength < 7U) || (sp[2] >= 16U) || (((uint32_t)m52Len + 7U) > (uint32_t)e.serialPayloadLength)) {
+          e.rc = W11_RC_RANGE;
+          break;
+        }
+      }
+      const uint8_t page = w11Payload(e, 2);
+      const uint16_t offset = w11Word(w11Payload(e, 4), w11Payload(e, 3));
+      const uint16_t length = w11Word(w11Payload(e, 6), w11Payload(e, 5));
+      // updatePageValues(): M52 sums in 32 bits; upstream's (offset + length) is a 16-bit int on the AVR.
+      const bool inRange = m52 ? (((uint32_t)offset + (uint32_t)length) <= (uint32_t)w11PageSize(page))
+                               : ((uint16_t)(offset + length) <= w11PageSize(page));
+      if (inRange) {
+        for (uint16_t i = 0; i < length; i++) { w11SetPageValue(e, page, (uint16_t)(offset + i), w11Payload(e, 7U + (uint32_t)i)); }
+        e.rc = W11_RC_OK;
+      } else {
+        e.rc = W11_RC_RANGE;
+      }
+      break;
+    }
+    case 'p': {
+      const uint16_t length = w11Word(sp[6], sp[5]);
+      if (m52) {
+        const uint16_t m52Offset = w11Word(sp[4], sp[3]);
+        if ((e.serialPayloadLength < 7U) || (sp[2] >= 16U) ||
+            (((uint32_t)m52Offset + (uint32_t)length) > (uint32_t)w11PageSize(sp[2])) ||
+            (((uint32_t)length + 1U) > W11_BUF)) {
+          e.rc = W11_RC_RANGE;
+          break;
+        }
+      }
+      const uint8_t page = w11Payload(e, 2);
+      const uint16_t offset = w11Word(w11Payload(e, 4), w11Payload(e, 3));
+      (void)w11Payload(e, 5); (void)w11Payload(e, 6);
+      sp[0] = W11_RC_OK;
+      for (uint16_t i = 0; i < length; i++) {                        // loadPageValuesToBuffer(page, offset, &serialPayload[1], length)
+        const uint16_t o = (uint16_t)(offset + i);
+        sp[1U + (uint32_t)i] = ((page < 16U) && (o < W11_PAGE_SIZES[page])) ? e.pages[page][o] : (uint8_t)0U;
+      }
+      e.txLen = (uint32_t)length + 1U;
+      e.rc = W11_RC_OK;
+      break;
+    }
+    case 't': {
+      const uint8_t cmd = sp[2];
+      const uint16_t offset = w11Word(sp[3], sp[4]);                 // big-endian here
+      const uint16_t calibrationLength = w11Word(sp[5], sp[6]);
+      if (m52) {
+        if ((e.serialPayloadLength < 7U) || (((uint32_t)calibrationLength + 7U) > (uint32_t)e.serialPayloadLength) ||
+            ((cmd == W11_CAL_O2) && (((uint32_t)offset + (uint32_t)calibrationLength) > 1024UL))) {
+          e.rc = W11_RC_RANGE;
+          break;
+        }
+      }
+      for (uint32_t k = 2U; k <= 6U; k++) { (void)w11Payload(e, k); }
+      if (cmd == W11_CAL_O2) {                                       // loadO2CalibrationChunk(offset, calibrationLength)
+        uint16_t off = offset;
+        for (uint16_t x = 0; x < calibrationLength; ++x, ++off) {
+          const uint8_t b = w11Payload(e, (uint32_t)x + 7U);
+          if ((x % 32U) == 0U) { e.o2Values[off / 32U] = b; e.o2Bins[off / 32U] = off; e.o2Stores++; }
+        }
+        e.rc = W11_RC_OK;
+      } else if ((cmd == W11_CAL_IAT) || (cmd == W11_CAL_CLT)) {     // processTemperatureCalibrationTableUpdate()
+        if (calibrationLength == 64U) {
+          for (uint16_t x = 0; x < 32U; x++) {
+            e.tempValues[cmd][x] = w11Word(w11Payload(e, (2U * (uint32_t)x) + 8U), w11Payload(e, (2U * (uint32_t)x) + 7U));
+          }
+          e.tempUpdates++;
+          e.rc = W11_RC_OK;
+        } else {
+          e.rc = W11_RC_RANGE;
+        }
+      } else {
+        e.rc = W11_RC_RANGE;
+      }
+      break;
+    }
+    case 'U':
+      if (m52 && (e.rpm > 0U)) { e.rc = W11_RC_BUSY; break; }
+      if (e.resetControlEnabled) { e.mainLoopBlocked = true; }       // while (primarySerial.available() == 0) { }
+      break;
+    default:
+      break;
+  }
+}
+
+// One CRC32 frame arriving on the wire: 2-byte length header, then `sent` payload bytes (the CRC is assumed valid).
+static void w11ReceiveFrame(W11Ecu &e, uint16_t headerLen, const uint8_t *payload, uint32_t sent, bool m52) {
+  e.serialPayloadLength = headerLen;
+  if (m52 && ((headerLen == 0U) || ((uint32_t)headerLen > W11_BUF))) {
+    e.rxFlushed = true;                                              // flushRXbuffer(); sendReturnCodeMsg(SERIAL_RC_RANGE_ERR)
+    e.rc = W11_RC_RANGE;
+    return;
+  }
+  e.serialBytesRxTx = 0U;
+  e.receiving = true;
+  for (uint32_t i = 0; (i < sent) && (e.serialBytesRxTx < (uint32_t)e.serialPayloadLength); i++) {
+    e.mem[e.serialBytesRxTx] = payload[i];
+    e.serialBytesRxTx++;
+  }
+  if (e.serialBytesRxTx == (uint32_t)e.serialPayloadLength) {         // CRC matches -> processSerialCommand()
+    e.receiving = false;
+    w11Process(e, m52);
+  }
+}
+
+static std::vector<uint8_t> w11PageFrame(char cmd, uint8_t page, uint16_t offset, uint16_t length, uint32_t dataBytes) {
+  std::vector<uint8_t> f;
+  f.push_back((uint8_t)cmd); f.push_back(0U); f.push_back(page);
+  f.push_back((uint8_t)(offset & 0xFFU)); f.push_back((uint8_t)(offset >> 8U));
+  f.push_back((uint8_t)(length & 0xFFU)); f.push_back((uint8_t)(length >> 8U));
+  for (uint32_t i = 0; i < dataBytes; i++) { f.push_back((uint8_t)(0xA0U + (i % 31U))); }
+  return f;
+}
+static std::vector<uint8_t> w11CalFrame(uint8_t cal, uint16_t offset, uint16_t length, uint32_t dataBytes) {
+  std::vector<uint8_t> f;
+  f.push_back((uint8_t)'t'); f.push_back(0U); f.push_back(cal);
+  f.push_back((uint8_t)(offset >> 8U)); f.push_back((uint8_t)(offset & 0xFFU));
+  f.push_back((uint8_t)(length >> 8U)); f.push_back((uint8_t)(length & 0xFFU));
+  for (uint32_t i = 0; i < dataBytes; i++) { f.push_back((uint8_t)(0x40U + (i % 29U))); }
+  return f;
+}
+static void w11Send(W11Ecu &e, const std::vector<uint8_t> &f, bool m52) {
+  M52_REQUIRE(f.size() <= 0xFFFFU);
+  w11ReceiveFrame(e, (uint16_t)f.size(), f.empty() ? NULL : &f[0], (uint32_t)f.size(), m52);
+}
+
+// --- W11-T2: frame header (F1) -----------------------------------------------------------------------
+static void testW11FrameHeader() {
+  static W11Ecu e;
+  static uint8_t wire[65535];
+  for (size_t i = 0; i < sizeof(wire); i++) { wire[i] = (uint8_t)(0x51U + (i % 5U)); }
+  wire[0] = (uint8_t)'Z';                                            // not a command the model executes
+  const uint16_t lens[9] = { 0U, 1U, 7U, 263U, 264U, 265U, 1000U, 0x7200U, 65535U };
+  for (int i = 0; i < 9; i++) {
+    const bool valid = (lens[i] >= 1U) && (lens[i] <= 264U);
+    w11Reset(e);
+    w11ReceiveFrame(e, lens[i], wire, lens[i], true);
+    M52_REQUIRE(w11CanariesIntact(e));                               // W11-I1: nothing outside serialPayload[0..263]
+    if (valid) {
+      M52_REQUIRE(e.commandsRun == 1U && !e.rxFlushed && e.serialBytesRxTx == lens[i]);
+      for (uint32_t k = 0; k < lens[i]; k++) { M52_REQUIRE(e.mem[k] == wire[k]); }
+    } else {
+      M52_REQUIRE(e.rc == W11_RC_RANGE && e.rxFlushed && !e.receiving && e.commandsRun == 0U);
+      for (uint32_t k = 0; k < W11_BUF; k++) { M52_REQUIRE(e.mem[k] == (uint8_t)(0x30U + (k % 7U))); }   // buffer untouched
+    }
+    // HEAD ca7403d / upstream: 265 already writes the first byte after the buffer; 0x7200 and 65535 run far beyond it.
+    w11Reset(e);
+    w11ReceiveFrame(e, lens[i], wire, lens[i], false);
+    M52_REQUIRE(w11CanariesIntact(e) == (lens[i] <= 264U));
+    if (lens[i] > 264U) { M52_REQUIRE(e.mem[264] == wire[264] && e.mem[lens[i] - 1U] == wire[lens[i] - 1U]); }
+  }
+  // Empty frame: upstream re-executes whatever command is still in the buffer (here an 'M' that writes 4 bytes again).
+  for (int fork = 0; fork <= 1; fork++) {
+    w11Reset(e);
+    w11Send(e, w11PageFrame('M', 2, 10, 4, 4), fork == 1);
+    M52_REQUIRE(e.rc == W11_RC_OK && e.commandsRun == 1U && e.pageWrites == 4U);
+    e.pages[2][10] = 0x00U;                                          // e.g. changed by another client in the meantime
+    e.rc = W11_RC_NONE;
+    w11ReceiveFrame(e, 0U, NULL, 0U, fork == 1);
+    if (fork == 1) {
+      M52_REQUIRE(e.rc == W11_RC_RANGE && e.commandsRun == 1U && e.pageWrites == 4U && e.pages[2][10] == 0x00U);
+    } else {
+      M52_REQUIRE(e.commandsRun == 2U && e.pageWrites == 8U && e.pages[2][10] == 0xA0U);   // replayed
+    }
+  }
+}
+
+// --- W11-T2: 'p' (F2) ---------------------------------------------------------------------------------
+static void w11CheckPageRead(W11Ecu &e, uint8_t page, uint16_t offset, uint16_t length, uint32_t frameBytes) {
+  const bool expectAccept = (frameBytes >= 7U) && (page < 16U) &&
+                            (((uint32_t)offset + (uint32_t)length) <= (uint32_t)W11_PAGE_SIZES[(page < 16U) ? page : 0U]) &&
+                            (length <= 263U);
+  std::vector<uint8_t> f = w11PageFrame('p', page, offset, length, 0U);
+  f.resize(frameBytes);                                              // truncated frames carry fewer than 7 bytes
+  w11Reset(e);
+  static W11Ecu before;
+  w11ReceiveFrame(e, (uint16_t)f.size(), &f[0], (uint32_t)f.size(), true);
+  M52_REQUIRE(w11CanariesIntact(e) && e.pageWrites == 0U && e.pageWritesOutside == 0U && e.staleReads == 0U);
+  if (expectAccept) {
+    M52_REQUIRE(e.rc == W11_RC_OK && e.txLen == ((uint32_t)length + 1U) && e.txLen <= W11_BUF && e.mem[0] == W11_RC_OK);
+    for (uint16_t i = 0; i < length; i++) { M52_REQUIRE(e.mem[1U + i] == (uint8_t)((page * 16U) + ((uint32_t)(offset + i) % 13U))); }
+  } else {
+    M52_REQUIRE(e.rc == W11_RC_RANGE && e.txLen == 0U);
+    w11Reset(before);
+    for (uint32_t k = 0; k < frameBytes; k++) { before.mem[k] = f[k]; }
+    M52_REQUIRE(std::memcmp(e.mem, before.mem, W11_BUF) == 0);       // only the received frame is in the buffer
+  }
+}
+
+static void testW11PageRead() {
+  static W11Ecu e;
+  // Spec list.
+  w11CheckPageRead(e, 2, 0, 64, 7);            // Co-Pilot block
+  w11CheckPageRead(e, 16, 0, 1, 7);            // page 16
+  w11CheckPageRead(e, 255, 0, 1, 7);           // page 255
+  w11CheckPageRead(e, 2, 280, 8, 7);           // offset + len == size
+  w11CheckPageRead(e, 2, 281, 8, 7);           // size + 1
+  w11CheckPageRead(e, 8, 0, 263, 7);           // largest reply that fits (264 B)
+  w11CheckPageRead(e, 8, 0, 264, 7);           // reply would need 265 B
+  w11CheckPageRead(e, 2, 0xFFFFU, 2, 7);       // 16-bit sum wraps to 1
+  w11CheckPageRead(e, 2, 0, 4, 6);             // header fields missing
+  w11CheckPageRead(e, 2, 0, 4, 1);
+  uint32_t accepted = 0;
+  uint32_t rejected = 0;
+  const uint16_t offs[9] = { 0U, 1U, 100U, 127U, 128U, 287U, 288U, 0x8000U, 0xFFFFU };
+  const uint16_t lens[12] = { 0U, 1U, 2U, 64U, 128U, 129U, 263U, 264U, 288U, 384U, 0x8000U, 0xFFFFU };
+  for (uint32_t page = 0; page < 256U; page++) {
+    if ((page > 17U) && (page < 250U)) { continue; }
+    for (int oi = 0; oi < 9; oi++) {
+      for (int li = 0; li < 12; li++) {
+        w11CheckPageRead(e, (uint8_t)page, offs[oi], lens[li], 7);
+        if (e.rc == W11_RC_OK) { accepted++; } else { rejected++; }
+      }
+    }
+  }
+  M52_REQUIRE(accepted > 150U && rejected > 1500U);
+  // HEAD: page 2, length 300 -> 301 B written into a 264 B buffer; offset 0xFFFF + 2 accepted.
+  w11Reset(e);
+  w11Send(e, w11PageFrame('p', 2, 0, 300, 0), false);
+  M52_REQUIRE(!w11CanariesIntact(e) && e.txLen == 301U);
+}
+
+// --- W11-T2: 'M' (F3) ---------------------------------------------------------------------------------
+static void w11CheckPageWrite(W11Ecu &e, uint8_t page, uint16_t offset, uint16_t length, uint32_t dataBytes, uint32_t frameBytes) {
+  std::vector<uint8_t> f = w11PageFrame('M', page, offset, length, dataBytes);
+  if (frameBytes != 0U) { f.resize(frameBytes); }
+  const uint32_t n = (uint32_t)f.size();
+  const bool headerOk = (n >= 7U) && (page < 16U) && (((uint32_t)length + 7U) <= n);
+  const bool expectWrite = headerOk && (((uint32_t)offset + (uint32_t)length) <= (uint32_t)W11_PAGE_SIZES[(page < 16U) ? page : 0U]);
+  w11Reset(e);
+  static W11Ecu ref;
+  w11Reset(ref);
+  w11ReceiveFrame(e, (uint16_t)n, &f[0], n, true);
+  M52_REQUIRE(w11CanariesIntact(e) && e.pageWritesOutside == 0U && e.staleReads == 0U);   // W11-I2
+  if (expectWrite) {
+    M52_REQUIRE(e.rc == W11_RC_OK && e.pageWrites == length);
+    for (uint16_t i = 0; i < length; i++) { ref.pages[page][offset + i] = f[7U + i]; }
+  } else {
+    M52_REQUIRE(e.rc == W11_RC_RANGE && e.pageWrites == 0U);
+  }
+  M52_REQUIRE(std::memcmp(e.pages, ref.pages, sizeof(e.pages)) == 0);   // exactly the requested bytes, nothing else
+}
+
+static void testW11PageWrite() {
+  static W11Ecu e;
+  w11CheckPageWrite(e, 2, 0, 64, 64, 0);       // Co-Pilot block
+  w11CheckPageWrite(e, 2, 284, 4, 4, 0);       // ends exactly at the page size
+  w11CheckPageWrite(e, 2, 285, 4, 4, 0);       // one past
+  w11CheckPageWrite(e, 2, 0, 100, 4, 0);       // header says 100, only 4 data bytes received
+  w11CheckPageWrite(e, 2, 0, 5, 4, 0);         // one byte short
+  w11CheckPageWrite(e, 8, 0, 257, 257, 0);     // largest frame (264 B)
+  w11CheckPageWrite(e, 8, 100, 257, 257, 0);
+  w11CheckPageWrite(e, 16, 0, 4, 4, 0);        // page 16
+  w11CheckPageWrite(e, 255, 0, 4, 4, 0);
+  w11CheckPageWrite(e, 2, 0xFFFFU, 2, 2, 0);   // 16-bit sum wraps to 1
+  w11CheckPageWrite(e, 2, 0xFF00U, 0x0100U, 0x0100U, 0);   // wraps to 0
+  w11CheckPageWrite(e, 2, 0, 0, 0, 0);         // empty write: accepted, writes nothing
+  w11CheckPageWrite(e, 2, 0, 4, 4, 6);         // truncated header
+  w11CheckPageWrite(e, 2, 0, 4, 4, 1);
+  const uint16_t offs[8] = { 0U, 1U, 127U, 128U, 255U, 287U, 288U, 0xFFF0U };
+  const uint16_t lens[9] = { 0U, 1U, 16U, 64U, 128U, 255U, 257U, 300U, 0xFFFFU };
+  uint32_t wrote = 0;
+  for (uint32_t page = 0; page < 20U; page++) {
+    for (int oi = 0; oi < 8; oi++) {
+      for (int li = 0; li < 9; li++) {
+        for (int data = 0; data < 3; data++) {                       // exactly the declared data, one byte short, max frame
+          const uint32_t declared = lens[li];
+          const uint32_t dataBytes = (data == 0) ? ((declared <= 257U) ? declared : 257U) : ((data == 1) ? ((declared > 0U) ? ((declared <= 258U) ? (declared - 1U) : 257U) : 0U) : 257U);
+          w11CheckPageWrite(e, (uint8_t)page, offs[oi], lens[li], dataBytes, 0);
+          if (e.pageWrites > 0U) { wrote++; }
+        }
+      }
+    }
+  }
+  M52_REQUIRE(wrote > 300U);
+
+  // HEAD ca7403d: (1) declared length larger than the data received -> stale bytes of an earlier frame go into the table;
+  //               (2) 16-bit sum: offset 0xFFFF + 2 wraps to 1 <= size -> byte 0 of the page is overwritten.
+  w11Reset(e);
+  w11Send(e, w11PageFrame('M', 2, 0, 100, 4), false);
+  M52_REQUIRE(e.rc == W11_RC_OK && e.pageWrites == 100U && e.staleReads == 96U);
+  w11Reset(e);
+  w11Send(e, w11PageFrame('M', 2, 0xFFFFU, 2, 2), false);
+  M52_REQUIRE(e.rc == W11_RC_OK && e.pageWrites == 1U && e.pages[2][0] == 0xA1U);
+}
+
+// --- W11-T2: 't' (F4) and 'U' (F5) ----------------------------------------------------------------------
+static void w11CheckCal(W11Ecu &e, uint8_t cal, uint16_t offset, uint16_t length, uint32_t dataBytes) {
+  const std::vector<uint8_t> f = w11CalFrame(cal, offset, length, dataBytes);
+  const uint32_t n = (uint32_t)f.size();
+  const bool headerOk = (((uint32_t)length + 7U) <= n) && !((cal == W11_CAL_O2) && (((uint32_t)offset + (uint32_t)length) > 1024UL));
+  w11Reset(e);
+  w11ReceiveFrame(e, (uint16_t)n, &f[0], n, true);
+  M52_REQUIRE(w11CanariesIntact(e) && e.staleReads == 0U && e.pageWrites == 0U);          // W11-I2
+  if (!headerOk) {
+    M52_REQUIRE(e.rc == W11_RC_RANGE && e.o2Stores == 0U && e.tempUpdates == 0U);
+    for (int i = 0; i < 32; i++) { M52_REQUIRE(e.o2Values[i] == 0xC5U && e.o2Bins[i] == 0xC5C5U); }
+  } else if (cal == W11_CAL_O2) {
+    M52_REQUIRE(e.rc == W11_RC_OK && e.o2Stores == (((uint32_t)length + 31U) / 32U));
+  } else if (cal <= W11_CAL_IAT) {
+    M52_REQUIRE((e.rc == W11_RC_OK) == (length == 64U) && e.tempUpdates == ((length == 64U) ? 1U : 0U));
+  } else {
+    M52_REQUIRE(e.rc == W11_RC_RANGE);
+  }
+}
+
+static void testW11CalibrationAndReset() {
+  static W11Ecu e;
+  // O2: TunerStudio sends 4 chunks of 256 B at offsets 0 / 256 / 512 / 768.
+  w11CheckCal(e, W11_CAL_O2, 0, 256, 256);
+  w11CheckCal(e, W11_CAL_O2, 768, 256, 256);
+  M52_REQUIRE(e.rc == W11_RC_OK && e.o2Bins[31] == 992U);
+  w11CheckCal(e, W11_CAL_O2, 769, 256, 256);   // 1025
+  w11CheckCal(e, W11_CAL_O2, 2047, 256, 256);
+  w11CheckCal(e, W11_CAL_O2, 2047, 1, 1);
+  w11CheckCal(e, W11_CAL_O2, 0, 257, 257);     // fits the buffer and the table (index 8)
+  w11CheckCal(e, W11_CAL_O2, 768, 257, 257);   // 1025
+  w11CheckCal(e, W11_CAL_O2, 0, 256, 255);     // one data byte short
+  w11CheckCal(e, W11_CAL_O2, 0, 1000, 10);
+  w11CheckCal(e, W11_CAL_O2, 0xFFFFU, 0xFFFFU, 257);
+  w11CheckCal(e, W11_CAL_O2, 1023, 1, 1);
+  w11CheckCal(e, W11_CAL_O2, 1024, 0, 0);
+  w11CheckCal(e, W11_CAL_O2, 1024, 1, 1);
+  // IAT / CLT: exactly 64 data bytes, all of them really received.
+  w11CheckCal(e, W11_CAL_IAT, 0, 64, 64);
+  w11CheckCal(e, W11_CAL_CLT, 0, 64, 64);
+  w11CheckCal(e, W11_CAL_IAT, 0, 64, 20);      // header says 64, 20 received (upstream used 44 stale bytes)
+  w11CheckCal(e, W11_CAL_CLT, 0, 64, 0);
+  w11CheckCal(e, W11_CAL_IAT, 0, 63, 63);
+  w11CheckCal(e, W11_CAL_IAT, 0, 65, 65);
+  w11CheckCal(e, 3, 0, 64, 64);                // unknown table
+  for (uint32_t off = 0; off <= 1100U; off += 37U) {
+    for (uint32_t len = 0; len <= 260U; len += 13U) {
+      w11CheckCal(e, W11_CAL_O2, (uint16_t)off, (uint16_t)len, (len <= 257U) ? len : 257U);
+    }
+  }
+  // HEAD: offset 2047 writes o2Calibration_values[63] and beyond (array of 32).
+  w11Reset(e);
+  w11Send(e, w11CalFrame(W11_CAL_O2, 2047, 256, 256), false);
+  M52_REQUIRE(!w11CanariesIntact(e) && e.o2Values[63] != 0xC5U);
+  w11Reset(e);
+  w11Send(e, w11CalFrame(W11_CAL_IAT, 0, 64, 20), false);
+  M52_REQUIRE(e.rc == W11_RC_OK && e.staleReads == 44U);
+
+  // 'U' (F5): with the engine turning the M52 build answers BUSY and never reaches the blocking wait.
+  const uint8_t u[1] = { (uint8_t)'U' };
+  for (int fork = 0; fork <= 1; fork++) {
+    for (int reset = 0; reset <= 1; reset++) {
+      const uint16_t rpms[4] = { 0U, 1U, 3000U, 65535U };
+      for (int ri = 0; ri < 4; ri++) {
+        w11Reset(e);
+        e.rpm = rpms[ri];
+        e.resetControlEnabled = (reset == 1);
+        w11ReceiveFrame(e, 1U, u, 1U, fork == 1);
+        if ((fork == 1) && (rpms[ri] > 0U)) {
+          M52_REQUIRE(e.rc == W11_RC_BUSY && !e.mainLoopBlocked);    // W11-I3
+        } else {
+          M52_REQUIRE(e.rc == W11_RC_NONE && e.mainLoopBlocked == (reset == 1));   // upstream behaviour (engine stopped)
+        }
+      }
+    }
+  }
+}
+
+// --- W11-I1 / W11-I2: fuzz ------------------------------------------------------------------------------
+static void testW11FrameFuzz() {
+  static W11Ecu e;
+  static uint8_t wire[65535];
+  uint32_t rng = 0x11C0FFEEUL;
+  uint32_t ok = 0;
+  uint32_t range = 0;
+  uint32_t headerRejected = 0;
+  w11Reset(e);
+  for (int n = 0; n < 60000; n++) {
+    uint32_t r = w9Rng(rng);
+    static const char cmds[6] = { 'p', 'M', 't', 'U', 'r', 'Z' };
+    uint16_t headerLen;
+    for (uint32_t i = 0; i < 300U; i++) { wire[i] = (uint8_t)(w9Rng(rng) >> 9); }
+    if ((r & 3U) == 0U) {
+      // Hostile frame: arbitrary header length (0, just above the buffer, huge) and arbitrary fields.
+      const uint32_t sel = (r >> 2) & 3U;
+      if (sel == 0U) { headerLen = 0U; }
+      else if (sel == 1U) { headerLen = (uint16_t)(265U + ((r >> 8) % 4U)); }
+      else if (sel == 2U) { headerLen = (uint16_t)(r >> 8); }
+      else { headerLen = (uint16_t)(1U + ((r >> 8) % 264U)); }
+      wire[0] = (uint8_t)cmds[(r >> 4) % 6U];
+    } else {
+      // Structured frame around the real limits (page 0..17, offsets up to size + 2, data sometimes one byte short).
+      const char cmd = cmds[(r >> 2) % 6U];
+      wire[0] = (uint8_t)cmd;
+      wire[1] = 0U;
+      const uint32_t r2 = w9Rng(rng);
+      if (cmd == 't') {
+        const uint8_t cal = (uint8_t)(r2 % 4U);
+        const uint16_t off = (uint16_t)((((r2 >> 2) % 5U) * 256U) + (((r2 >> 5) & 7U) == 0U ? 1U : 0U));
+        const uint16_t len = (uint16_t)((((r2 >> 8) & 1U) != 0U) ? 256U : 64U);
+        wire[2] = cal; wire[3] = (uint8_t)(off >> 8U); wire[4] = (uint8_t)(off & 0xFFU); wire[5] = (uint8_t)(len >> 8U); wire[6] = (uint8_t)(len & 0xFFU);
+        headerLen = (uint16_t)(7U + len - ((((r2 >> 9) & 7U) == 0U) ? 1U : 0U));
+      } else if ((cmd == 'p') || (cmd == 'M')) {
+        const uint8_t page = (uint8_t)(r2 % 18U);
+        const uint32_t size = (page < 16U) ? W11_PAGE_SIZES[page] : 300U;
+        const uint16_t off = (uint16_t)((r2 >> 5) % (size + 3U));
+        const uint16_t len = (uint16_t)((r2 >> 15) % 80U);
+        wire[2] = page; wire[3] = (uint8_t)(off & 0xFFU); wire[4] = (uint8_t)(off >> 8U); wire[5] = (uint8_t)(len & 0xFFU); wire[6] = (uint8_t)(len >> 8U);
+        if (cmd == 'p') { headerLen = 7U; }
+        else { headerLen = (uint16_t)(7U + len - (((((r2 >> 22) & 7U) == 0U) && (len > 0U)) ? 1U : 0U)); }
+      } else {
+        headerLen = (uint16_t)(1U + (r2 % 10U));
+      }
+    }
+    const uint32_t sent = headerLen;                                 // the host really sends what it announced
+    r = w9Rng(rng);
+    // Keep page and calibration state across frames (reset only the per-frame counters).
+    e.rc = W11_RC_NONE; e.txLen = 0U; e.rxFlushed = false;
+    const uint32_t outsideBefore = e.pageWritesOutside;
+    e.rpm = (uint16_t)(r >> 16);
+    e.resetControlEnabled = true;
+    e.mainLoopBlocked = false;
+    w11ReceiveFrame(e, headerLen, wire, sent, true);
+    M52_REQUIRE(e.pageWritesOutside == outsideBefore && e.staleReads == 0U && e.txLen <= W11_BUF);
+    if ((e.rpm > 0U) && (wire[0] == (uint8_t)'U') && (headerLen >= 1U) && (headerLen <= 264U)) { M52_REQUIRE(!e.mainLoopBlocked && e.rc == W11_RC_BUSY); }
+    if ((headerLen == 0U) || (headerLen > 264U)) { headerRejected++; M52_REQUIRE(e.rc == W11_RC_RANGE); }
+    else if (e.rc == W11_RC_OK) { ok++; }
+    else if (e.rc == W11_RC_RANGE) { range++; }
+    if ((n % 500) == 499) { M52_REQUIRE(w11CanariesIntact(e)); }
+  }
+  M52_REQUIRE(w11CanariesIntact(e));
+  if (std::getenv("M52_W11_STATS") != NULL) { std::fprintf(stderr, "w11 fuzz ok=%u range=%u hdr=%u\n", (unsigned)ok, (unsigned)range, (unsigned)headerRejected); }
+  M52_REQUIRE(ok > 8000U && range > 10000U && headerRejected > 5000U);
+}
+
+// --- W11-T1: the six blocks, exactly, with their upstream #else branches --------------------------------
+static void testW11FirmwareSourceGuards() {
+  const std::string comms = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/comms.cpp");
+  // F1 - receive header
+  M52_REQUIRE(countOccurrences(comms,
+    "serialReceiveStartTime=millis();serialPayloadLength=readSerialIntegralTimeout<uint16_t>();if(!isRxTimeout()){"
+    "#ifdefined(M52_ADV_FORK)"
+    "if((serialPayloadLength==0U)||(serialPayloadLength>SERIAL_BUFFER_SIZE)){flushRXbuffer();sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);}else"
+    "#endif"
+    "{serialBytesRxTx=0U;serialStatusFlag=SERIAL_RECEIVE_INPROGRESS;}}}}"
+    "while((primarySerial.available()>0)&&(serialStatusFlag==SERIAL_RECEIVE_INPROGRESS)){"
+    "if(serialBytesRxTx<serialPayloadLength){serialPayload[serialBytesRxTx]=(byte)primarySerial.read();++serialBytesRxTx;}"
+    "else{uint32_tincomingCrc=readSerialIntegralTimeout<uint32_t>();serialStatusFlag=SERIAL_INACTIVE;"
+    "if(!isRxTimeout()){if(incomingCrc==CRC32_serial.crc32(serialPayload,serialPayloadLength)){processSerialCommand();"
+    "BIT_CLEAR(currentStatus.status4,BIT_STATUS4_ALLOW_LEGACY_COMMS);}else{sendReturnCodeMsg(SERIAL_RC_CRC_ERR);flushRXbuffer();}}}}") == 1U);
+  M52_REQUIRE(countOccurrences(comms, "serialPayload[serialBytesRxTx]=") == 1U);       // the only store of received bytes
+  // F2 - 'p'
+  M52_REQUIRE(countOccurrences(comms,
+    "case'p':{uint16_tlength=word(serialPayload[6],serialPayload[5]);"
+    "#ifdefined(M52_ADV_FORK)"
+    "constuint16_tm52Offset=word(serialPayload[4],serialPayload[3]);"
+    "if((serialPayloadLength<7U)||(serialPayload[2]>=getPageCount())||"
+    "(((uint32_t)m52Offset+(uint32_t)length)>(uint32_t)getPageSize(serialPayload[2]))||"
+    "(((uint32_t)length+1U)>(uint32_t)SERIAL_BUFFER_SIZE)){sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);break;}"
+    "#endif"
+    "serialPayload[0]=SERIAL_RC_OK;"
+    "loadPageValuesToBuffer(serialPayload[2],word(serialPayload[4],serialPayload[3]),&serialPayload[1],length);"
+    "sendSerialPayloadNonBlocking(length+1U);break;}") == 1U);
+  M52_REQUIRE(countOccurrences(comms,
+    "staticvoidloadPageValuesToBuffer(uint8_tpageNum,uint16_toffset,byte*buffer,uint16_tlength){"
+    "for(uint16_ti=0;i<length;i++){buffer[i]=getPageValue(pageNum,offset+i);}}") == 1U);
+  M52_REQUIRE(countOccurrences(comms, "loadPageValuesToBuffer(") == 2U);
+  // F3 - 'M' + updatePageValues()
+  M52_REQUIRE(countOccurrences(comms,
+    "case'M':{"
+    "#ifdefined(M52_ADV_FORK)"
+    "constuint16_tm52Len=word(serialPayload[6],serialPayload[5]);"
+    "if((serialPayloadLength<7U)||(serialPayload[2]>=getPageCount())||(((uint32_t)m52Len+7U)>(uint32_t)serialPayloadLength))"
+    "{sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);break;}"
+    "#endif"
+    "if(updatePageValues(serialPayload[2],word(serialPayload[4],serialPayload[3]),&serialPayload[7],word(serialPayload[6],serialPayload[5])))"
+    "{sendReturnCodeMsg(SERIAL_RC_OK);}else{sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);}break;}") == 1U);
+  M52_REQUIRE(countOccurrences(comms,
+    "staticboolupdatePageValues(uint8_tpageNum,uint16_toffset,constbyte*buffer,uint16_tlength){"
+    "#ifdefined(M52_ADV_FORK)"
+    "if(((uint32_t)offset+(uint32_t)length)<=(uint32_t)getPageSize(pageNum))"
+    "#else"
+    "if((offset+length)<=getPageSize(pageNum))"
+    "#endif"
+    "{for(uint16_ti=0;i<length;i++){setPageValue(pageNum,(offset+i),buffer[i]);}") == 1U);
+  M52_REQUIRE(countOccurrences(comms, "updatePageValues(") == 2U && countOccurrences(comms, "setPageValue(") == 1U);
+  // F4 - 't'
+  M52_REQUIRE(countOccurrences(comms,
+    "case't':{uint8_tcmd=serialPayload[2];uint16_toffset=word(serialPayload[3],serialPayload[4]);"
+    "uint16_tcalibrationLength=word(serialPayload[5],serialPayload[6]);"
+    "#ifdefined(M52_ADV_FORK)"
+    "if((serialPayloadLength<7U)||(((uint32_t)calibrationLength+7U)>(uint32_t)serialPayloadLength)||"
+    "((cmd==O2_CALIBRATION_PAGE)&&(((uint32_t)offset+(uint32_t)calibrationLength)>1024UL)))"
+    "{sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);break;}"
+    "#endif"
+    "if(cmd==O2_CALIBRATION_PAGE){loadO2CalibrationChunk(offset,calibrationLength);sendReturnCodeMsg(SERIAL_RC_OK);primarySerial.flush();}"
+    "elseif(cmd==IAT_CALIBRATION_PAGE){processTemperatureCalibrationTableUpdate(calibrationLength,IAT_CALIBRATION_PAGE,iatCalibration_values,iatCalibration_bins);}"
+    "elseif(cmd==CLT_CALIBRATION_PAGE){processTemperatureCalibrationTableUpdate(calibrationLength,CLT_CALIBRATION_PAGE,cltCalibration_values,cltCalibration_bins);}"
+    "else{sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);}break;}") == 1U);
+  M52_REQUIRE(countOccurrences(comms,
+    "for(uint16_tx=0;x<chunkSize;++x,++offset){if((x%32U)==0U){o2Calibration_values[offset/32U]=serialPayload[x+7U];"
+    "o2Calibration_bins[offset/32U]=offset;}") == 1U);
+  M52_REQUIRE(countOccurrences(comms,
+    "if(calibrationLength==64U){for(uint16_tx=0;x<32U;x++){values[x]=toTemperature(serialPayload[(2U*x)+7U],serialPayload[(2U*x)+8U]);") == 1U);
+  M52_REQUIRE(countOccurrences(comms, "loadO2CalibrationChunk(") == 2U && countOccurrences(comms, "processTemperatureCalibrationTableUpdate(") == 3U);
+  // F5 - 'U'
+  M52_REQUIRE(countOccurrences(comms,
+    "case'U':"
+    "#ifdefined(M52_ADV_FORK)"
+    "if(currentStatus.RPM>0U){sendReturnCodeMsg(SERIAL_RC_BUSY_ERR);break;}"
+    "#endif"
+    "if(resetControl!=RESET_CONTROL_DISABLED){") == 1U);
+  M52_REQUIRE(countOccurrences(comms, "while(primarySerial.available()==0){}") == 1U);
+  M52_REQUIRE(countOccurrences(comms, "staticconstexprbyteSERIAL_RC_BUSY_ERR=0x85U;") == 1U);
+  // Constants the model uses.
+  const std::string glob = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/globals.h");
+  M52_REQUIRE(countOccurrences(glob, "#defineO2_CALIBRATION_PAGE2U#defineIAT_CALIBRATION_PAGE1U#defineCLT_CALIBRATION_PAGE0U") == 1U);
+  M52_REQUIRE(countOccurrences(glob, "externuint16_to2Calibration_bins[32];externuint8_to2Calibration_values[32];") == 1U);
+  const std::string pages = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/pages.cpp");
+  const std::vector<long> sizes = w10ParseInitialiser(pages, "constexprconstuint16_tPROGMEMini_page_sizes[]=");
+  M52_REQUIRE(sizes.size() == 16U);
+  for (size_t i = 0; i < 16U; i++) { M52_REQUIRE(sizes[i] == (long)W11_PAGE_SIZES[i]); }
+  M52_REQUIRE(countOccurrences(pages, "uint8_tgetPageCount(void){return_countof(ini_page_sizes);}"
+                                      "uint16_tgetPageSize(bytepageNum){returnpgm_read_word(&(ini_page_sizes[pageNum]));}") == 1U);
+  // F6 - ProgrammableIOGetData(): low byte first (it is the low byte that samples freeRAM, Wave 9).
+  const std::string util = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/utilities.cpp");
+  M52_REQUIRE(countOccurrences(util,
+    "int16_tProgrammableIOGetData(uint16_tindex){int16_tresult;if(index<LOG_ENTRY_SIZE){if(is2ByteEntry(index)){"
+    "#ifdefined(M52_ADV_FORK)"
+    "constuint8_tm52Lo=getTSLogEntry(index);constuint8_tm52Hi=getTSLogEntry(index+1U);result=word(m52Hi,m52Lo);"
+    "#else"
+    "result=word(getTSLogEntry(index+1),getTSLogEntry(index));"
+    "#endif"
+    "}else{result=getTSLogEntry(index);}") == 1U);
+  // Same order on the Wave 9 pair model: low (28) first always yields the fresh sample, high first can tear.
+  uint16_t st = 0x0105U;                                              // previous sample 261
+  w9FreeRamLoad(250, 250, 250);
+  const uint8_t lo = w9LogEntry(st, 28, true);
+  const uint8_t hi = w9LogEntry(st, 29, true);
+  M52_REQUIRE(w11Word(hi, lo) == 250U);
+  st = 0x0105U;
+  w9FreeRamLoad(250, 250, 250);
+  const uint8_t hiFirst = w9LogEntry(st, 29, true);
+  const uint8_t loSecond = w9LogEntry(st, 28, true);
+  M52_REQUIRE(w11Word(hiFirst, loSecond) == 506U);                    // stale high byte + fresh low byte (the F6 hazard)
+}
+
+// --- W11-T3: the AVR suite drives the firmware's own serialReceive() through pPrimarySerial (run by Gate 4) ---
+static void testW11AvrSuiteGuards() {
+  const std::string avr = readFirmwareSourceStripped("speeduino-m52-adv/test/test_m52_integration/test_m52_integration.cpp");
+  const char *cases[3] = { "test_m52i_W11_frame_header", "test_m52i_W11_page_read_write", "test_m52i_W11_calibration_and_reset" };
+  for (int i = 0; i < 3; i++) {
+    const std::string name(cases[i]);
+    M52_REQUIRE(countOccurrences(avr, "RUN_TEST_P(" + name + ");") == 1U);
+    M52_REQUIRE(countOccurrences(avr, "staticvoid" + name + "(void)") == 1U);
+  }
+  // Last in the list (they repaint page 2), after the stack measurement of Wave 10.
+  M52_REQUIRE(countOccurrences(avr, "RUN_TEST_P(test_m52i_I10_loop_stack);RUN_TEST_P(test_m52i_W11_frame_header);"
+                                    "RUN_TEST_P(test_m52i_W11_page_read_write);RUN_TEST_P(test_m52i_W11_calibration_and_reset);}}") == 1U);
+  // The real receiver is what runs, on the wire object, and the wire is taken away before any assertion prints.
+  M52_REQUIRE(countOccurrences(avr, "Stream*constsaved=pPrimarySerial;pPrimarySerial=&s_m52iWire;if(fromIdle){serialStatusFlag=SERIAL_INACTIVE;}"
+                                    "serialReceive();for(uint8_ti=0;(i<8U)&&serialTransmitInProgress();i++){serialTransmit();}pPrimarySerial=saved;") == 1U);
+  M52_REQUIRE(countOccurrences(avr, "#defineM52I_RC_OK0x00U#defineM52I_RC_TIMEOUT0x80U#defineM52I_RC_CRC_ERR0x82U#defineM52I_RC_RANGE0x84U#defineM52I_RC_BUSY0x85U") == 1U);
+  M52_REQUIRE(countOccurrences(avr, "boolisRc(uint8_trc)const{returnframed()&&(txCount==7U)&&(txFirst[2]==rc);}") == 1U);
+  M52_REQUIRE(countOccurrences(avr, "staticboolm52iGotRc(uint8_trc){m52iSend(true);returns_m52iWire.isRc(rc)&&m52iIdle();}") == 1U);
+  // The decisive requests of each rule are still there.
+  M52_REQUIRE(countOccurrences(avr, "badLen[6]PROGMEM={0U,265U,266U,1000U,0x7200U,65535U};") == 1U);
+  M52_REQUIRE(countOccurrences(avr, "m52iReq('Q',0U,0U,0U,264U);") == 1U);
+  M52_REQUIRE(countOccurrences(avr, "TEST_ASSERT_TRUE(m52iReadOk(2U,0U,263U));") == 2U);
+  M52_REQUIRE(countOccurrences(avr, "m52iReq('p',2U,0U,264U,7U);TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));") == 1U);
+  M52_REQUIRE(countOccurrences(avr, "m52iReq('p',2U,281U,8U,7U);TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));") == 1U);
+  M52_REQUIRE(countOccurrences(avr, "m52iReq('p',16U,0U,1U,7U);TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));") == 1U);
+  M52_REQUIRE(countOccurrences(avr, "m52iReq('p',2U,0xFFFFU,2U,7U);TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));") == 1U);
+  M52_REQUIRE(countOccurrences(avr, "m52iReq('p',2U,0U,8U,3U);TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));") == 1U);
+  M52_REQUIRE(countOccurrences(avr, "m52iReq('M',2U,0U,9U,15U);TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));") == 1U);
+  M52_REQUIRE(countOccurrences(avr, "m52iReq('M',16U,0U,8U,15U);TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));") == 1U);
+  M52_REQUIRE(countOccurrences(avr, "m52iReq('M',2U,285U,4U,11U);TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));") == 1U);
+  M52_REQUIRE(countOccurrences(avr, "m52iReq('M',2U,0xFFFFU,2U,9U);TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));") == 1U);
+  M52_REQUIRE(countOccurrences(avr, "TEST_ASSERT_EQUAL_UINT16(sum,m52iPageSum(2U));") == 1U);
+  M52_REQUIRE(countOccurrences(avr, "m52iReqCal(O2_CALIBRATION_PAGE,769U,256U,263U);TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));") == 1U);
+  M52_REQUIRE(countOccurrences(avr, "m52iReqCal(O2_CALIBRATION_PAGE,0U,256U,262U);TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));") == 1U);
+  M52_REQUIRE(countOccurrences(avr, "TEST_ASSERT_EQUAL_UINT16(calSum,calSum2);") == 1U);
+  M52_REQUIRE(countOccurrences(avr, "TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_BUSY));") == 2U);
+}
+
+static void runW11ProtocolSuite() {
+  testW11FrameHeader();
+  std::cout << "[PASS] w11 W11-T2 (F1): frame header 0 / > 264 -> 0x84, RX flushed, nothing stored, last command not replayed; "
+               "1..264 stored inside serialPayload (HEAD overflowed from 265 and replayed on 0).\n";
+  testW11PageRead();
+  testW11PageWrite();
+  std::cout << "[PASS] w11 W11-T2 (F2/F3): 'p' / 'M' accept only page < 16, offset + length <= page size (32-bit sum), reply <= 264 B "
+               "and data really received; canaries, other pages and stale bytes untouched.\n";
+  testW11CalibrationAndReset();
+  std::cout << "[PASS] w11 W11-T2 (F4/F5): 't' O2 offset + length <= 1024 and length <= received data (IAT / CLT too); "
+               "'U' with RPM > 0 -> 0x85 without the blocking wait.\n";
+  testW11FrameFuzz();
+  testW11FirmwareSourceGuards();
+  std::cout << "[PASS] w11 W11-T1: six M52 blocks (receive header, 'p', 'M' + updatePageValues, 't', 'U', ProgrammableIOGetData) "
+               "pinned with their (uint32_t) casts and upstream #else branches; 60,000-frame fuzz: canaries intact.\n";
+  testW11AvrSuiteGuards();
+  std::cout << "[PASS] w11 W11-T3: AVR suite keeps its 3 comms cases (real serialReceive() through pPrimarySerial: F1-F5 on "
+               "the ATmega2560 build; executed by Gate 4).\n";
 }
 
 int main() {
@@ -6202,6 +6884,9 @@ int main() {
 
   // 17) w10_simavr_full_ecu_suite: golden table for the AVR integration suite, Gate 4 env / suite / cap guards
   runW10SimavrSuite();
+
+  // 18) w11_speeduino_crc32_protocol: firmware frame / page / calibration bounds (host model + source guards)
+  runW11ProtocolSuite();
 
   std::cout << "\nALL v3 TESTS PASSED SUCCESSFULLY!\n";
   return 0;
