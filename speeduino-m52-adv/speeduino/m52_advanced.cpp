@@ -444,6 +444,30 @@ bool m52EgoStepAllowed(const struct m52_adv_config_t *cfg, uint16_t rpm, uint32_
   return false;
 }
 
+bool m52EgoHoldoff(const struct m52_adv_config_t *cfg, uint32_t nowMs) {
+  if (m52CfgInvalidOrErased(cfg) ||
+      ((cfg->m52AdvFlags & M52_FLAG_EGO_DELAY) == 0U) ||
+      (cfg->egoDelayRpmBins[5] <= cfg->egoDelayRpmBins[0])) {
+    return false;                                     // delay module off: upstream behaviour
+  }
+  m52State.egoLastStepMs = nowMs;
+  m52State.statusFlags  &= (uint8_t)(~M52_STAT_EGO_WAITING);
+  return true;
+}
+
+bool m52EgoHighLoadInhibit(const struct m52_adv_config_t *cfg, uint8_t loadPct) {
+  if (m52CfgInvalidOrErased(cfg) || ((cfg->m52AdvFlags & M52_FLAG_EGO_DELAY) == 0U)) {
+    m52State.statusFlags &= (uint8_t)(~M52_STAT_EGO_HILOAD);
+    return false;
+  }
+  if (loadPct >= M52_EGO_HILOAD_ON_PCT) {
+    m52State.statusFlags |= M52_STAT_EGO_HILOAD;
+  } else if (loadPct <= M52_EGO_HILOAD_OFF_PCT) {
+    m52State.statusFlags &= (uint8_t)(~M52_STAT_EGO_HILOAD);
+  }
+  return ((m52State.statusFlags & M52_STAT_EGO_HILOAD) != 0U);
+}
+
 uint16_t m52GetEffectiveSoftRevLim(const struct m52_adv_config_t *cfg, uint16_t baseSoftLimRpm) {
   if (!m52RevHystEnabled(cfg)) {
     return baseSoftLimRpm;

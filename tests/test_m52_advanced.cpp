@@ -3176,7 +3176,8 @@ static void testW5CorrectionsSourceGuard() {
       "IATValue=table2D_getValue(&IATDensityCorrectionTable,currentStatus.IAT+CALIBRATION_TEMPERATURE_OFFSET);"
       "#endif"
       "returnIATValue;}") == 1U);
-  M52_REQUIRE(countOccurrences(s, "m52CalcChargeTemp(") == 1U && countOccurrences(s, "m52ChargeTempLoadPct(") == 1U);
+  // (the load proxy is also used by the w07 EGO high-load inhibit in correctionAFRClosedLoop())
+  M52_REQUIRE(countOccurrences(s, "m52CalcChargeTemp(") == 1U && countOccurrences(s, "m52ChargeTempLoadPct(") == 2U);
   std::cout << "[PASS] w05 W5-T10 source guard: correctionIATDensity() feeds m52CalcChargeTemp with the unit-consistent load proxy; upstream #else intact.\n";
 }
 
@@ -3834,8 +3835,8 @@ static void testW6SourceGuards() {
   M52_REQUIRE(countOccurrences(ino,
       "static_assert((PROTECT_CUT_IGN==M52_PROTECT_CUT_IGN)&&(PROTECT_CUT_FUEL==M52_PROTECT_CUT_FUEL),"
       "\"M52catalystinterlockconstantsoutofsync\");") == 1U);
+  M52_REQUIRE(countOccurrences(hdr, "#defineM52_PROTECT_CUT_IGN1U#defineM52_PROTECT_CUT_FUEL2U") == 1U);
   M52_REQUIRE(countOccurrences(hdr,
-      "#defineM52_PROTECT_CUT_IGN1U#defineM52_PROTECT_CUT_FUEL2U"
       "staticinlineuint8_tm52CatalystSafeProtectType(uint8_tprotectType){"
       "return(protectType==M52_PROTECT_CUT_IGN)?(uint8_t)M52_PROTECT_CUT_FUEL:protectType;}") == 1U);
 
@@ -3976,6 +3977,588 @@ static void runW06RevLimiterSuite() {
   testW6StallAndCranking();
   testW6SourceGuards();
   testW6AvrParityPoints();
+}
+
+// =============================================================================================
+// w07_ego_delay_corrections suite -- docs/specs/w07_ego_delay_corrections.md section 7.1 (W7-T1..T9)
+// =============================================================================================
+// Host model of correctionAFRClosedLoop() (corrections.cpp) fed by the REAL m52EgoStepAllowed /
+// m52EgoHoldoff / m52EgoHighLoadInhibit / m52ChargeTempLoadPct. testW7SourceGuards() pins the
+// production text to this model. The PID library is replaced by a small integrator with output limits.
+
+enum { kEgoVarUpstream = 0, kEgoVarHead = 1, kEgoVarW07 = 2 };        // #else / HEAD c73bf9c fork / this wave
+enum { kEgoAlgSimple = 0, kEgoAlgPid = 2, kEgoAlgNone = 3 };          // EGO_ALGORITHM_*
+
+struct M52EgoPages {
+  uint8_t egoType;         // 0 off, 2 wideband
+  uint8_t egoAlgorithm;
+  uint8_t egoLimit;        // % authority
+  uint8_t egoCount;        // ignition events between steps
+  uint8_t egoTemp;         // CLT + 40
+  uint8_t egoRPM;          // RPM / 100
+  uint8_t egoTPSMax;       // 0.5 % counts
+  uint8_t ego_min;         // AFR x 10
+  uint8_t ego_max;
+  uint8_t ego_sdelay;      // s
+  uint8_t egoMAPMax;       // kPa / 2
+  uint8_t egoMAPMin;
+};
+
+struct M52EgoSim {
+  uint8_t  egoCorrection;  // currentStatus.egoCorrection
+  uint16_t AFRnextCycle;
+  uint16_t ignitionCount;
+  int      pidITerm;       // simplified PID integrator (frozen while Compute() is not called)
+  bool     stepped;        // an EGO algorithm step (Simple / PID) ran in this call
+  bool     blockedEval;    // this call restarted the transport-delay timer (DFCO / high load / failed conditions)
+  bool     pidComputed;
+};
+
+struct M52EgoInputs {
+  int16_t  coolant;
+  uint16_t rpm;
+  uint8_t  tps;
+  uint8_t  o2;             // AFR x 10
+  uint8_t  afrTarget;
+  uint8_t  runSecs;
+  bool     dfco;
+  uint16_t map;
+  uint8_t  baro;
+  int16_t  fuelLoad;
+  bool     itbFuel;        // m52UseItbForFuel(M52_CFG)
+  uint32_t nowMs;
+};
+
+static M52EgoPages makeTuneEgoPages() {      // StageA values (the permissive ones: EGO allowed up to WOT)
+  M52EgoPages pg;
+  pg.egoType = 2U; pg.egoAlgorithm = kEgoAlgPid; pg.egoLimit = 16U; pg.egoCount = 6U;
+  pg.egoTemp = 110U; pg.egoRPM = 10U; pg.egoTPSMax = 200U; pg.ego_min = 90U; pg.ego_max = 190U;
+  pg.ego_sdelay = 40U; pg.egoMAPMax = 53U; pg.egoMAPMin = 13U;
+  return pg;
+}
+
+static M52EgoInputs makeEgoInputs(uint16_t rpm, int16_t loadPct, uint32_t nowMs) {
+  M52EgoInputs in;
+  std::memset(&in, 0, sizeof(in));
+  in.coolant = 90; in.rpm = rpm; in.tps = 40U; in.o2 = 147U; in.afrTarget = 147U; in.runSecs = 200U;
+  in.dfco = false; in.map = 60U; in.baro = 100U; in.fuelLoad = loadPct; in.itbFuel = true; in.nowMs = nowMs;
+  return in;
+}
+
+static void egoSimInit(M52EgoSim &sim) {
+  std::memset(&sim, 0, sizeof(sim));
+  sim.egoCorrection = 100U;
+}
+
+// Returns AFRValue; the caller stores it in egoCorrection (corrections.cpp: correctionsFuel()).
+static uint8_t simAfrClosedLoop(const struct m52_adv_config_t *cfg, const M52EgoPages &pg, M52EgoSim &sim,
+                                const M52EgoInputs &in, int variant) {
+  uint8_t AFRValue = 100U;
+  sim.stepped = false;
+  sim.blockedEval = false;
+  sim.pidComputed = false;
+  bool hiLoad = false;
+  if (variant == kEgoVarW07) {
+    const uint8_t load = m52ChargeTempLoadPct(in.itbFuel, in.fuelLoad, in.map, in.baro);
+    hiLoad = m52EgoHighLoadInhibit(cfg, load);
+  }
+  if ((pg.egoType > 0U) && !in.dfco) {
+    AFRValue = sim.egoCorrection;
+    if ((variant == kEgoVarW07) && hiLoad) {
+      AFRValue = 100U;
+      sim.blockedEval = m52EgoHoldoff(cfg, in.nowMs);
+      sim.AFRnextCycle = sim.ignitionCount;                   // E5: ATOMIC() { AFRnextCycle = ignitionCount; }
+    } else if (((uint16_t)(sim.ignitionCount - sim.AFRnextCycle)) < 0x8000U) {
+      sim.AFRnextCycle = (uint16_t)(sim.ignitionCount + pg.egoCount);
+      if ((in.coolant > ((int)pg.egoTemp - 40)) && (in.rpm > ((unsigned int)pg.egoRPM * 100U)) && (in.tps <= pg.egoTPSMax) &&
+          (in.o2 < pg.ego_max) && (in.o2 > pg.ego_min) && (in.runSecs > pg.ego_sdelay) && !in.dfco &&
+          (in.map <= ((unsigned int)pg.egoMAPMax * 2U)) && (in.map >= ((unsigned int)pg.egoMAPMin * 2U))) {
+        if ((variant != kEgoVarUpstream) && !m52EgoStepAllowed(cfg, in.rpm, in.nowMs)) {
+          AFRValue = sim.egoCorrection;
+        } else if (pg.egoAlgorithm == kEgoAlgSimple) {
+          sim.stepped = true;
+          if (in.o2 > in.afrTarget) {
+            if (sim.egoCorrection < (100 + pg.egoLimit)) { AFRValue = (uint8_t)(sim.egoCorrection + 1U); }
+            else { AFRValue = sim.egoCorrection; }
+          } else if (in.o2 < in.afrTarget) {
+            if (sim.egoCorrection > (100 - pg.egoLimit)) { AFRValue = (uint8_t)(sim.egoCorrection - 1U); }
+            else { AFRValue = sim.egoCorrection; }
+          } else {
+            AFRValue = sim.egoCorrection;
+          }
+        } else if (pg.egoAlgorithm == kEgoAlgPid) {
+          sim.stepped = true;
+          sim.pidComputed = true;
+          const int err = (int)in.o2 - (int)in.afrTarget;           // lean -> positive -> add fuel (REVERSE)
+          sim.pidITerm += (err > 0) ? 1 : ((err < 0) ? -1 : 0);
+          if (sim.pidITerm > (int)pg.egoLimit) { sim.pidITerm = (int)pg.egoLimit; }
+          if (sim.pidITerm < -(int)pg.egoLimit) { sim.pidITerm = -(int)pg.egoLimit; }
+          int out = sim.pidITerm + (err / 8);
+          if (out > (int)pg.egoLimit) { out = (int)pg.egoLimit; }
+          if (out < -(int)pg.egoLimit) { out = -(int)pg.egoLimit; }
+          AFRValue = (uint8_t)(100 + out);
+        } else {
+          AFRValue = 100U;
+        }
+      } else {
+        if (variant == kEgoVarW07) { sim.blockedEval = m52EgoHoldoff(cfg, in.nowMs); }
+        AFRValue = 100U;
+      }
+    }
+  } else if (variant == kEgoVarW07) {
+    if (m52EgoHoldoff(cfg, in.nowMs)) {                       // E5: only with the module active
+      sim.AFRnextCycle = sim.ignitionCount;
+      sim.blockedEval = true;
+    }
+  }
+  if (AFRValue < (100U - pg.egoLimit)) { AFRValue = (uint8_t)(100U - pg.egoLimit); }
+  if (AFRValue > (100U + pg.egoLimit)) { AFRValue = (uint8_t)(100U + pg.egoLimit); }
+  return AFRValue;
+}
+
+// One main-loop pass: `events` ignition events happened since the previous pass.
+static uint8_t egoLoop(const struct m52_adv_config_t *cfg, const M52EgoPages &pg, M52EgoSim &sim,
+                       const M52EgoInputs &in, int variant, uint16_t events) {
+  sim.ignitionCount = (uint16_t)(sim.ignitionCount + events);
+  sim.egoCorrection = simAfrClosedLoop(cfg, pg, sim, in, variant);
+  return sim.egoCorrection;
+}
+
+static uint32_t egoDelayMsAt(const struct m52_adv_config_t &cfg, uint16_t rpm) {
+  const uint8_t rpm100 = (rpm >= 25500U) ? (uint8_t)255U : (uint8_t)(rpm / 100U);
+  return (uint32_t)m52InterpU8(rpm100, cfg.egoDelayRpmBins, cfg.egoDelayMs, 6U) * 10UL;
+}
+
+static bool egoHiLoadFlag() { return (m52State.statusFlags & M52_STAT_EGO_HILOAD) != 0U; }
+
+// Ignition events per millisecond for the wasted-COP 6+3 (3 events / rev), with fractional carry.
+static uint16_t egoEventsThisMs(uint16_t rpm, uint32_t &carry) {
+  carry += (uint32_t)rpm * 3U;
+  const uint16_t n = (uint16_t)(carry / 60000U);
+  carry %= 60000U;
+  return n;
+}
+
+// --- W7-T1 (E1): load ramp with the sensor asking to lean out --------------------------------------
+static void testW7HighLoadOpenLoop() {
+  const struct m52_adv_config_t cfg = makeDefaultM52Cfg();       // Bit 4 on
+  for (int alg = 0; alg < 2; alg++) {
+    M52EgoPages pg = makeTuneEgoPages();
+    pg.egoAlgorithm = (alg == 0) ? (uint8_t)kEgoAlgPid : (uint8_t)kEgoAlgSimple;
+    for (int itb = 0; itb < 2; itb++) {
+      m52AdvInit();
+      M52EgoSim sim;
+      egoSimInit(sim);
+      M52EgoSim head;
+      egoSimInit(head);
+      struct m52_adv_state_t headM52 = m52State;                  // the HEAD model keeps its own module state
+      uint32_t now = 100000U;
+      uint32_t carry = 0U;
+      bool inhibit = false;
+      uint8_t headMinAtWot = 100U;
+      uint32_t reopenedAfterMs = 0U;
+      uint32_t lastInhibitMs = 0U;
+      bool sawTrimBelow85 = false;
+      // 0 -> 100 -> 0 % in 0.5 % / 20 ms steps (20 s up, 20 s down) at 3000 rpm, O2 rich of target.
+      for (int phase = 0; phase < 2; phase++) {
+        for (int step = 0; step <= 200; step++) {
+          const int load = (phase == 0) ? (step / 2) : (100 - (step / 2));
+          for (int ms = 0; ms < 20; ms++) {
+            now++;
+            M52EgoInputs in = makeEgoInputs(3000U, (int16_t)load, now);
+            in.o2 = 130U;                                             // reads rich -> controller removes fuel
+            in.itbFuel = (itb != 0);
+            if (itb == 0) { in.map = (uint16_t)load; in.baro = 100U; in.fuelLoad = 250; }   // ITB off: MAP / baro is the load
+            const uint16_t ev = egoEventsThisMs(3000U, carry);
+            const uint8_t out = egoLoop(&cfg, pg, sim, in, kEgoVarW07, ev);
+            const struct m52_adv_state_t keep = m52State;
+            m52State = headM52;
+            const uint8_t hOut = egoLoop(&cfg, pg, head, in, kEgoVarHead, ev);
+            headM52 = m52State;
+            m52State = keep;
+            if (load >= 85) { inhibit = true; }
+            if (load <= 80) { inhibit = false; }
+            M52_REQUIRE(egoHiLoadFlag() == inhibit);                  // W7-I2: 85 % on / 80 % off
+            if (inhibit) {
+              M52_REQUIRE(out == 100U && !sim.stepped && !sim.pidComputed);     // W7-I1: open loop, PID frozen
+              lastInhibitMs = now;
+              if (hOut < headMinAtWot) { headMinAtWot = hOut; }
+            } else {
+              M52_REQUIRE(out >= (uint8_t)(100U - pg.egoLimit) && out <= 100U);
+              if (out < 100U) { sawTrimBelow85 = true; }
+              if (sim.stepped && (phase == 1) && (reopenedAfterMs == 0U)) { reopenedAfterMs = now - lastInhibitMs; }
+            }
+          }
+        }
+      }
+      M52_REQUIRE(sawTrimBelow85);                                    // closed loop really works at part load
+      M52_REQUIRE(headMinAtWot == (uint8_t)(100U - pg.egoLimit));     // HEAD: -16 % fuel at WOT (documents E1)
+      // Loop re-opens one transport delay (140 ms @ 3000 rpm) after the load fell to 80 %, not before.
+      M52_REQUIRE(reopenedAfterMs >= egoDelayMsAt(cfg, 3000U));
+      M52_REQUIRE(reopenedAfterMs <= egoDelayMsAt(cfg, 3000U) + 60U);
+    }
+  }
+  std::cout << "[PASS] w07 W7-T1 (E1): load >= 85 % -> EGO = 100 (open loop, PID frozen), hysteresis 85 / 80 %, re-opens after one transport delay; HEAD leaned 16 % at WOT.\n";
+}
+
+// --- W7-T2 / W7-T3 (E2): DFCO exit and conditions coming back --------------------------------------
+static void testW7HoldoffAfterBlock() {
+  const struct m52_adv_config_t cfg = makeDefaultM52Cfg();
+  static const uint16_t rpms[2] = { 1500U, 3500U };
+  for (int r = 0; r < 2; r++) {
+    const uint32_t delay = egoDelayMsAt(cfg, rpms[r]);
+    // kind 0: DFCO; 1: TPS above egoTPSMax; 2: MAP below egoMAPMin; 3: CLT below egoTemp; 4: egoType off
+    for (int kind = 0; kind < 5; kind++) {
+      for (int variant = kEgoVarHead; variant <= kEgoVarW07; variant++) {
+        M52EgoPages pg = makeTuneEgoPages();
+        pg.egoTPSMax = 140U;
+        m52AdvInit();
+        M52EgoSim sim;
+        egoSimInit(sim);
+        uint32_t now = 500000U;
+        uint32_t carry = 0U;
+        for (int ms = 0; ms < 3000; ms++) {                        // settled closed loop on target
+          now++;
+          (void)egoLoop(&cfg, pg, sim, makeEgoInputs(rpms[r], 40, now), variant, egoEventsThisMs(rpms[r], carry));
+        }
+        M52_REQUIRE(sim.egoCorrection == 100U);
+        uint32_t lastBlockedEval = 0U;
+        for (int ms = 0; ms < 2000; ms++) {                        // 2 s blocked
+          now++;
+          M52EgoInputs in = makeEgoInputs(rpms[r], 40, now);
+          M52EgoPages cur = pg;
+          if (kind == 0) { in.dfco = true; }
+          if (kind == 1) { in.tps = 150U; }
+          if (kind == 2) { in.map = 20U; }
+          if (kind == 3) { in.coolant = 60; }
+          if (kind == 4) { cur.egoType = 0U; }
+          M52_REQUIRE(egoLoop(&cfg, cur, sim, in, variant, egoEventsThisMs(rpms[r], carry)) == 100U);
+          M52_REQUIRE(!sim.stepped);
+          if (sim.blockedEval) { lastBlockedEval = now; }
+        }
+        // Block ends; the sensor still reads the lean gas of the cut for one transport delay.
+        const uint32_t exitMs = now;
+        uint32_t firstStepAfter = 0U;
+        uint8_t firstStepOut = 100U;
+        for (int ms = 0; (ms < 2000) && (firstStepAfter == 0U); ms++) {
+          now++;
+          M52EgoInputs in = makeEgoInputs(rpms[r], 40, now);
+          in.o2 = ((now - exitMs) < delay) ? (uint8_t)170U : (uint8_t)147U;
+          const uint8_t out = egoLoop(&cfg, pg, sim, in, variant, egoEventsThisMs(rpms[r], carry));
+          if (sim.stepped) { firstStepAfter = now - exitMs; firstStepOut = out; }
+        }
+        M52_REQUIRE(firstStepAfter > 0U);
+        if (variant == kEgoVarW07) {
+          M52_REQUIRE(lastBlockedEval > 0U);
+          M52_REQUIRE((exitMs + firstStepAfter - lastBlockedEval) >= delay);          // W7-I3
+          M52_REQUIRE(firstStepAfter <= delay + 200U);                                 // ... and not much later
+          if ((kind == 0) || (kind == 4)) {                    // blocked on every loop -> full delay after the exit
+            M52_REQUIRE(firstStepAfter >= delay);
+            M52_REQUIRE(firstStepOut == 100U);                 // stale lean gas already gone: no rich overshoot
+          }
+        } else {
+          M52_REQUIRE(firstStepAfter < delay);                 // HEAD: first step while the sensor still reads lean
+          M52_REQUIRE(firstStepOut > 100U);                    // -> enrichment that is not needed (documents E2)
+        }
+      }
+    }
+  }
+  std::cout << "[PASS] w07 W7-T2/T3 (E2): after DFCO / failed conditions the first EGO step waits one transport delay (HEAD stepped at once on stale lean gas).\n";
+}
+
+// --- W7-T12 (A1, E5): the loop re-opens one transport delay after a block of ANY length ------------
+// `AFRnextCycle` must follow `ignitionCount` while closed loop is held open; otherwise
+// `(uint16_t)(ignitionCount - AFRnextCycle) < 0x8000` stays false for up to 32768 further ignitions.
+static uint32_t egoFirstStepAfterBlock(const struct m52_adv_config_t *cfg, const M52EgoPages &pg, int variant,
+                                       uint16_t rpm, int kind, uint32_t blockEvents) {
+  m52AdvInit();
+  M52EgoSim sim;
+  egoSimInit(sim);
+  uint32_t now = 1000U;
+  uint32_t carry = 0U;
+  for (int ms = 0; ms < 2000; ms++) { now++; (void)egoLoop(cfg, pg, sim, makeEgoInputs(rpm, 40, now), variant, egoEventsThisMs(rpm, carry)); }
+  uint32_t events = 0U;
+  while (events < blockEvents) {
+    now++;
+    M52EgoInputs in = makeEgoInputs(rpm, (kind == 0) ? (int16_t)95 : (int16_t)40, now);     // kind 0: load >= 85 %, 1: DFCO
+    in.dfco = (kind == 1);
+    const uint16_t ev = egoEventsThisMs(rpm, carry);
+    events += ev;
+    (void)egoLoop(cfg, pg, sim, in, variant, ev);
+  }
+  const uint32_t exitMs = now;
+  for (uint32_t ms = 0U; ms < 400000UL; ms++) {
+    now++;
+    (void)egoLoop(cfg, pg, sim, makeEgoInputs(rpm, 40, now), variant, egoEventsThisMs(rpm, carry));
+    if (sim.stepped) { return now - exitMs; }
+  }
+  return 0xFFFFFFFFUL;
+}
+
+static void testW7ReopenAfterLongInhibit() {
+  const struct m52_adv_config_t cfg = makeDefaultM52Cfg();
+  const M52EgoPages pg = makeTuneEgoPages();
+  static const uint32_t blockEvents[7] = { 100UL, 32000UL, 32767UL, 32768UL, 40000UL, 65536UL, 100000UL };
+  static const uint16_t rpms[2] = { 3000U, 6000U };
+  for (int r = 0; r < 2; r++) {
+    const uint32_t delay = egoDelayMsAt(cfg, rpms[r]);
+    const uint32_t egoCountMs = ((uint32_t)pg.egoCount * 60000UL) / ((uint32_t)rpms[r] * 3UL) + 2U;   // egoCount ignitions
+    for (int kind = 0; kind < 2; kind++) {
+      for (int n = 0; n < 7; n++) {
+        const uint32_t first = egoFirstStepAfterBlock(&cfg, pg, kEgoVarW07, rpms[r], kind, blockEvents[n]);
+        if ((first < delay) || (first > (delay + egoCountMs))) {                       // W7-I7
+          std::fprintf(stderr, "W7 re-open after %s for %lu ignition events @ %u rpm: first EGO step after %lu ms (expected %lu..%lu ms)\n",
+                       (kind == 0) ? "load >= 85 %" : "DFCO", (unsigned long)blockEvents[n], (unsigned)rpms[r],
+                       (unsigned long)first, (unsigned long)delay, (unsigned long)(delay + egoCountMs));
+          M52_REQUIRE(false);
+        }
+      }
+    }
+  }
+  // Module off (Bit 4 off / erased Page 15): long DFCO behaves exactly as upstream 202501.7, including
+  // its wrap-around wait (upstream limitation, documented; not changed in bypass).
+  struct m52_adv_config_t bit4Off = cfg;
+  bit4Off.m52AdvFlags = (uint8_t)(bit4Off.m52AdvFlags & (uint8_t)(~M52_FLAG_EGO_DELAY));
+  static const uint32_t bypassEvents[3] = { 100UL, 40000UL, 65536UL };
+  for (int n = 0; n < 3; n++) {
+    const uint32_t up = egoFirstStepAfterBlock(NULL, pg, kEgoVarUpstream, 6000U, 1, bypassEvents[n]);
+    M52_REQUIRE(egoFirstStepAfterBlock(&bit4Off, pg, kEgoVarW07, 6000U, 1, bypassEvents[n]) == up);
+    M52_REQUIRE(egoFirstStepAfterBlock(NULL, pg, kEgoVarW07, 6000U, 1, bypassEvents[n]) == up);
+    M52_REQUIRE((bypassEvents[n] == 40000UL) ? (up > 50000UL) : (up < 100U));
+  }
+  // Flag on but delay axis invalid: high-load inhibit works and the gate is still re-armed (no delay to wait).
+  struct m52_adv_config_t badBins = cfg;
+  badBins.egoDelayRpmBins[5] = badBins.egoDelayRpmBins[0];
+  M52_REQUIRE(egoFirstStepAfterBlock(&badBins, pg, kEgoVarW07, 6000U, 0, 40000UL) <= 25U);
+  std::cout << "[PASS] w07 W7-T12 (E5): closed loop re-opens one transport delay (+ <= egoCount ignitions) after high load / DFCO of 100 .. 100,000 ignitions; module off == upstream.\n";
+}
+
+// --- W7-T4: millis() rollover -------------------------------------------------------------------------
+static void testW7MillisRollover() {
+  const struct m52_adv_config_t cfg = makeDefaultM52Cfg();
+  const uint32_t delay = egoDelayMsAt(cfg, 800U);               // 480 ms
+  M52_REQUIRE(delay == 480U);
+  for (uint32_t stepMs = 1U; stepMs <= 50U; stepMs += 7U) {
+    for (int side = 0; side < 3; side++) {                      // holdoff before the wrap, exactly at 0, after it
+      m52AdvInit();
+      uint32_t now = 0xFFFFFF00UL;
+      const uint32_t holdAt = (side == 0) ? 0xFFFFFFF0UL : ((side == 1) ? 0x00000000UL : 0x00000040UL);
+      bool held = false;
+      uint32_t waited = 0U;
+      bool stepped = false;
+      for (int i = 0; (i < 2000) && !stepped; i++) {
+        now += stepMs;
+        if (!held && ((uint32_t)(now - holdAt) < 0x80000000UL)) {       // reached holdAt (modular)
+          M52_REQUIRE(m52EgoHoldoff(&cfg, holdAt));                        // module active -> true
+          M52_REQUIRE(m52State.egoLastStepMs == holdAt && (m52State.statusFlags & M52_STAT_EGO_WAITING) == 0U);
+          held = true;
+        }
+        if (held) {
+          const bool ok = m52EgoStepAllowed(&cfg, 800U, now);
+          waited = now - holdAt;                                           // uint32 modular
+          M52_REQUIRE(ok == (waited >= delay));                            // exact, on both sides of the wrap
+          M52_REQUIRE(((m52State.statusFlags & M52_STAT_EGO_WAITING) != 0U) == !ok);
+          stepped = ok;
+        }
+      }
+      M52_REQUIRE(stepped && waited >= delay && waited < (delay + stepMs));   // never blocked longer than the delay
+    }
+  }
+  // AVR parity points (W7-T11).
+  m52AdvInit();
+  M52_REQUIRE(m52EgoHoldoff(&cfg, 0xFFFFFFF0UL));
+  M52_REQUIRE(m52EgoStepAllowed(&cfg, 800U, 0x00000100UL) == false);      // 272 ms < 480
+  M52_REQUIRE(m52EgoStepAllowed(&cfg, 800U, 0x000001D0UL) == true);       // 480 ms
+  m52AdvInit();
+  M52_REQUIRE(!m52EgoHighLoadInhibit(&cfg, 84U) && m52EgoHighLoadInhibit(&cfg, 85U));
+  M52_REQUIRE(m52EgoHighLoadInhibit(&cfg, 82U) && m52EgoHighLoadInhibit(&cfg, 81U) && !m52EgoHighLoadInhibit(&cfg, 80U));
+  M52_REQUIRE(!m52EgoHighLoadInhibit(&cfg, 84U) && m52EgoHighLoadInhibit(&cfg, 255U) && !m52EgoHighLoadInhibit(&cfg, 0U));
+  std::cout << "[PASS] w07 W7-T4: transport-delay holdoff exact across the 49.7-day millis() rollover (steps 1..50 ms).\n";
+}
+
+// --- W7-T5 / W7-T6 / W7-T7: bypass, authority, fuzz ---------------------------------------------------
+static void testW7BypassAuthorityFuzz() {
+  struct m52_adv_config_t zeroCfg;
+  std::memset(&zeroCfg, 0x00, sizeof(zeroCfg));
+  struct m52_adv_config_t ffCfg;
+  std::memset(&ffCfg, 0xFF, sizeof(ffCfg));
+  struct m52_adv_config_t bit4Off = makeDefaultM52Cfg();
+  bit4Off.m52AdvFlags = (uint8_t)(bit4Off.m52AdvFlags & (uint8_t)(~M52_FLAG_EGO_DELAY));
+  const struct m52_adv_config_t on = makeDefaultM52Cfg();
+  struct m52_adv_config_t badBins = on;                         // flag on, delay axis invalid
+  badBins.egoDelayRpmBins[5] = badBins.egoDelayRpmBins[0];
+  const struct m52_adv_config_t *cfgs[6] = { &on, &bit4Off, &zeroCfg, &ffCfg, NULL, &badBins };
+
+  // W7-T5: module off -> helpers are inert.
+  for (int c = 1; c < 5; c++) {
+    m52AdvInit();
+    m52State.egoLastStepMs = 12345U;
+    m52State.statusFlags = (uint8_t)(M52_STAT_EGO_HILOAD | M52_STAT_EGO_WAITING | M52_STAT_TPS_FAULT);
+    M52_REQUIRE(!m52EgoHoldoff(cfgs[c], 99999U));                              // module off -> false, inert
+    M52_REQUIRE(m52State.egoLastStepMs == 12345U);
+    M52_REQUIRE((m52State.statusFlags & M52_STAT_EGO_WAITING) != 0U);          // untouched
+    for (int load = 0; load <= 255; load++) { M52_REQUIRE(!m52EgoHighLoadInhibit(cfgs[c], (uint8_t)load) && !egoHiLoadFlag()); }
+    M52_REQUIRE((m52State.statusFlags & M52_STAT_TPS_FAULT) != 0U);
+  }
+  // Flag on but delay axis invalid: high-load inhibit still works, holdoff / delay are inert.
+  m52AdvInit();
+  m52State.egoLastStepMs = 777U;
+  M52_REQUIRE(!m52EgoHoldoff(&badBins, 99999U));
+  M52_REQUIRE(m52State.egoLastStepMs == 777U && m52EgoHighLoadInhibit(&badBins, 90U) && m52EgoStepAllowed(&badBins, 800U, 778U));
+
+  // W7-T7 fuzz: six configs in lock-step with the upstream model (shared inputs).
+  uint32_t rng = 0xE607F022UL;
+  uint32_t steps = 0U;
+  uint32_t inhibited = 0U;
+  uint32_t wraps = 0U;
+  for (int c = 0; c < 6; c++) {
+    M52EgoPages pg = makeTuneEgoPages();
+    m52AdvInit();
+    M52EgoSim sim;
+    egoSimInit(sim);
+    M52EgoSim up;
+    egoSimInit(up);
+    uint32_t now = 0xFFFE0000UL;                                  // wraps during the run
+    uint32_t lastBlockMs = now;
+    bool everBlocked = false;
+    uint16_t rpm = 2000U;
+    int load = 40;
+    bool dfco = false;
+    bool condFail = false;
+    for (uint32_t iter = 0; iter < 34000UL; iter++) {
+      rng = rng * 1664525UL + 1013904223UL;
+      const uint32_t a = rng;
+      rng = rng * 1664525UL + 1013904223UL;
+      const uint32_t b = rng;
+      if ((iter % 257U) == 0U) {                                   // live edits of the EGO page
+        pg.egoLimit = (uint8_t)(a >> 24);                          // W7-T6: 0..255
+        pg.egoAlgorithm = (((a >> 20) & 1U) != 0U) ? (uint8_t)kEgoAlgPid : (uint8_t)kEgoAlgSimple;
+        pg.egoCount = (uint8_t)(1U + ((a >> 12) % 12U));
+        pg.egoType = (((a >> 8) & 0xFU) == 0U) ? (uint8_t)0U : (uint8_t)2U;
+        sim.egoCorrection = (uint8_t)(b >> 24);                    // out-of-range starting correction
+        up.egoCorrection = sim.egoCorrection;
+        sim.pidITerm = 0; up.pidITerm = 0;
+      }
+      if (((a >> 28) & 0xFU) == 0U) { rpm = (uint16_t)(500U + ((a >> 8) % 6500U)); }
+      if (((a >> 24) & 0xFU) < 3U) { load += (int)((b >> 28) % 9U) - 4; }
+      if (((b >> 24) & 0x3FU) == 0U) { load = (int)((b >> 8) % 110U); }
+      if (load < 0) { load = 0; }
+      if (load > 100) { load = 100; }
+      if (((a >> 16) & 0xFFU) < 3U) { dfco = !dfco; }
+      if (((b >> 16) & 0xFFU) < 3U) { condFail = !condFail; }
+      const uint32_t before = now;
+      now += 1U + ((b >> 4) % 20U);
+      if (now < before) { wraps++; }
+      M52EgoInputs in = makeEgoInputs(rpm, (int16_t)load, now);
+      in.dfco = dfco;
+      if (condFail) { in.coolant = 20; }
+      in.o2 = (uint8_t)(100U + ((a >> 4) % 90U));
+      const uint16_t ev = (uint16_t)((b >> 12) % 4U);
+
+      const uint8_t out = egoLoop(cfgs[c], pg, sim, in, kEgoVarW07, ev);
+      const uint8_t upOut = egoLoop(NULL, pg, up, in, kEgoVarUpstream, ev);
+      steps++;
+      // W7-I4 (authority): the upstream clamps are byte / unsigned arithmetic, well defined for limit <= 100.
+      if (pg.egoLimit <= 100U) { M52_REQUIRE(out >= (uint8_t)(100U - pg.egoLimit) && (unsigned)out <= (100U + pg.egoLimit)); }
+      if ((c >= 1) && (c <= 4)) {
+        M52_REQUIRE(out == upOut && sim.stepped == up.stepped && sim.AFRnextCycle == up.AFRnextCycle);    // W7-I5
+        M52_REQUIRE(!egoHiLoadFlag());
+      } else {
+        const bool hi = egoHiLoadFlag();
+        if (load >= 85) { M52_REQUIRE(hi); }
+        if (load <= 80) { M52_REQUIRE(!hi); }
+        if (hi) {
+          inhibited++;
+          M52_REQUIRE(!sim.stepped && !sim.pidComputed);                                    // W7-I1
+          if (pg.egoLimit <= 100U) { M52_REQUIRE(out == 100U); }
+        }
+        if (c == 0) {
+          if (sim.blockedEval) { lastBlockMs = now; everBlocked = true; }
+          if (sim.stepped && everBlocked) {
+            M52_REQUIRE((uint32_t)(now - lastBlockMs) >= egoDelayMsAt(on, rpm));            // W7-I3 (uint32 modular)
+          }
+        }
+      }
+    }
+  }
+  M52_REQUIRE(steps > 200000UL && inhibited > 3000UL && wraps >= 6U);                // fuzz is not vacuous
+  std::cout << "[PASS] w07 W7-T5/T6/T7: bypass == upstream model, authority clamps, fuzz " << steps << " steps (" << inhibited
+            << " high-load inhibited, " << wraps << " millis() wraps), W7-I1..I5, 0 UBSan issues.\n";
+}
+
+// --- W7-T8: source guards --------------------------------------------------------------------------------
+static void testW7SourceGuards() {
+  const std::string corr = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/corrections.cpp");
+  const std::string m52 = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/m52_advanced.cpp");
+  M52_REQUIRE(countOccurrences(corr,
+      "bytecorrectionAFRClosedLoop(void){byteAFRValue=100U;"
+      "#ifdefined(M52_ADV_FORK)"
+      "constuint8_tm52EgoLoad=m52ChargeTempLoadPct(m52UseItbForFuel(M52_CFG),currentStatus.fuelLoad,currentStatus.MAP,currentStatus.baro);"
+      "constboolm52EgoHiLoad=m52EgoHighLoadInhibit(M52_CFG,m52EgoLoad);"
+      "#endif"
+      "if((configPage6.egoType>0)&&(BIT_CHECK(currentStatus.status1,BIT_STATUS1_DFCO)!=1)){"
+      "AFRValue=currentStatus.egoCorrection;"
+      "#ifdefined(M52_ADV_FORK)"
+      "if(m52EgoHiLoad){AFRValue=100U;(void)m52EgoHoldoff(M52_CFG,millis());ATOMIC(){AFRnextCycle=ignitionCount;}}else"
+      "#endif"
+      "if(((uint16_t)(ignitionCount-AFRnextCycle))<UINT16_HALF_RANGE){"
+      "AFRnextCycle=ignitionCount+configPage6.egoCount;"
+      "if((currentStatus.coolant>(int)(configPage6.egoTemp-CALIBRATION_TEMPERATURE_OFFSET))&&(currentStatus.RPM>(unsignedint)(configPage6.egoRPM*100))"
+      "&&(currentStatus.TPS<=configPage6.egoTPSMax)&&(currentStatus.O2<configPage6.ego_max)&&(currentStatus.O2>configPage6.ego_min)"
+      "&&(currentStatus.runSecs>configPage6.ego_sdelay)&&(BIT_CHECK(currentStatus.status1,BIT_STATUS1_DFCO)==0)"
+      "&&(currentStatus.MAP<=(configPage9.egoMAPMax*2))&&(currentStatus.MAP>=(configPage9.egoMAPMin*2))){"
+      "#ifdefined(M52_ADV_FORK)"
+      "if(!m52EgoStepAllowed(M52_CFG,currentStatus.RPM,millis())){AFRValue=currentStatus.egoCorrection;}else"
+      "#endif"
+      "if(configPage6.egoAlgorithm==EGO_ALGORITHM_SIMPLE){") == 1U);
+  M52_REQUIRE(countOccurrences(corr,
+      "boolPID_compute=egoPID.Compute();if(PID_compute==true){AFRValue=100+PID_output;}}"
+      "else{AFRValue=100;}}"
+      "else{"
+      "#ifdefined(M52_ADV_FORK)"
+      "(void)m52EgoHoldoff(M52_CFG,millis());"
+      "#endif"
+      "AFRValue=100;}}}"
+      "#ifdefined(M52_ADV_FORK)"
+      "else{if(m52EgoHoldoff(M52_CFG,millis())){ATOMIC(){AFRnextCycle=ignitionCount;}}}"
+      "#endif"
+      "if(AFRValue<(100U-configPage6.egoLimit)){AFRValue=(100U-configPage6.egoLimit);}"
+      "if(AFRValue>(100U+configPage6.egoLimit)){AFRValue=(100U+configPage6.egoLimit);}"
+      "returnAFRValue;}") == 1U);
+  M52_REQUIRE(countOccurrences(corr, "m52EgoHighLoadInhibit(") == 1U && countOccurrences(corr, "m52EgoStepAllowed(") == 1U);
+  M52_REQUIRE(countOccurrences(corr, "m52EgoHoldoff(") == 3U && countOccurrences(corr, "ATOMIC(){AFRnextCycle=ignitionCount;}") == 2U);
+  M52_REQUIRE(countOccurrences(corr, "AFRnextCycle=") == 4U);            // init, 2 re-arms, upstream advance
+  M52_REQUIRE(countOccurrences(corr, "#ifdefined(M52_ADV_FORK)#include<SimplyAtomic.h>#endif") == 1U);
+  M52_REQUIRE(countOccurrences(m52,
+      "boolm52EgoHoldoff(conststructm52_adv_config_t*cfg,uint32_tnowMs){"
+      "if(m52CfgInvalidOrErased(cfg)||((cfg->m52AdvFlags&M52_FLAG_EGO_DELAY)==0U)||(cfg->egoDelayRpmBins[5]<=cfg->egoDelayRpmBins[0])){returnfalse;}"
+      "m52State.egoLastStepMs=nowMs;m52State.statusFlags&=(uint8_t)(~M52_STAT_EGO_WAITING);returntrue;}") == 1U);
+  M52_REQUIRE(countOccurrences(m52,
+      "boolm52EgoHighLoadInhibit(conststructm52_adv_config_t*cfg,uint8_tloadPct){"
+      "if(m52CfgInvalidOrErased(cfg)||((cfg->m52AdvFlags&M52_FLAG_EGO_DELAY)==0U)){m52State.statusFlags&=(uint8_t)(~M52_STAT_EGO_HILOAD);returnfalse;}"
+      "if(loadPct>=M52_EGO_HILOAD_ON_PCT){m52State.statusFlags|=M52_STAT_EGO_HILOAD;}"
+      "elseif(loadPct<=M52_EGO_HILOAD_OFF_PCT){m52State.statusFlags&=(uint8_t)(~M52_STAT_EGO_HILOAD);}"
+      "return((m52State.statusFlags&M52_STAT_EGO_HILOAD)!=0U);}") == 1U);
+  M52_REQUIRE(corr.find("currentStatus.egoCorrection=correctionAFRClosedLoop();") != std::string::npos);
+  M52_REQUIRE(countOccurrences(m52,
+      "boolm52EgoStepAllowed(conststructm52_adv_config_t*cfg,uint16_trpm,uint32_tnowMs){"
+      "if(m52CfgInvalidOrErased(cfg)||((cfg->m52AdvFlags&M52_FLAG_EGO_DELAY)==0U)||(cfg->egoDelayRpmBins[5]<=cfg->egoDelayRpmBins[0])){"
+      "m52State.statusFlags&=(uint8_t)(~M52_STAT_EGO_WAITING);returntrue;}"
+      "uint8_trpm100=(rpm>=25500U)?255U:(uint8_t)(rpm/100U);"
+      "uint8_tdelay10ms=m52InterpU8(rpm100,cfg->egoDelayRpmBins,cfg->egoDelayMs,6U);"
+      "uint32_trequiredMs=(uint32_t)delay10ms*10UL;"
+      "if((nowMs-m52State.egoLastStepMs)>=requiredMs){m52State.egoLastStepMs=nowMs;m52State.statusFlags&=(uint8_t)(~M52_STAT_EGO_WAITING);returntrue;}"
+      "m52State.statusFlags|=M52_STAT_EGO_WAITING;returnfalse;}") == 1U);
+  std::cout << "[PASS] w07 W7-T8 source guards: high-load inhibit, 3 holdoff points and 2 atomic AFRnextCycle re-arms in correctionAFRClosedLoop(); upstream conditions / clamps intact.\n";
+}
+
+static void runW07EgoSuite() {
+  testW7HighLoadOpenLoop();
+  testW7HoldoffAfterBlock();
+  testW7MillisRollover();
+  testW7BypassAuthorityFuzz();
+  testW7SourceGuards();
+  testW7ReopenAfterLongInhibit();
 }
 
 int main() {
@@ -4159,6 +4742,9 @@ int main() {
 
   // 13) w06_rev_limiter_catalyst: catalyst interlock (Spark Only -> Fuel Only), upstream-transparent bypass
   runW06RevLimiterSuite();
+
+  // 14) w07_ego_delay_corrections: EGO open loop at high load, transport-delay holdoff after DFCO
+  runW07EgoSuite();
 
   std::cout << "\nALL v3 TESTS PASSED SUCCESSFULLY!\n";
   return 0;
