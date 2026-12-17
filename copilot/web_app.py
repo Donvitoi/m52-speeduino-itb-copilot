@@ -50,7 +50,7 @@ MAX_CSV_UPLOAD_BYTES = 20 * 1024 * 1024
 
 
 class ModeRequest(BaseModel):
-    mode: int
+    mode: StrictInt
 
 
 class ConnectRequest(BaseModel):
@@ -74,7 +74,7 @@ class BurnRequest(BaseModel):
 
 
 class TutorialPhaseRequest(BaseModel):
-    phase: int
+    phase: StrictInt
 
 
 class TableApplyRequest(BaseModel):
@@ -95,10 +95,10 @@ class MultiBurnRequest(BaseModel):
 
 class EditCellRequest(BaseModel):
     table_id: str
-    li: Optional[int] = None
-    ri: Optional[int] = None
+    li: Optional[StrictInt] = None
+    ri: Optional[StrictInt] = None
     field: Optional[str] = None
-    index: Optional[int] = None
+    index: Optional[StrictInt] = None
     value: Any
 
 

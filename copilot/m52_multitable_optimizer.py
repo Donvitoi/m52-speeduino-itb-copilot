@@ -148,7 +148,7 @@ class M52Page15Config:
         for i in range(6):
             out[17 + i] = _clamp_int(self.itb_rpm_bins[i] / 100.0, 0, 255)
             out[23 + i] = _clamp_int(self.itb_switch_tps_pct[i] * 2.0, 0, 200)
-            out[29 + i] = _clamp_int(self.itb_switch_load_pct[i], 10, 95)
+            out[29 + i] = _clamp_int(self.itb_switch_load_pct[i], 10, 90)
         out[35] = _clamp_int(self.itb_baro_switch_pct, 50, 100)
         out[36] = _clamp_int(self.itb_blend_band_pct * 2.0, 0, 40)
         for i in range(6):
