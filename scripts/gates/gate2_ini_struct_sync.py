@@ -337,6 +337,16 @@ def main() -> int:
     snippet_lines = validate_snippet_subset(errors)
     validate_python_page15(m52_fields, errors)
 
+    # Check 7 (Wave C3): MSQ/MSQPART/VEAL safety & patch_current_tune_msq.py round-trip (R01..R18)
+    from scripts.validate_msq_tunes import validate_all_dist
+
+    msq_ok, msq_results = validate_all_dist(ROOT)
+    for mres in msq_results:
+        for w in mres.warnings:
+            print(f"[WARN] {mres.path}: {w}")
+        for e in mres.errors:
+            errors.append(f"MSQ {mres.path}: {e}")
+
     if errors:
         for e in errors:
             print(f"[FAIL] {e}")
@@ -348,6 +358,7 @@ def main() -> int:
     print("[OK] LiveData LOG_ENTRY_SIZE=134 == ochBlockSize=134 == logger.cpp cases 130..133 == .ini OutputChannels")
     print(f"[OK] Snippet TunerStudio: {snippet_lines} linhas não-comentário presentes verbatim em dist/speeduino_m52_adv.ini")
     print("[OK] Python M52Page15Config validado campo por campo contra offsets C++ e .ini")
+    print(f"[OK] MSQ/MSQPART/VEAL + round-trip patcher (R01..R18): {len(msq_results)}/{len(msq_results)} alvos aprovados (ok={msq_ok})")
     print("[PASS] Hard Gate 2 aprovado.")
     return 0
 

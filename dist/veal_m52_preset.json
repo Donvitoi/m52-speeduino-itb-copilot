@@ -8,7 +8,7 @@
     "max_rpm": 6650,
     "min_afr_gas_scale": 10.5,
     "max_afr_gas_scale": 16.8,
-    "custom_filter": "(abs(tpsDOT) > 12) || (abs(mapDOT) > 30) || (accelEnrich > 102) || (afr < 10.5) || (rpm >= 6650)",
+    "custom_filter": "(abs(TPSdot) > 12) || (abs(MAPdot) > 30) || (accelEnrich > 102) || (DFCOOn > 0) || (coolant >= 100) || (afr < 10.5) || (afr > 16.8) || (rpm >= 6650)",
     "max_value_change_initial": 12,
     "max_value_change_refine": 5,
     "update_controller": true,

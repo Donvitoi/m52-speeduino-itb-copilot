@@ -422,11 +422,13 @@ def main() -> int:
         )
         subprocess.check_call([str(test_bin)])
 
-        # 2) Co-Pilot Suite
+        # 2) Co-Pilot Suite + Chaos & Fault-Injection Suite
         if not args.skip_copilot:
             py = pick_python()
             print(f"[RUN] Rodando tests/test_copilot_suite.py via {py}...")
             subprocess.check_call([py, str(ROOT / "tests" / "test_copilot_suite.py")], cwd=str(ROOT))
+            print(f"[RUN] Rodando tests/test_copilot_chaos.py via {py}...")
+            subprocess.check_call([py, str(ROOT / "tests" / "test_copilot_chaos.py")], cwd=str(ROOT))
 
         # 3) Real Datalog SIL Replay
         lib = build_sil_library(tmpdir)
