@@ -100,6 +100,9 @@ static uint32_t SDreadNumSectors;
 static uint32_t SDreadCompletedSectors = 0;
 #endif
 static uint8_t serialPayload[SERIAL_BUFFER_SIZE]; //!< Serial payload buffer
+#if defined(M52_ADV_FORK)
+static_assert((LOG_ENTRY_SIZE + 1U) <= SERIAL_BUFFER_SIZE, "live-data block must fit serialPayload");
+#endif
 static uint16_t serialPayloadLength = 0; //!< How many bytes in serialPayload were received or sent
 Stream* pPrimarySerial;
 
@@ -747,8 +750,18 @@ void processSerialCommand(void)
 
       if(cmd == SEND_OUTPUT_CHANNELS) //Send output channels command 0x30 is 48dec
       {
-        generateLiveValues(offset, length);
-        sendSerialPayloadNonBlocking(length + 1U);
+#if defined(M52_ADV_FORK)
+        // M52: never let a host-supplied (offset,length) run past the live-data block or serialPayload.
+        if ( ((uint32_t)offset + (uint32_t)length) > (uint32_t)LOG_ENTRY_SIZE )
+        {
+          sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);
+        }
+        else
+#endif
+        {
+          generateLiveValues(offset, length);
+          sendSerialPayloadNonBlocking(length + 1U);
+        }
       }
       else if(cmd == 0x0fU)
       {

@@ -61,8 +61,13 @@ byte getTSLogEntry(uint16_t byteNum)
       statusValue = lowByte(currentStatus.freeRAM); //(byte)((currentStatus.loopsPerSecond >> 8) & 0xFF);
       break; 
     case 29: 
+#if defined(M52_ADV_FORK)
+      // M52: reuse the value sampled in case 28 (one stack-watermark scan per packet, no torn low/high pair)
+      statusValue = highByte(currentStatus.freeRAM);
+#else
       currentStatus.freeRAM = freeRam();
       statusValue = highByte(currentStatus.freeRAM); 
+#endif
       break;
 
     case 30: statusValue = lowByte(currentStatus.boostTarget >> 1U); break; //Divide boost target by 2 to fit in a byte
