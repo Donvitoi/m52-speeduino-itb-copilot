@@ -3,7 +3,7 @@
  * @brief M52B28 ITB Advanced Firmware Extensions v3 for Speeduino 202501.7
  * @target Pazi88 Speeduino v0.4.3 MS41 rev 1.3 (ATmega2560 6+3 Wasted COP & future STM32F407 6+6)
  *
- * Features (all fixed-point integer math, zero dynamic allocation, 21 bytes SRAM):
+ * Features (all fixed-point integer math, zero dynamic allocation, 22 bytes SRAM):
  *   1. Non-Linear TPS mapping (8-point curve, 0.5% TPS resolution)
  *   2. ITB Blended Load Mode (Fuel VE/AFR + separate Bit 6 switch for Ignition & VANOS)
  *   3. Charge Temp Blending (IAT/CLT airflow-weighted charge temperature estimation)
@@ -90,7 +90,7 @@ struct m52_adv_config_t {
 // Remaining free bytes in configPage15: 200..255 (56 bytes)
 
 /**
- * Runtime state & live telemetry (21 bytes total SRAM)
+ * Runtime state & live telemetry (22 bytes total SRAM on AVR)
  */
 struct m52_adv_state_t {
   int32_t  xtauPuddle_us;      // Estimated fuel puddle mass in injector PW microseconds
@@ -103,6 +103,7 @@ struct m52_adv_state_t {
   uint8_t  statusFlags;        // Telemetry: M52_STAT_* bitmask
   uint8_t  tpsFaultCounter;    // Consecutive out-of-range ADC reads for debounce
   uint8_t  revHardLatched;     // 1 while Hard Rev Cut is latched inside hysteresis band
+  int16_t  xtauRemNum;         // X-Tau integrator remainder (us*ms, |rem| < cycleMs <= 300)
 };
 
 extern struct m52_adv_state_t m52State;

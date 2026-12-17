@@ -30,6 +30,7 @@ void m52AdvInit(void) {
   m52State.statusFlags     = 0;
   m52State.tpsFaultCounter = 0;
   m52State.revHardLatched  = 0;
+  m52State.xtauRemNum      = 0;
 }
 
 uint8_t m52InterpU8(uint8_t x, const uint8_t *xBins, const uint8_t *yVals, uint8_t len) {
@@ -248,6 +249,7 @@ uint16_t m52ApplyXTau(const struct m52_adv_config_t *cfg, uint16_t basePw_us,
       (rpm < 400U) ||
       (cfg->xtauCltBins[3] <= cfg->xtauCltBins[0])) {
     m52State.xtauPuddle_us   = 0;
+    m52State.xtauRemNum      = 0;
     m52State.xtauLastMs      = 0U;
     m52State.xtauLastCorrPct = 0;
     m52State.statusFlags    &= (uint8_t)(~M52_STAT_XTAU_ACTIVE);
@@ -257,7 +259,6 @@ uint16_t m52ApplyXTau(const struct m52_adv_config_t *cfg, uint16_t basePw_us,
   bool firstStart = (m52State.xtauLastMs == 0U);
   uint32_t dtMs = firstStart ? 20U : (nowMs - m52State.xtauLastMs);
   m52State.xtauLastMs = nowMs;
-  if (dtMs == 0U) { return basePw_us; }
   if (dtMs > 500U) {
     firstStart = true;
     dtMs = 20U;
@@ -272,6 +273,7 @@ uint16_t m52ApplyXTau(const struct m52_adv_config_t *cfg, uint16_t basePw_us,
 
   if ((xPct == 0U) || (xPct > 80U) || (tau10ms == 0U)) {
     m52State.xtauPuddle_us   = 0;
+    m52State.xtauRemNum      = 0;
     m52State.xtauLastCorrPct = 0;
     m52State.statusFlags    &= (uint8_t)(~M52_STAT_XTAU_ACTIVE);
     return basePw_us;
@@ -289,13 +291,14 @@ uint16_t m52ApplyXTau(const struct m52_adv_config_t *cfg, uint16_t basePw_us,
 
   if (basePw_us == 0U) {
     // DFCO / overrun fuel cut: decay residual wall puddle cleanly toward zero
-    if (m52State.xtauPuddle_us > 0) {
+    if ((dtMs != 0U) && (m52State.xtauPuddle_us > 0)) {
       if (m52State.xtauPuddle_us > 6000000L) { m52State.xtauPuddle_us = 6000000L; }
       uint32_t puddleU = (uint32_t)m52State.xtauPuddle_us;            // 1..6e6
       uint32_t dryEvap = (puddleU * dtMs) / tauMs;                     // <= 6e6*500 = 3.0e9 < 2^32
       if (dryEvap < 1UL) { dryEvap = 1UL; }
       m52State.xtauPuddle_us = (dryEvap >= puddleU) ? 0L : (int32_t)(puddleU - dryEvap);
     }
+    m52State.xtauRemNum      = 0;
     m52State.xtauLastCorrPct = 0;
     m52State.statusFlags    &= (uint8_t)(~M52_STAT_XTAU_ACTIVE);
     return 0U;
@@ -309,6 +312,7 @@ uint16_t m52ApplyXTau(const struct m52_adv_config_t *cfg, uint16_t basePw_us,
     uint32_t initPuddle = (initDep * tauMs) / cycleMs;
     if (initPuddle > 6000000UL) { initPuddle = 6000000UL; }
     m52State.xtauPuddle_us = (int32_t)initPuddle;
+    m52State.xtauRemNum    = 0;
   }
 
   if (m52State.xtauPuddle_us > 6000000L) { m52State.xtauPuddle_us = 6000000L; }
@@ -329,11 +333,15 @@ uint16_t m52ApplyXTau(const struct m52_adv_config_t *cfg, uint16_t basePw_us,
   if (reqInj < lowerLim) { reqInj = lowerLim; }
   if (reqInj < 0)        { reqInj = 0; }
 
-  int32_t deposited_us = (reqInj * (int32_t)xPct) / 100L;
-  int32_t dM = ((deposited_us - evap_us) * (int32_t)dtMs) / (int32_t)cycleMs;
-  m52State.xtauPuddle_us += dM;
-  if (m52State.xtauPuddle_us < 0) { m52State.xtauPuddle_us = 0; }
-  if (m52State.xtauPuddle_us > 6000000L) { m52State.xtauPuddle_us = 6000000L; }
+  if (dtMs != 0U) {
+    int32_t deposited_us = (reqInj * (int32_t)xPct) / 100L;
+    int32_t num = ((deposited_us - evap_us) * (int32_t)dtMs) + (int32_t)m52State.xtauRemNum;
+    int32_t dM  = num / (int32_t)cycleMs;
+    m52State.xtauRemNum = (int16_t)(num - (dM * (int32_t)cycleMs));   // |rem| < cycleMs <= 300
+    m52State.xtauPuddle_us += dM;
+    if (m52State.xtauPuddle_us < 0)        { m52State.xtauPuddle_us = 0;        m52State.xtauRemNum = 0; }
+    if (m52State.xtauPuddle_us > 6000000L) { m52State.xtauPuddle_us = 6000000L; m52State.xtauRemNum = 0; }
+  }
 
   int32_t corrPct = ((reqInj - (int32_t)basePw_us) * 100L) / (int32_t)basePw_us;
   if (corrPct > 127L)  { corrPct = 127L; }

@@ -71,7 +71,7 @@ static void emitPerf(const char *name, uint16_t iters, uint32_t total_us) {
 
 static void test_m52_avr_functional_sanity(void) {
   TEST_ASSERT_EQUAL_UINT(94, sizeof(struct m52_adv_config_t));
-  TEST_ASSERT_EQUAL_UINT(20, sizeof(struct m52_adv_state_t));
+  TEST_ASSERT_EQUAL_UINT(22, sizeof(struct m52_adv_state_t));
 
   m52AdvInit();
   TEST_ASSERT_EQUAL_UINT8(36, m52ProcessTPS(&s_cfg, 230, 10));
@@ -145,6 +145,58 @@ static void test_m52_avr_perf_benchmarks(void) {
   }
   t.stop();
   emitPerf("m52FullLoopHook", ITERS, t.duration_micros());
+
+  // T14 (docs/specs/w02_xtau_deadband_perf.md 7.2): m52XTauFuelHook as called by PW()
+  // (a) fuelled, same stimulus as the m52ApplyXTau benchmark
+  m52AdvInit();
+  nowMs = 9000UL;
+  t.start();
+  for (uint16_t i = 0; i < ITERS; i++) {
+    nowMs += 20UL;
+    uint16_t pw = (i & 1U) ? 6200U : 3100U;
+    acc += m52XTauFuelHook(&s_cfg, pw, false, 85, (uint16_t)(1200U + i * 40U), nowMs);
+  }
+  t.stop();
+  const uint32_t hookFuelledUs = t.duration_micros();
+  emitPerf("m52XTauFuelHook", ITERS, hookFuelledUs);
+
+  // (b) DFCO / dry branch on a wet film (the drying division must really execute)
+  m52AdvInit();
+  nowMs = 9000UL;
+  for (uint16_t i = 0; i < ITERS; i++) {
+    nowMs += 20UL;
+    acc += m52XTauFuelHook(&s_cfg, 4500U, false, 85, 3200U, nowMs);
+  }
+  TEST_ASSERT_TRUE(m52State.xtauPuddle_us > 0);
+  t.start();
+  for (uint16_t i = 0; i < ITERS; i++) {
+    nowMs += 2UL;
+    acc += m52XTauFuelHook(&s_cfg, 0U, false, 85, 3200U, nowMs);
+  }
+  t.stop();
+  const uint32_t hookDryUs = t.duration_micros();
+  TEST_ASSERT_TRUE(m52State.xtauPuddle_us > 0);
+  emitPerf("m52XTauFuelHook_dry", ITERS, hookDryUs);
+
+  // (c) loop faster than 1 kHz: same millis() -> corrected PW without film integration
+  m52AdvInit();
+  nowMs = 9000UL;
+  for (uint16_t i = 0; i < ITERS; i++) {
+    nowMs += 20UL;
+    acc += m52XTauFuelHook(&s_cfg, 4500U, false, 85, 3200U, nowMs);
+  }
+  const int32_t dt0Puddle = m52State.xtauPuddle_us;
+  t.start();
+  for (uint16_t i = 0; i < ITERS; i++) {
+    acc += m52XTauFuelHook(&s_cfg, 4500U, false, 85, 3200U, nowMs);
+  }
+  t.stop();
+  const uint32_t hookDt0Us = t.duration_micros();
+  TEST_ASSERT_TRUE(m52State.xtauPuddle_us == dt0Puddle);
+  emitPerf("m52XTauFuelHook_dt0", ITERS, hookDt0Us);
+
+  // simavr is cycle-accurate: a fuel cut must never cost more than the fuelled path already budgeted
+  TEST_ASSERT_TRUE(hookDryUs < hookFuelledUs);
 
   s_sink = acc;
   TEST_ASSERT_NOT_EQUAL(0UL, s_sink);

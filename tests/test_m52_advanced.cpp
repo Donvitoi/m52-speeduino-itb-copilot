@@ -94,6 +94,7 @@ static bool xtauActiveFlag() { return (m52State.statusFlags & M52_STAT_XTAU_ACTI
 
 static bool xtauStateEqual(const struct m52_adv_state_t &a, const struct m52_adv_state_t &b) {
   return (a.xtauPuddle_us == b.xtauPuddle_us) && (a.xtauLastMs == b.xtauLastMs) &&
+         (a.xtauRemNum == b.xtauRemNum) &&
          (a.xtauLastCorrPct == b.xtauLastCorrPct) &&
          ((a.statusFlags & M52_STAT_XTAU_ACTIVE) == (b.statusFlags & M52_STAT_XTAU_ACTIVE));
 }
@@ -108,7 +109,7 @@ static bool nonXTauStateEqual(const struct m52_adv_state_t &a, const struct m52_
 }
 
 static bool xtauStateIsReset() {
-  return (m52State.xtauPuddle_us == 0) && (m52State.xtauLastMs == 0U) &&
+  return (m52State.xtauPuddle_us == 0) && (m52State.xtauLastMs == 0U) && (m52State.xtauRemNum == 0) &&
          (m52State.xtauLastCorrPct == 0) && !xtauActiveFlag();
 }
 
@@ -240,8 +241,10 @@ static void testHookDfcoDryOutAndTipIn() {
       M52_REQUIRE(m52State.xtauPuddle_us > 0 && m52State.xtauPuddle_us <= wetPuddle);
       prevOut = out;
     }
-    // Converged back to base, up to the integer dead-band of the film integrator (cycleMs/dt us).
-    M52_REQUIRE((uint32_t)(out - base) <= (cycleMs / dt) + 2U);
+    // Converged back to base: since w02 (integrator with remainder) there is no dead-band left,
+    // only the <= 3 us truncation of evap / reqInj / deposit, for every loop period.
+    M52_REQUIRE((uint32_t)(out - base) <= 3U);
+    M52_REQUIRE(cycleMs == 48U);
   }
   std::cout << "[PASS] xtau_dfco_hook T1/T2/T4/T9: DFCO returns 0, dries film to 0, tip-in re-wets within clamp.\n";
 }
@@ -440,6 +443,7 @@ static void seedDirtyState(struct m52_adv_state_t &seed) {
   m52State.xtauPuddle_us   = 123456L;
   m52State.xtauLastMs      = 999U;
   m52State.xtauLastCorrPct = 17;
+  m52State.xtauRemNum      = 123;
   m52State.egoLastStepMs   = 4242U;
   m52State.chargeTempC     = 61;
   m52State.nlTpsPct2       = 77U;
@@ -883,6 +887,7 @@ static void testHookFuzz() {
   uint32_t activeSteps = 0U;
   uint32_t cutSteps = 0U;
   uint32_t dryingSteps = 0U;
+  uint32_t sameMsActiveSteps = 0U;
 
   for (uint32_t iter = 0; iter < 120000UL; iter++) {
     rng = rng * 1664525UL + 1013904223UL;
@@ -949,33 +954,410 @@ static void testHookFuzz() {
 
     M52_REQUIRE(out <= 65000U);
     M52_REQUIRE(m52State.xtauPuddle_us >= 0 && m52State.xtauPuddle_us <= kPuddleMax);   // I4
+    M52_REQUIRE(m52State.xtauRemNum >= -299 && m52State.xtauRemNum <= 299);             // W2-I1
     M52_REQUIRE(nonXTauStateEqual(before, m52State));
+    const bool filmUntouched = (m52State.xtauPuddle_us == before.xtauPuddle_us) &&
+                               (m52State.xtauLastMs == before.xtauLastMs);
 
     if (cut) {
       cutSteps++;
       if (!directDry) { M52_REQUIRE(out == clamped); }            // 0 in DFCO, base uncorrected when masked
       M52_REQUIRE(m52State.xtauPuddle_us <= before.xtauPuddle_us);  // I4: never grows during a cut
       if (m52State.xtauPuddle_us < before.xtauPuddle_us) { dryingSteps++; }
-      if (sameMs) {
-        M52_REQUIRE(xtauStateEqual(before, m52State) || xtauStateIsReset());
-      } else {
-        M52_REQUIRE(m52State.xtauLastCorrPct == 0 && !xtauActiveFlag());
-      }
+      // Dry branch / bypass: remainder dropped and telemetry cleared on EVERY call (also dt == 0).
+      M52_REQUIRE(m52State.xtauRemNum == 0);
+      M52_REQUIRE(m52State.xtauLastCorrPct == 0 && !xtauActiveFlag());
+      // W2-I2 (dry): no double decay inside the same millisecond (unless bypass / invalid X-tau reset).
+      if (sameMs) { M52_REQUIRE(filmUntouched || (m52State.xtauPuddle_us == 0)); }
     } else {
-      M52_REQUIRE(out >= xtauLowerLim(cfg, base) && out <= xtauUpperLim(cfg, base));
-      if (!sameMs && xtauActiveFlag()) {
+      M52_REQUIRE(out >= xtauLowerLim(cfg, base) && out <= xtauUpperLim(cfg, base));   // W2-I3 incl. dt == 0
+      if (sameMs) {
+        // W2-I2 (fuelled): film, remainder and timestamp are not integrated twice in the same ms.
+        M52_REQUIRE((filmUntouched && (m52State.xtauRemNum == before.xtauRemNum)) ||
+                    ((m52State.xtauPuddle_us == 0) && (m52State.xtauRemNum == 0)));
+      }
+      if (xtauActiveFlag()) {
         activeSteps++;
+        if (sameMs) { sameMsActiveSteps++; }
         const int maxAdd = (cfg.xtauMaxAddPct > 0U) ? cfg.xtauMaxAddPct : 60;
         int maxCut = (cfg.xtauMaxCutPct > 0U) ? cfg.xtauMaxCutPct : 30;
         if (maxCut > 95) { maxCut = 95; }
-        M52_REQUIRE((int)m52State.xtauLastCorrPct <= ((maxAdd > 127) ? 127 : maxAdd));   // I7
-        if (clamped >= 200U) { M52_REQUIRE((int)m52State.xtauLastCorrPct >= -(maxCut + 1)); }
+        const int corr = (int)m52State.xtauLastCorrPct;
+        M52_REQUIRE(corr <= ((maxAdd > 127) ? 127 : maxAdd));   // I7
+        if (clamped >= 200U) { M52_REQUIRE(corr >= -(maxCut + 1)); }
+        // W2-I3: a non-zero reported correction is really applied (never the raw base, F1).
+        if (corr > 0) { M52_REQUIRE((out > clamped) || (clamped == 65000UL)); }
+        if (corr < 0) { M52_REQUIRE(out < clamped); }
       }
     }
   }
+  M52_REQUIRE(sameMsActiveSteps > 2000U);
   M52_REQUIRE(activeSteps > 10000U && cutSteps > 30000U && dryingSteps > 5000U);   // fuzz is not vacuous
   std::cout << "[PASS] xtau_dfco_hook fuzz: 120,000 steps (" << activeSteps << " X-Tau active, " << cutSteps
-            << " cut, " << dryingSteps << " drying) -- I2/I4/I7 hold, 0 UBSan issues.\n";
+            << " cut, " << dryingSteps << " drying, " << sameMsActiveSteps
+            << " dt==0 corrected) -- I2/I4/I7 + W2-I1/I2/I3 hold, 0 UBSan issues.\n";
+}
+
+// =============================================================================================
+// w02_xtau_deadband_perf suite -- docs/specs/w02_xtau_deadband_perf.md section 7.1 (W2-T1..T9)
+// =============================================================================================
+
+static const int16_t  kIdleClt = 85;
+static const uint16_t kIdleRpm = 900;    // cycleMs = 133 -> worst dead-band of the old integrator
+
+struct M52XTauParams {
+  int32_t xPct;
+  int32_t tauMs;
+  int32_t cycleMs;
+};
+
+// Independent recomputation of X, tau and cycle time (spec xtau_dfco_hook 4 / w02 4).
+static M52XTauParams xtauParamsAt(const struct m52_adv_config_t &cfg, int16_t cltC, uint16_t rpm) {
+  int16_t off = (int16_t)(cltC + 40);
+  if (off < 0) { off = 0; }
+  if (off > 255) { off = 255; }
+  M52XTauParams p;
+  p.xPct = m52InterpU8((uint8_t)off, cfg.xtauCltBins, cfg.xtauPuddleFrac, 4U);
+  const int32_t tau10ms = m52InterpU8((uint8_t)off, cfg.xtauCltBins, cfg.xtauEvapTime, 4U);
+  const uint8_t rpm100 = (rpm >= 25500U) ? 255U : (uint8_t)(rpm / 100U);
+  int32_t rpmMult = 100;
+  if (cfg.xtauRpmBins[3] > cfg.xtauRpmBins[0]) {
+    rpmMult = m52InterpU8(rpm100, cfg.xtauRpmBins, cfg.xtauRpmMult, 4U);
+    if (rpmMult < 20) { rpmMult = 20; }
+  }
+  p.tauMs = (tau10ms * 10 * rpmMult) / 100;
+  if (p.tauMs < 30) { p.tauMs = 30; }
+  p.cycleMs = (int32_t)(120000UL / rpm);
+  if (p.cycleMs < 15) { p.cycleMs = 15; }
+  return p;
+}
+
+struct M52XTauExpect {
+  int32_t evap;
+  int32_t reqInj;
+  int32_t dep;
+  bool    clamped;
+};
+
+// White-box model of one fuelled call computed from the CURRENT film (before integration).
+static M52XTauExpect expectFuelled(const struct m52_adv_config_t &cfg, const M52XTauParams &p,
+                                   int32_t base, int32_t puddle) {
+  M52XTauExpect e;
+  e.evap = (int32_t)(((int64_t)puddle * p.cycleMs) / p.tauMs);
+  if (e.evap < 0) { e.evap = 0; }
+  if (e.evap > 1000000L) { e.evap = 1000000L; }
+  e.reqInj = ((base - e.evap) * 100) / (100 - p.xPct);
+  const int32_t maxAdd = (cfg.xtauMaxAddPct > 0U) ? cfg.xtauMaxAddPct : 60;
+  int32_t maxCut = (cfg.xtauMaxCutPct > 0U) ? cfg.xtauMaxCutPct : 30;
+  if (maxCut > 95) { maxCut = 95; }
+  const int32_t up = (base * (100 + maxAdd)) / 100;
+  const int32_t lo = (base * (100 - maxCut)) / 100;
+  e.clamped = (e.reqInj > up) || (e.reqInj < lo) || (e.reqInj < 0);
+  if (e.reqInj > up) { e.reqInj = up; }
+  if (e.reqInj < lo) { e.reqInj = lo; }
+  if (e.reqInj < 0)  { e.reqInj = 0; }
+  e.dep = (e.reqInj * p.xPct) / 100;
+  return e;
+}
+
+static int absInt(int v) { return (v < 0) ? -v : v; }
+
+// --- W2-T1 / W2-T2: F5 -- no steady-state residual after DFCO or tip-out, for any loop period ----
+static void testW2NoDeadBandResidual() {
+  const struct m52_adv_config_t cfg = makeDefaultM52Cfg();
+  const uint32_t base = 2000U;
+  static const uint32_t loopDtMs[4] = { 1U, 2U, 5U, 10U };
+
+  for (int k = 0; k < 4; k++) {
+    const uint32_t dt = loopDtMs[k];
+
+    // W2-T1: idle -> DFCO until the wall is dry -> 3 s back at idle (was +6 % at dt=1, +3 % at dt=2).
+    m52AdvInit();
+    uint32_t t = 1000U;
+    uint16_t out = 0U;
+    for (uint32_t i = 0; i < (3000U / dt); i++) { t += dt; out = m52XTauFuelHook(&cfg, base, false, kIdleClt, kIdleRpm, t); }
+    const int32_t steadyPuddle = m52State.xtauPuddle_us;
+    M52_REQUIRE(steadyPuddle > 0 && m52State.xtauLastCorrPct == 0);
+    uint32_t dryCalls = 0U;
+    while (m52State.xtauPuddle_us > 0) {
+      t += dt;
+      M52_REQUIRE(m52XTauFuelHook(&cfg, 0U, false, kIdleClt, kIdleRpm, t) == 0U);
+      M52_REQUIRE(++dryCalls < 100000U);
+    }
+    for (uint32_t i = 0; i < (3000U / dt); i++) {
+      t += dt;
+      out = m52XTauFuelHook(&cfg, base, false, kIdleClt, kIdleRpm, t);
+      M52_REQUIRE(out >= base && out <= xtauUpperLim(cfg, base));
+      M52_REQUIRE(m52State.xtauLastCorrPct >= 0);
+    }
+    M52_REQUIRE(absInt((int)m52State.xtauLastCorrPct) <= 1);          // spec criterion
+    M52_REQUIRE(out <= base + 3U);                                     // truncation only, no dead-band
+    M52_REQUIRE(absInt((int)(m52State.xtauPuddle_us - steadyPuddle)) <= 3);
+
+    // W2-T2: tip-out without DFCO (6000 -> 2000 us): lean residual was -6 % at dt=1.
+    m52AdvInit();
+    t = 1000U;
+    for (uint32_t i = 0; i < (3000U / dt); i++) { t += dt; (void)m52XTauFuelHook(&cfg, 6000U, false, kIdleClt, kIdleRpm, t); }
+    M52_REQUIRE(m52State.xtauPuddle_us > steadyPuddle);
+    int minCorr = 0;
+    for (uint32_t i = 0; i < (3000U / dt); i++) {
+      t += dt;
+      out = m52XTauFuelHook(&cfg, base, false, kIdleClt, kIdleRpm, t);
+      M52_REQUIRE(out >= xtauLowerLim(cfg, base) && out <= base);
+      M52_REQUIRE((int)m52State.xtauLastCorrPct >= -(int)cfg.xtauMaxCutPct);
+      if ((int)m52State.xtauLastCorrPct < minCorr) { minCorr = (int)m52State.xtauLastCorrPct; }
+    }
+    M52_REQUIRE(minCorr == -(int)cfg.xtauMaxCutPct);                   // the tip-out really hit the cut clamp
+    M52_REQUIRE(absInt((int)m52State.xtauLastCorrPct) <= 1);
+    M52_REQUIRE(out + 3U >= base);
+    M52_REQUIRE(absInt((int)(m52State.xtauPuddle_us - steadyPuddle)) <= 3);
+  }
+  std::cout << "[PASS] w02 W2-T1/T2 (F5): post-DFCO and tip-out residual at idle is 0 % for dt = 1/2/5/10 ms.\n";
+}
+
+// --- W2-T3: exact conservation of the integrator (W2-I4) -----------------------------------------
+static void testW2ExactConservation() {
+  const struct m52_adv_config_t cfg = makeDefaultM52Cfg();
+  static const uint16_t rpms[2] = { 2500U, 900U };
+  static const int16_t  clts[2] = { 80, 85 };
+
+  for (int s = 0; s < 2; s++) {
+    const M52XTauParams p = xtauParamsAt(cfg, clts[s], rpms[s]);
+    const int32_t mid = (s == 0) ? 3100 : 2000;
+    m52AdvInit();
+    uint32_t t = 1000U;
+    uint32_t rng = 0xC0115E87UL + (uint32_t)s;
+    (void)m52XTauFuelHook(&cfg, (uint32_t)mid, false, clts[s], rpms[s], ++t);     // steady-film init
+    const int32_t p0 = m52State.xtauPuddle_us;
+    const int32_t r0 = m52State.xtauRemNum;
+    int64_t sumFlux = 0;
+    uint32_t nonZeroRem = 0U;
+
+    for (int i = 0; i < 500; i++) {
+      rng = rng * 1664525UL + 1013904223UL;
+      const int32_t base = mid - (mid / 6) + (int32_t)((rng >> 8) % (uint32_t)(mid / 3));
+      // spec: dt in {1..3}; second scenario also mixes dt == 0 (must contribute exactly nothing)
+      const uint32_t dt = (s == 0) ? (1U + ((rng >> 24) % 3U)) : ((rng >> 24) % 4U);
+      const int32_t pBefore = m52State.xtauPuddle_us;
+      const int32_t rBefore = m52State.xtauRemNum;
+      const M52XTauExpect e = expectFuelled(cfg, p, base, pBefore);
+      M52_REQUIRE(!e.clamped);
+
+      t += dt;
+      const uint16_t out = m52XTauFuelHook(&cfg, (uint32_t)base, false, clts[s], rpms[s], t);
+      M52_REQUIRE((int32_t)out == e.reqInj);
+      M52_REQUIRE(m52State.xtauPuddle_us > 0 && m52State.xtauPuddle_us < kPuddleMax);
+      M52_REQUIRE(absInt((int)m52State.xtauRemNum) < p.cycleMs);
+
+      const int64_t flux = (int64_t)(e.dep - e.evap) * (int64_t)dt;
+      const int64_t stored = ((int64_t)(m52State.xtauPuddle_us - pBefore) * p.cycleMs) +
+                             (int64_t)(m52State.xtauRemNum - rBefore);
+      M52_REQUIRE(stored == flux);                                   // per-step identity (spec 4.1)
+      sumFlux += flux;
+      if (m52State.xtauRemNum != 0) { nonZeroRem++; }
+    }
+    const int64_t total = ((int64_t)(m52State.xtauPuddle_us - p0) * p.cycleMs) + (int64_t)(m52State.xtauRemNum - r0);
+    M52_REQUIRE(total == sumFlux);
+    M52_REQUIRE(nonZeroRem > 100U);                                  // the remainder is really exercised
+  }
+  std::cout << "[PASS] w02 W2-T3: integrator conserves (dep - evap) * dt exactly at every step (2500 & 900 RPM).\n";
+}
+
+// --- W2-T4: film trajectory independent of the loop period ---------------------------------------
+static uint32_t w2ProfileBase(uint32_t ms) {
+  if (ms < 300U)  { return 2000U; }
+  if (ms < 600U)  { return 0U; }        // short DFCO
+  if (ms < 1000U) { return 5000U; }     // tip-in
+  return 2000U;                         // back to idle for 2 s
+}
+
+static void testW2LoopPeriodIndependence() {
+  const struct m52_adv_config_t cfg = makeDefaultM52Cfg();
+  static const uint32_t loopDtMs[4] = { 1U, 2U, 5U, 10U };
+  int32_t refPuddle = 0;
+
+  for (int k = 0; k < 4; k++) {
+    const uint32_t dt = loopDtMs[k];
+    m52AdvInit();
+    uint32_t t = 1000U;
+    uint16_t out = 0U;
+    for (uint32_t ms = 0; ms < 3000U; ms += dt) {
+      t += dt;
+      out = m52XTauFuelHook(&cfg, w2ProfileBase(ms), false, kIdleClt, kIdleRpm, t);
+    }
+    M52_REQUIRE(absInt((int)m52State.xtauLastCorrPct) <= 1);
+    M52_REQUIRE(absInt((int)out - 2000) <= 3);
+    if (k == 0) { refPuddle = m52State.xtauPuddle_us; M52_REQUIRE(refPuddle > 100); }
+    M52_REQUIRE(absInt((int)(m52State.xtauPuddle_us - refPuddle)) * 100 <= refPuddle);   // within 1 %
+  }
+
+  // Loop faster than 1 kHz (F1 + W2-I2): 3 extra PW() calls inside every millisecond must not move
+  // the film at all -> identical (P, rem) trajectory to exactly one call per millisecond, and every
+  // extra call returns the fully corrected pulse width.
+  const M52XTauParams p = xtauParamsAt(cfg, kIdleClt, kIdleRpm);
+  enum { kMs = 3000 };
+  static int32_t refP[kMs];
+  static int16_t refR[kMs];
+  for (int pass = 0; pass < 2; pass++) {
+    m52AdvInit();
+    uint32_t t = 1000U;
+    for (uint32_t ms = 0; ms < (uint32_t)kMs; ms++) {
+      t++;
+      const uint32_t base = w2ProfileBase(ms);
+      (void)m52XTauFuelHook(&cfg, base, false, kIdleClt, kIdleRpm, t);
+      if (pass == 1) {
+        for (int rep = 0; rep < 3; rep++) {
+          const uint16_t again = m52XTauFuelHook(&cfg, base, false, kIdleClt, kIdleRpm, t);
+          if (base == 0U) {
+            M52_REQUIRE(again == 0U);
+          } else {
+            M52_REQUIRE((int32_t)again == expectFuelled(cfg, p, (int32_t)base, m52State.xtauPuddle_us).reqInj);
+          }
+        }
+        M52_REQUIRE(m52State.xtauPuddle_us == refP[ms] && m52State.xtauRemNum == refR[ms]);
+      } else {
+        refP[ms] = m52State.xtauPuddle_us;
+        refR[ms] = m52State.xtauRemNum;
+      }
+    }
+  }
+  std::cout << "[PASS] w02 W2-T4: same film for dt = 1/2/5/10 ms (<= 1 %) and for 1 vs 4 PW() calls per millisecond.\n";
+}
+
+// --- W2-T5 / W2-T6: F1 -- dt == 0 returns the corrected PW without integrating the film ----------
+static void testW2SameMillisecondCalls() {
+  const struct m52_adv_config_t cfg = makeDefaultM52Cfg();
+  const M52XTauParams p = xtauParamsAt(cfg, kIdleClt, kIdleRpm);
+  m52AdvInit();
+  uint32_t t = 1000U;
+  for (uint32_t i = 0; i < 3000U; i++) { t++; (void)m52XTauFuelHook(&cfg, 2000U, false, kIdleClt, kIdleRpm, t); }
+  uint16_t out = 0U;
+  for (uint32_t i = 0; i < 100U; i++) {             // tip-in: 100 fuelled calls with a live correction
+    t++;
+    out = m52XTauFuelHook(&cfg, 4000U, false, kIdleClt, kIdleRpm, t);
+    M52_REQUIRE((int)m52State.xtauLastCorrPct >= 2);
+  }
+  while (m52State.xtauRemNum == 0) {                // make sure a remainder is pending
+    t++;
+    out = m52XTauFuelHook(&cfg, 4000U, false, kIdleClt, kIdleRpm, t);
+    M52_REQUIRE((int)m52State.xtauLastCorrPct >= 2);
+  }
+  M52_REQUIRE(out > 4000U);
+
+  // W2-T5: dt == 0 (same millis()) -> corrected value from the current film, film untouched.
+  const struct m52_adv_state_t film = m52State;
+  const M52XTauExpect e = expectFuelled(cfg, p, 4000, film.xtauPuddle_us);
+  const uint16_t same1 = m52ApplyXTau(&cfg, 4000U, kIdleClt, kIdleRpm, t);
+  M52_REQUIRE(same1 != 4000U);                                          // F1: never the raw base
+  M52_REQUIRE((int32_t)same1 == e.reqInj);
+  M52_REQUIRE(same1 >= xtauLowerLim(cfg, 4000U) && same1 <= xtauUpperLim(cfg, 4000U));
+  M52_REQUIRE(xtauActiveFlag() && (int)m52State.xtauLastCorrPct >= 2);
+  M52_REQUIRE(m52State.xtauPuddle_us == film.xtauPuddle_us && m52State.xtauRemNum == film.xtauRemNum &&
+              m52State.xtauLastMs == film.xtauLastMs);
+  const struct m52_adv_state_t after1 = m52State;
+  M52_REQUIRE(m52XTauFuelHook(&cfg, 4000U, false, kIdleClt, kIdleRpm, t) == same1);   // idempotent
+  M52_REQUIRE(xtauStateEqual(after1, m52State));
+
+  // Base changing inside the same millisecond: correction follows the new base, film still untouched.
+  const uint16_t same2 = m52XTauFuelHook(&cfg, 3000U, false, kIdleClt, kIdleRpm, t);
+  M52_REQUIRE((int32_t)same2 == expectFuelled(cfg, p, 3000, film.xtauPuddle_us).reqInj);
+  M52_REQUIRE(m52State.xtauPuddle_us == film.xtauPuddle_us && m52State.xtauRemNum == film.xtauRemNum &&
+              m52State.xtauLastMs == film.xtauLastMs);
+
+  // W2-T6: dry branch with dt == 0 -> 0, no decay, timestamp kept, remainder dropped, telemetry 0.
+  M52_REQUIRE(film.xtauRemNum != 0);
+  M52_REQUIRE(m52XTauFuelHook(&cfg, 0U, false, kIdleClt, kIdleRpm, t) == 0U);
+  M52_REQUIRE(m52State.xtauPuddle_us == film.xtauPuddle_us && m52State.xtauLastMs == film.xtauLastMs);
+  M52_REQUIRE(m52State.xtauRemNum == 0);
+  M52_REQUIRE(m52State.xtauLastCorrPct == 0 && !xtauActiveFlag());
+  // ... same for a masked cut inside the same millisecond (PW keeps base, uncorrected).
+  m52State = film;
+  M52_REQUIRE(m52XTauFuelHook(&cfg, 4000U, true, kIdleClt, kIdleRpm, t) == 4000U);
+  M52_REQUIRE(m52State.xtauPuddle_us == film.xtauPuddle_us && m52State.xtauLastMs == film.xtauLastMs);
+  M52_REQUIRE(m52State.xtauRemNum == 0 && m52State.xtauLastCorrPct == 0 && !xtauActiveFlag());
+  std::cout << "[PASS] w02 W2-T5/T6 (F1): dt == 0 returns the corrected PW (" << same1
+            << " us vs base 4000), idempotent, film not integrated twice.\n";
+}
+
+// --- W2-T7: every reset path drops the integrator remainder (W2-I1 / W2-I5) ----------------------
+static void seedLiveFilm(int32_t puddle, int16_t rem, uint32_t lastMs) {
+  m52AdvInit();
+  m52State.xtauPuddle_us = puddle;
+  m52State.xtauRemNum    = rem;
+  m52State.xtauLastMs    = lastMs;
+}
+
+static void testW2RemainderResetPaths() {
+  const struct m52_adv_config_t cfg = makeDefaultM52Cfg();
+
+  // m52AdvInit()
+  m52State.xtauRemNum = 123;
+  m52AdvInit();
+  M52_REQUIRE(m52State.xtauRemNum == 0);
+
+  // Bypass paths are covered with a dirty remainder by testHookBypassIsTransparent() (seed rem = 123).
+
+  // Invalid X / tau from the tables (X == 0, X > 80, tau == 0): film and remainder dropped.
+  const struct m52_adv_config_t badCfgs[3] = { makeFlatXTauCfg(0U, 40U, 100U), makeFlatXTauCfg(81U, 40U, 100U),
+                                               makeFlatXTauCfg(30U, 0U, 100U) };
+  for (int i = 0; i < 3; i++) {
+    for (int sameMs = 0; sameMs < 2; sameMs++) {
+      seedLiveFilm(5000L, 123, 2000U);
+      M52_REQUIRE(m52XTauFuelHook(&badCfgs[i], 3000U, false, kHotClt, kMidRpm, sameMs ? 2000U : 2001U) == 3000U);
+      M52_REQUIRE(m52State.xtauPuddle_us == 0 && m52State.xtauRemNum == 0 && !xtauActiveFlag());
+    }
+  }
+
+  // Dry branch (DFCO and masked cut), dt > 0 and dt == 0.
+  for (int masked = 0; masked < 2; masked++) {
+    for (int sameMs = 0; sameMs < 2; sameMs++) {
+      seedLiveFilm(5000L, -77, 2000U);
+      (void)m52XTauFuelHook(&cfg, masked ? 3000U : 0U, masked != 0, kHotClt, kMidRpm, sameMs ? 2000U : 2001U);
+      M52_REQUIRE(m52State.xtauRemNum == 0);
+      M52_REQUIRE(sameMs ? (m52State.xtauPuddle_us == 5000L) : (m52State.xtauPuddle_us < 5000L));
+    }
+  }
+
+  // firstStart (very first call and re-sync after a > 500 ms gap): a stale remainder is not carried.
+  static const uint32_t lastMsCases[2] = { 0U, 2000U };
+  for (int i = 0; i < 2; i++) {
+    seedLiveFilm(5000L, 0, lastMsCases[i]);
+    const uint16_t outClean = m52XTauFuelHook(&cfg, 3000U, false, kHotClt, kMidRpm, 2601U);
+    const struct m52_adv_state_t clean = m52State;
+    seedLiveFilm(5000L, 123, lastMsCases[i]);
+    M52_REQUIRE(m52XTauFuelHook(&cfg, 3000U, false, kHotClt, kMidRpm, 2601U) == outClean);
+    M52_REQUIRE(xtauStateEqual(clean, m52State));
+    M52_REQUIRE(absInt((int)m52State.xtauRemNum) < 48);
+  }
+  // ... whereas inside a normal step the remainder IS carried (otherwise the dead-band is back).
+  seedLiveFilm(5000L, 0, 2000U);
+  (void)m52XTauFuelHook(&cfg, 3000U, false, kHotClt, kMidRpm, 2001U);
+  const struct m52_adv_state_t noRem = m52State;
+  seedLiveFilm(5000L, 40, 2000U);
+  (void)m52XTauFuelHook(&cfg, 3000U, false, kHotClt, kMidRpm, 2001U);
+  M52_REQUIRE(!xtauStateEqual(noRem, m52State));
+
+  // Puddle clamp at 0: tiny base, huge evaporation over dt > tau.
+  const struct m52_adv_config_t tau30 = makeFlatXTauCfg(30U, 3U, 100U);
+  seedLiveFilm(100000L, 123, 2000U);
+  M52_REQUIRE(m52XTauFuelHook(&tau30, 1U, false, kHotClt, kMidRpm, 2400U) == 0U);
+  M52_REQUIRE(m52State.xtauPuddle_us == 0 && m52State.xtauRemNum == 0);
+
+  // Puddle clamp at 6e6: maximum deposit on a saturated film.
+  struct m52_adv_config_t wet = makeFlatXTauCfg(80U, 255U, 255U);
+  wet.xtauMaxAddPct = 255U;
+  seedLiveFilm(kPuddleMax - 10L, -123, 2000U);
+  M52_REQUIRE(m52XTauFuelHook(&wet, 65000U, false, kHotClt, 8000U, 2500U) == 65000U);
+  M52_REQUIRE(m52State.xtauPuddle_us == kPuddleMax && m52State.xtauRemNum == 0);
+  std::cout << "[PASS] w02 W2-T7: remainder dropped by init / invalid X-tau / dry branch / firstStart / puddle clamps.\n";
+}
+
+static void runW02DeadbandSuite() {
+  testW2NoDeadBandResidual();
+  testW2ExactConservation();
+  testW2LoopPeriodIndependence();
+  testW2SameMillisecondCalls();
+  testW2RemainderResetPaths();
 }
 
 static void runXTauDfcoHookSuite() {
@@ -1159,6 +1541,9 @@ int main() {
 
   // 8) xtau_dfco_hook: m52XTauFuelHook() in DFCO / Hard Fuel Cut / tip-in / cranking / bypass
   runXTauDfcoHookSuite();
+
+  // 9) w02_xtau_deadband_perf: integrator remainder (F5) + corrected PW on dt == 0 (F1)
+  runW02DeadbandSuite();
 
   std::cout << "\nALL v3 TESTS PASSED SUCCESSFULLY!\n";
   return 0;

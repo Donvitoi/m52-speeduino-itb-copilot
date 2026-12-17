@@ -9,7 +9,10 @@
     "m52CalcITBLoad": 260.0,
     "m52CalcChargeTemp": 220.0,
     "m52ApplyXTau": 650.0,
-    "m52FullLoopHook": 1100.0
+    "m52FullLoopHook": 1100.0,
+    "m52XTauFuelHook": 660.0,
+    "m52XTauFuelHook_dry": 450.0,
+    "m52XTauFuelHook_dt0": 660.0
   },
   "baseline_us_per_call": {
     "m52ProcessTPS": 51.04,
