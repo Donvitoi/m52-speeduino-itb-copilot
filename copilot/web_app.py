@@ -13,6 +13,7 @@ Modes:
 from __future__ import annotations
 
 import asyncio
+import copy
 import csv
 import tempfile
 import threading
@@ -30,7 +31,14 @@ from pydantic import BaseModel
 
 from copilot.m52_copilot_engine import EngineConfig, M52TunerCoPilot, TelemetrySample
 from copilot.serial_tcp_proxy import SerialTCPProxy
-from copilot.speeduino_protocol import SpeeduinoCRCClient, list_serial_ports
+from copilot.speeduino_protocol import (
+    BurnRefused,
+    MIN_FREE_RAM_BYTES,
+    SAMPLE_MAX_AGE_S,
+    SpeeduinoCRCClient,
+    SpeeduinoDisconnected,
+    list_serial_ports,
+)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -101,6 +109,7 @@ class CopilotController:
         self._state_lock = threading.RLock()
         self._op_lock = asyncio.Lock()
         self._t0 = time.monotonic()
+        self._last_sample_mono: Optional[float] = None
         self._last_csv_path: Optional[Path] = None
         self._last_csv_analysis: Optional[Dict[str, Any]] = None
         self.live_auto_apply: bool = False
@@ -248,11 +257,26 @@ class CopilotController:
     async def undo_all_tables(self) -> Dict[str, Any]:
         async with self._op_lock:
             with self._state_lock:
-                ve_restored = self.copilot.undo_ve()
-                mt_snap = self.copilot.multitable.undo()
-                p15_writable = self.copilot.multitable.page15_writable
-                ign_loaded = self.copilot.multitable.ign_loaded
-                vvt_loaded = self.copilot.multitable.vvt_loaded
+                ve_restored = [
+                    row[:]
+                    for row in (
+                        self.copilot.ve_snapshots[-1]["table"]
+                        if self.copilot.ve_snapshots
+                        else self.copilot.base_ve_table
+                    )
+                ]
+                mt = self.copilot.multitable
+                if mt.snapshots:
+                    mt_snap = copy.deepcopy(mt.snapshots[-1])
+                else:
+                    mt_snap = {
+                        "ign": [row[:] for row in mt.ign_table],
+                        "vvt": [row[:] for row in mt.vvt_table],
+                        "page15": mt.page15_cfg.from_bytes(mt.page15_cfg.to_bytes()),
+                    }
+                p15_writable = mt.page15_writable
+                ign_loaded = mt.ign_loaded
+                vvt_loaded = mt.vvt_loaded
             if self.mode == 2 and self.connected and self.client is not None:
                 await asyncio.to_thread(self.client.write_ve_table_ram, ve_restored)
                 self.ram_write_count += 1
@@ -265,22 +289,33 @@ class CopilotController:
                 if p15_writable:
                     await asyncio.to_thread(self.client.write_m52_page15_ram, mt_snap["page15"])
                     self.ram_write_count += 1
+            with self._state_lock:
+                self.copilot.undo_ve()
+                self.copilot.multitable.undo()
         self.record_change("UNDO", "Todas", 0, "Multi-Tabela", "alterado", "snapshot anterior", "Undo")
         await self.broadcast()
         return {"ok": True, "ram_write_count": self.ram_write_count, "dirty_pages": sorted(self.dirty_pages)}
 
     async def burn_tables_manual(self, confirm: bool, pages: Optional[List[int]] = None) -> Dict[str, Any]:
-        if not confirm:
+        if confirm is not True:
             raise HTTPException(status_code=400, detail="Manual EEPROM burn requires explicit confirm=true")
         async with self._op_lock:
             if self.mode != 2 or not self.connected or self.client is None:
                 raise HTTPException(status_code=400, detail="Connect ECU in Mode 2 before burning EEPROM")
             with self._state_lock:
                 last_s = self.copilot.last_sample
-            if last_s is not None and 0 < last_s.free_ram_bytes < self.copilot.cfg.min_free_ram_bytes:
+                last_mono = self._last_sample_mono
+            age = (time.monotonic() - last_mono) if last_mono is not None else None
+            min_ram = max(MIN_FREE_RAM_BYTES, int(self.copilot.cfg.min_free_ram_bytes))
+            if last_s is None or age is None or age > SAMPLE_MAX_AGE_S:
                 raise HTTPException(
                     status_code=409,
-                    detail=f"Refused EEPROM Burn: ECU freeRAM too low ({last_s.free_ram_bytes} B < {self.copilot.cfg.min_free_ram_bytes} B)",
+                    detail="Refused EEPROM Burn: requires a fresh liveData sample (<= 2 s)",
+                )
+            if last_s.free_ram_bytes < min_ram:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Refused EEPROM Burn: ECU freeRAM too low ({last_s.free_ram_bytes} B < {min_ram} B)",
                 )
             target_pages = sorted(set(pages) if pages else (self.dirty_pages or {2}))
             for pg in target_pages:
@@ -289,7 +324,16 @@ class CopilotController:
                 if pg == 15 and not self.copilot.multitable.page15_writable:
                     raise HTTPException(status_code=409, detail="Refused Page 15 burn on non-v3 firmware")
             for pg in target_pages:
-                await asyncio.to_thread(self.client.burn_page_manual, pg)
+                try:
+                    await asyncio.to_thread(
+                        self.client.burn_page_manual,
+                        pg,
+                        confirm=True,
+                        free_ram_bytes=last_s.free_ram_bytes,
+                        sample_age_s=age,
+                    )
+                except BurnRefused as exc:
+                    raise HTTPException(status_code=409, detail=str(exc)) from exc
                 self.dirty_pages.discard(pg)
                 self.burn_count += 1
             with self._state_lock:
@@ -324,6 +368,7 @@ class CopilotController:
             self.client = None
         self.connected = False
         self.live_auto_apply = False
+        self._last_sample_mono = None
         self.dirty_pages.clear()
 
     async def set_mode(self, mode: int) -> None:
@@ -431,6 +476,7 @@ class CopilotController:
             self.copilot.process_sample(sample)
 
     async def _poll_loop(self) -> None:
+        consec_failures = 0
         try:
             while self.connected and self.client is not None:
                 t_sec = time.monotonic() - self._t0
@@ -438,12 +484,29 @@ class CopilotController:
                     sample = await asyncio.to_thread(self.client.read_live_data, t_sec)
                     with self._state_lock:
                         self.copilot.process_sample(sample)
+                        self._last_sample_mono = time.monotonic()
                     self.last_error = None
+                    consec_failures = 0
+                    await self._run_live_auto_apply_tick()
+                except SpeeduinoDisconnected:
+                    self.connected = False
+                    self.live_auto_apply = False
+                    self.last_error = "ECU desconectada"
+                    if self.client is not None:
+                        self.client.close()
+                    await self.broadcast()
+                    break
                 except Exception as exc:
-                    self.last_error = None
-                except Exception as exc:
+                    consec_failures += 1
                     self.last_error = str(exc)
-                await self._run_live_auto_apply_tick()
+                    if consec_failures >= 5:
+                        self.connected = False
+                        self.live_auto_apply = False
+                        self.last_error = "ECU desconectada"
+                        if self.client is not None:
+                            self.client.close()
+                        await self.broadcast()
+                        break
                 await self.broadcast()
                 await asyncio.sleep(0.1)
         except asyncio.CancelledError:
@@ -491,10 +554,22 @@ class CopilotController:
     async def undo_ve(self) -> Dict[str, Any]:
         async with self._op_lock:
             with self._state_lock:
-                restored = self.copilot.undo_ve()
-                snap_count = len(self.copilot.ve_snapshots)
+                restored = [
+                    row[:]
+                    for row in (
+                        self.copilot.ve_snapshots[-1]["table"]
+                        if self.copilot.ve_snapshots
+                        else self.copilot.base_ve_table
+                    )
+                ]
+            wrote = False
             if self.mode == 2 and self.connected and self.client is not None:
                 await asyncio.to_thread(self.client.write_ve_table_ram, restored)
+                wrote = True
+            with self._state_lock:
+                self.copilot.undo_ve()
+                snap_count = len(self.copilot.ve_snapshots)
+            if wrote:
                 self.ram_write_count += 1
                 self.dirty_pages.add(2)
         self.record_change("UNDO", "VE", 2, "Tabela VE", "alterado", "snapshot anterior", "Undo")
@@ -506,19 +581,35 @@ class CopilotController:
         }
 
     async def burn_manual(self, confirm: bool) -> Dict[str, Any]:
-        if not confirm:
+        if confirm is not True:
             raise HTTPException(status_code=400, detail="Manual EEPROM burn requires explicit confirm=true")
         async with self._op_lock:
             if self.mode != 2 or not self.connected or self.client is None:
                 raise HTTPException(status_code=400, detail="Connect ECU in Mode 2 before burning EEPROM")
             with self._state_lock:
                 last_s = self.copilot.last_sample
-            if last_s is not None and 0 < last_s.free_ram_bytes < self.copilot.cfg.min_free_ram_bytes:
+                last_mono = self._last_sample_mono
+            age = (time.monotonic() - last_mono) if last_mono is not None else None
+            min_ram = max(MIN_FREE_RAM_BYTES, int(self.copilot.cfg.min_free_ram_bytes))
+            if last_s is None or age is None or age > SAMPLE_MAX_AGE_S:
                 raise HTTPException(
                     status_code=409,
-                    detail=f"Refused EEPROM Burn: ECU freeRAM too low ({last_s.free_ram_bytes} B < {self.copilot.cfg.min_free_ram_bytes} B)",
+                    detail="Refused EEPROM Burn: requires a fresh liveData sample (<= 2 s)",
                 )
-            await asyncio.to_thread(self.client.burn_ve_page_manual)
+            if last_s.free_ram_bytes < min_ram:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Refused EEPROM Burn: ECU freeRAM too low ({last_s.free_ram_bytes} B < {min_ram} B)",
+                )
+            try:
+                await asyncio.to_thread(
+                    self.client.burn_ve_page_manual,
+                    confirm=True,
+                    free_ram_bytes=last_s.free_ram_bytes,
+                    sample_age_s=age,
+                )
+            except BurnRefused as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
             self.dirty_pages.discard(2)
             self.burn_count += 1
             with self._state_lock:
@@ -540,14 +631,27 @@ class CopilotController:
                 if req.li is None or req.ri is None:
                     raise HTTPException(status_code=400, detail="Missing li/ri for VE cell edit")
                 with self._state_lock:
+                    n_l = len(self.copilot.cfg.load_bins)
+                    n_r = len(self.copilot.cfg.rpm_bins)
+                    if not (0 <= req.li < n_l and 0 <= req.ri < n_r):
+                        raise HTTPException(status_code=400, detail=f"VE cell out of range: ({req.li}, {req.ri})")
+                    try:
+                        clamped_ve = max(1, min(255, int(round(float(req.value)))))
+                    except (TypeError, ValueError, OverflowError) as exc:
+                        raise HTTPException(status_code=400, detail=str(exc)) from exc
+                    ve_copy = [row[:] for row in self.copilot.current_ve_table]
+                    ve_copy[req.li][req.ri] = clamped_ve
+                    lbl = f"{int(self.copilot.cfg.load_bins[req.li])}@{int(self.copilot.cfg.rpm_bins[req.ri])}"
+                wrote = False
+                if self.connected and self.client is not None:
+                    await asyncio.to_thread(self.client.write_ve_table_ram, ve_copy)
+                    wrote = True
+                with self._state_lock:
                     try:
                         old_val, new_val = self.copilot.edit_ve_cell(req.li, req.ri, req.value)
                     except ValueError as exc:
                         raise HTTPException(status_code=400, detail=str(exc)) from exc
-                    ve_copy = [row[:] for row in self.copilot.current_ve_table]
-                    lbl = f"{int(self.copilot.cfg.load_bins[req.li])}@{int(self.copilot.cfg.rpm_bins[req.ri])}"
-                if self.connected and self.client is not None:
-                    await asyncio.to_thread(self.client.write_ve_table_ram, ve_copy)
+                if wrote:
                     self.ram_write_count += 1
                     self.dirty_pages.add(2)
                 self.record_change("MANUAL", "VE", 2, lbl, old_val, new_val, f"{int(new_val) - int(old_val):+d}")
@@ -557,14 +661,26 @@ class CopilotController:
                     raise HTTPException(status_code=400, detail="Missing li/ri for Ignition cell edit")
                 with self._state_lock:
                     mt = self.copilot.multitable
+                    if not (0 <= req.li < 16 and 0 <= req.ri < 16):
+                        raise HTTPException(status_code=400, detail=f"Ignition cell out of range: ({req.li}, {req.ri})")
                     try:
-                        old_val, new_val = mt.edit_ign_cell(req.li, req.ri, req.value)
-                    except ValueError as exc:
+                        max_ceil = 28 if mt.ign_load_bins[req.li] >= 85.0 else 42
+                        clamped_ign = max(6, min(max_ceil, int(round(float(req.value)))))
+                    except (TypeError, ValueError, OverflowError) as exc:
                         raise HTTPException(status_code=400, detail=str(exc)) from exc
                     ign_copy = [row[:] for row in mt.ign_table]
+                    ign_copy[req.li][req.ri] = clamped_ign
                     lbl = f"{int(mt.ign_load_bins[req.li])}%@{int(mt.ign_rpm_bins[req.ri])}"
+                wrote = False
                 if self.connected and self.client is not None:
                     await asyncio.to_thread(self.client.write_ign_table_ram, ign_copy)
+                    wrote = True
+                with self._state_lock:
+                    try:
+                        old_val, new_val = self.copilot.multitable.edit_ign_cell(req.li, req.ri, req.value)
+                    except ValueError as exc:
+                        raise HTTPException(status_code=400, detail=str(exc)) from exc
+                if wrote:
                     self.ram_write_count += 1
                     self.dirty_pages.add(3)
                 self.record_change("MANUAL", "Ignição", 3, lbl, old_val, new_val, f"{int(new_val) - int(old_val):+d}°")
@@ -574,14 +690,25 @@ class CopilotController:
                     raise HTTPException(status_code=400, detail="Missing li/ri for VVT cell edit")
                 with self._state_lock:
                     mt = self.copilot.multitable
+                    if not (0 <= req.li < 8 and 0 <= req.ri < 8):
+                        raise HTTPException(status_code=400, detail=f"VVT cell out of range: ({req.li}, {req.ri})")
                     try:
-                        old_val, new_val = mt.edit_vvt_cell(req.li, req.ri, req.value)
-                    except ValueError as exc:
+                        clamped_vvt = round(max(0.0, min(100.0, float(req.value))) * 2.0) / 2.0
+                    except (TypeError, ValueError, OverflowError) as exc:
                         raise HTTPException(status_code=400, detail=str(exc)) from exc
                     vvt_copy = [row[:] for row in mt.vvt_table]
+                    vvt_copy[req.li][req.ri] = clamped_vvt
                     lbl = f"L{int(mt.vvt_load_bins[req.li])}@R{int(mt.vvt_rpm_bins[req.ri])}"
+                wrote = False
                 if self.connected and self.client is not None:
                     await asyncio.to_thread(self.client.write_vvt_table_ram, vvt_copy)
+                    wrote = True
+                with self._state_lock:
+                    try:
+                        old_val, new_val = self.copilot.multitable.edit_vvt_cell(req.li, req.ri, req.value)
+                    except ValueError as exc:
+                        raise HTTPException(status_code=400, detail=str(exc)) from exc
+                if wrote:
                     self.ram_write_count += 1
                     self.dirty_pages.add(7)
                 self.record_change("MANUAL", "VANOS", 7, lbl, old_val, new_val, f"{float(new_val) - float(old_val):+.1f}%")
@@ -596,14 +723,20 @@ class CopilotController:
                             status_code=409,
                             detail=f"Page 15 bloqueada nesta ECU ({self.ecu_signature}). Grave o firmware 2025.01.7 M52 v3 antes.",
                         )
-                    mt.push_snapshot(label=f"Manual P15 {req.field}")
+                    p15_copy = mt.page15_cfg.from_bytes(mt.page15_cfg.to_bytes())
                     try:
-                        old_val, new_val = mt.page15_cfg.apply_field_edit(req.field, req.value, req.index)
+                        old_val, new_val = p15_copy.apply_field_edit(req.field, req.value, req.index)
                     except ValueError as exc:
                         raise HTTPException(status_code=400, detail=str(exc)) from exc
-                    p15_copy = mt.page15_cfg.from_bytes(mt.page15_cfg.to_bytes())
+                wrote = False
                 if self.connected and self.client is not None:
                     await asyncio.to_thread(self.client.write_m52_page15_ram, p15_copy)
+                    wrote = True
+                with self._state_lock:
+                    mt = self.copilot.multitable
+                    mt.push_snapshot(label=f"Manual P15 {req.field}")
+                    mt.page15_cfg = p15_copy
+                if wrote:
                     self.ram_write_count += 1
                     self.dirty_pages.add(15)
                 cell_lbl = f"{req.field}[{req.index}]" if req.index is not None else req.field
@@ -646,7 +779,9 @@ class CopilotController:
             return 0
         with self._state_lock:
             last_s = self.copilot.last_sample
-        if last_s is not None and 0 < last_s.free_ram_bytes < self.copilot.cfg.min_free_ram_bytes:
+            last_mono = self._last_sample_mono
+        min_ram = max(MIN_FREE_RAM_BYTES, int(self.copilot.cfg.min_free_ram_bytes))
+        if last_s is None or last_mono is None or (now - last_mono) > SAMPLE_MAX_AGE_S or last_s.free_ram_bytes < min_ram:
             return 0
 
         writes = 0

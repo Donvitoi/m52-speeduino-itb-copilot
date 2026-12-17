@@ -26,6 +26,9 @@
 #include "storage.h"
 #include "maths.h"
 #include "m52_advanced.h"
+#include "pages.h"
+#include "comms.h"
+#include "comms_legacy.h"
 #include "../test_utils.h"
 
 #if defined(M52_ADV_FORK)
@@ -998,6 +1001,344 @@ static void test_m52i_I10_loop_stack(void)
   TEST_ASSERT_TRUE((m52State.statusFlags & M52_STAT_EGO_HILOAD) != 0U);
 }
 
+// ---------------------------------------------------------------------------------------------------------
+// Wave 11 (W11-T3): the firmware's own serialReceive() / processSerialCommand() (comms.cpp, production flags), fed
+// through the public pPrimarySerial seam. Nothing in production is made public for this: the wire below is a Stream
+// that generates the request byte by byte and checks the reply on the fly (no 264 B buffers in the test's SRAM).
+// Not covered here (host model + bench only): a valid 't' calibration load (EEPROM writes) and 'U' with RPM == 0 and
+// reset control enabled (it blocks waiting for the next byte, then resets the MCU).
+// ---------------------------------------------------------------------------------------------------------
+extern uint32_t serialReceiveStartTime;   // comms.cpp
+
+#define M52I_RC_OK       0x00U
+#define M52I_RC_TIMEOUT  0x80U
+#define M52I_RC_CRC_ERR  0x82U
+#define M52I_RC_RANGE    0x84U
+#define M52I_RC_BUSY     0x85U
+
+#define M52I_CRC_GOOD    0U
+#define M52I_CRC_BAD     1U
+#define M52I_CRC_ABSENT  2U   // frame cut right after the payload bytes that were supplied
+#define M52I_NO_BYTES    3U   // nothing at all on the wire
+
+// Independent bitwise CRC-32 (IEEE 802.3, reflected) - not the FastCRC table the firmware uses.
+static uint32_t m52iCrcStep(uint32_t crc, uint8_t b)
+{
+  crc ^= b;
+  for (uint8_t k = 0; k < 8U; k++) { crc = ((crc & 1UL) != 0UL) ? ((crc >> 1U) ^ 0xEDB88320UL) : (crc >> 1U); }
+  return crc;
+}
+
+class M52iWire : public Stream
+{
+public:
+  // Request: 2-byte big-endian length + payload + CRC-32 (big endian).
+  uint8_t  head[7];     // first payload bytes (command, page, offset, length)
+  uint8_t  headLen;
+  uint16_t declLen;     // length announced in the frame header
+  uint16_t sentLen;     // payload bytes really supplied; byte i >= headLen is (uint8_t)(seed + i * 7)
+  uint8_t  seed;
+  uint8_t  crcMode;
+  uint32_t reqCrc;
+  uint16_t rxPos;
+  uint16_t rxTotal;
+  // Reply.
+  uint16_t txCount;
+  uint8_t  txFirst[4];  // length hi, length lo, return code, first data byte
+  uint8_t  txTail[4];   // last four bytes == CRC field
+  uint32_t txCrc;       // running CRC-32 of reply bytes [2, txCount - 4)
+  uint8_t  expPage;     // page whose content the reply data must equal (0xFF = no comparison)
+  uint16_t expOffset;
+  uint16_t mismatches;
+
+  uint8_t payloadByte(uint16_t i) const { return (i < headLen) ? head[i] : (uint8_t)(seed + (uint8_t)(i * 7U)); }
+
+  uint8_t reqByte(uint16_t pos) const
+  {
+    if (pos == 0U) { return (uint8_t)(declLen >> 8U); }
+    if (pos == 1U) { return (uint8_t)(declLen & 0xFFU); }
+    pos = (uint16_t)(pos - 2U);
+    if (pos < sentLen) { return payloadByte(pos); }
+    pos = (uint16_t)(pos - sentLen);
+    return (uint8_t)(reqCrc >> (8U * (3U - pos)));
+  }
+
+  void arm(void)
+  {
+    uint32_t crc = 0xFFFFFFFFUL;
+    for (uint16_t i = 0; i < sentLen; i++) { crc = m52iCrcStep(crc, payloadByte(i)); }
+    reqCrc = crc ^ 0xFFFFFFFFUL;
+    if (crcMode == M52I_CRC_BAD) { reqCrc ^= 0x00010000UL; }
+    rxPos = 0U;
+    rxTotal = (crcMode == M52I_NO_BYTES) ? 0U : (uint16_t)(2U + sentLen + ((crcMode == M52I_CRC_ABSENT) ? 0U : 4U));
+    txCount = 0U;
+    txCrc = 0xFFFFFFFFUL;
+    mismatches = 0U;
+    memset(txFirst, 0, sizeof(txFirst));
+    memset(txTail, 0, sizeof(txTail));
+  }
+
+  int available(void) { return (int)(rxTotal - rxPos); }
+  int peek(void) { return (rxPos < rxTotal) ? (int)reqByte(rxPos) : -1; }
+  int read(void)
+  {
+    if (rxPos >= rxTotal) { return -1; }
+    const uint8_t b = reqByte(rxPos);
+    rxPos++;
+    return (int)b;
+  }
+  int availableForWrite(void) { return 64; }
+  void flush(void) { }
+  using Print::write;
+  size_t write(uint8_t b)
+  {
+    if (txCount < 4U) { txFirst[txCount] = b; }
+    if (txCount >= 2U)
+    {
+      if (txCount >= 6U)
+      {
+        // txTail is a 4-byte delay line: what falls out of it is reply payload, what stays at the end is the CRC.
+        const uint8_t out = txTail[0];
+        const uint16_t idx = (uint16_t)(txCount - 6U);
+        txCrc = m52iCrcStep(txCrc, out);
+        if ((expPage != 0xFFU) && (idx >= 1U) && (out != getPageValue(expPage, (uint16_t)(expOffset + idx - 1U)))) { mismatches++; }
+      }
+      txTail[0] = txTail[1]; txTail[1] = txTail[2]; txTail[2] = txTail[3]; txTail[3] = b;
+    }
+    txCount++;
+    return 1U;
+  }
+
+  // One complete, self-consistent CRC frame and nothing else.
+  bool framed(void) const
+  {
+    const uint32_t wireCrc = ((uint32_t)txTail[0] << 24U) | ((uint32_t)txTail[1] << 16U) | ((uint32_t)txTail[2] << 8U) | (uint32_t)txTail[3];
+    return (txCount >= 7U) && (word(txFirst[0], txFirst[1]) == (uint16_t)(txCount - 6U)) && ((txCrc ^ 0xFFFFFFFFUL) == wireCrc);
+  }
+  // A frame carrying exactly one byte: the return code.
+  bool isRc(uint8_t rc) const { return framed() && (txCount == 7U) && (txFirst[2] == rc); }
+};
+
+static M52iWire s_m52iWire;
+
+static void m52iReq(uint8_t cmd, uint8_t page, uint16_t off, uint16_t len, uint16_t payloadLen)
+{
+  s_m52iWire.head[0] = cmd;
+  s_m52iWire.head[1] = 0U;
+  s_m52iWire.head[2] = page;
+  s_m52iWire.head[3] = lowByte(off);
+  s_m52iWire.head[4] = highByte(off);
+  s_m52iWire.head[5] = lowByte(len);
+  s_m52iWire.head[6] = highByte(len);
+  s_m52iWire.headLen = (payloadLen < 7U) ? (uint8_t)payloadLen : 7U;
+  s_m52iWire.declLen = payloadLen;
+  s_m52iWire.sentLen = payloadLen;
+  s_m52iWire.seed = 0x31U;
+  s_m52iWire.crcMode = M52I_CRC_GOOD;
+  s_m52iWire.expPage = 0xFFU;
+  s_m52iWire.expOffset = 0U;
+}
+
+// 't' carries offset and length big-endian.
+static void m52iReqCal(uint8_t calPage, uint16_t off, uint16_t len, uint16_t payloadLen)
+{
+  m52iReq('t', calPage, (uint16_t)((off >> 8U) | (off << 8U)), (uint16_t)((len >> 8U) | (len << 8U)), payloadLen);
+}
+
+// Runs the prepared request through the firmware. pPrimarySerial is back on Serial before any assertion prints.
+static void m52iSend(bool fromIdle)
+{
+  s_m52iWire.arm();
+  Stream *const saved = pPrimarySerial;
+  pPrimarySerial = &s_m52iWire;
+  if (fromIdle) { serialStatusFlag = SERIAL_INACTIVE; }
+  serialReceive();
+  for (uint8_t i = 0; (i < 8U) && serialTransmitInProgress(); i++) { serialTransmit(); }
+  pPrimarySerial = saved;
+}
+
+static bool m52iIdle(void) { return serialStatusFlag == SERIAL_INACTIVE; }
+static bool m52iGotRc(uint8_t rc) { m52iSend(true); return s_m52iWire.isRc(rc) && m52iIdle(); }
+
+static bool m52iSignatureOk(void)
+{
+  m52iReq('Q', 0U, 0U, 0U, 1U);
+  m52iSend(true);
+  // "speeduino 202501": return code + 16 characters
+  return s_m52iWire.framed() && (s_m52iWire.txCount == 23U) && (s_m52iWire.txFirst[2] == M52I_RC_OK) && (s_m52iWire.txFirst[3] == 's') && m52iIdle();
+}
+
+static bool m52iReadOk(uint8_t page, uint16_t off, uint16_t len)
+{
+  m52iReq('p', page, off, len, 7U);
+  s_m52iWire.expPage = page;
+  s_m52iWire.expOffset = off;
+  m52iSend(true);
+  return s_m52iWire.framed() && (s_m52iWire.txCount == (uint16_t)(len + 7U)) && (s_m52iWire.txFirst[2] == M52I_RC_OK)
+         && (s_m52iWire.mismatches == 0U) && m52iIdle();
+}
+
+static uint16_t m52iPageSum(uint8_t page)
+{
+  uint16_t s = 0U;
+  const uint16_t n = getPageSize(page);
+  for (uint16_t i = 0; i < n; i++) { s = (uint16_t)((uint16_t)(s * 31U) + getPageValue(page, i)); }
+  return s;
+}
+
+// F1: the 2-byte frame header is validated before a single payload byte is stored.
+static void test_m52i_W11_frame_header(void)
+{
+  m52iBootTune(0);
+  BIT_CLEAR(currentStatus.status4, BIT_STATUS4_ALLOW_LEGACY_COMMS);   // as after the first CRC command of a session
+  TEST_ASSERT_TRUE(m52iSignatureOk());
+
+  static const uint16_t badLen[6] PROGMEM = { 0U, 265U, 266U, 1000U, 0x7200U, 65535U };
+  for (uint8_t i = 0; i < 6U; i++)
+  {
+    m52iReq('Q', 0U, 0U, 0U, 1U);                      // a perfectly good 'Q' + CRC follows the bad header
+    s_m52iWire.declLen = pgm_read_word(&badLen[i]);
+    TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));        // one RANGE_ERR frame, receiver idle again
+    TEST_ASSERT_EQUAL_UINT16(s_m52iWire.rxTotal, s_m52iWire.rxPos);   // the rest of the junk was flushed, not parsed
+    TEST_ASSERT_TRUE(m52iSignatureOk());               // and the very next command is answered normally
+  }
+
+  // 264 is the buffer size: a full-size frame is still accepted (the command byte decides, the padding is ignored).
+  m52iReq('Q', 0U, 0U, 0U, 264U);
+  s_m52iWire.headLen = 1U;
+  m52iSend(true);
+  TEST_ASSERT_TRUE(s_m52iWire.framed());
+  TEST_ASSERT_EQUAL_UINT16(23U, s_m52iWire.txCount);
+  TEST_ASSERT_EQUAL_UINT16(270U, s_m52iWire.rxPos);
+
+  // Upstream behaviour that the resync of the Co-Pilot relies on: CRC error and receive timeout are reported.
+  m52iReq('Q', 0U, 0U, 0U, 1U);
+  s_m52iWire.crcMode = M52I_CRC_BAD;
+  TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_CRC_ERR));
+  m52iReq('p', 2U, 0U, 8U, 7U);
+  s_m52iWire.declLen = 20U;                            // 20 announced, 7 delivered, then silence
+  s_m52iWire.crcMode = M52I_CRC_ABSENT;
+  m52iSend(true);
+  TEST_ASSERT_EQUAL_UINT16(0U, s_m52iWire.txCount);
+  TEST_ASSERT_TRUE(serialStatusFlag == SERIAL_RECEIVE_INPROGRESS);
+  serialReceiveStartTime = millis() - 500UL;           // 500 ms later
+  s_m52iWire.crcMode = M52I_NO_BYTES;
+  m52iSend(false);
+  TEST_ASSERT_TRUE(s_m52iWire.isRc(M52I_RC_TIMEOUT));
+  TEST_ASSERT_TRUE(m52iIdle());
+  TEST_ASSERT_TRUE(m52iSignatureOk());
+}
+
+// F2 / F3: page reads and writes are bounded by the page table and by the bytes really received.
+static void test_m52i_W11_page_read_write(void)
+{
+  m52iBootTune(0);
+  m52iLoadCfg(0xFF);
+  BIT_CLEAR(currentStatus.status4, BIT_STATUS4_ALLOW_LEGACY_COMMS);
+  TEST_ASSERT_EQUAL_UINT8(16U, getPageCount());
+  TEST_ASSERT_EQUAL_UINT16(288U, getPageSize(2U));
+  TEST_ASSERT_EQUAL_UINT16(256U, getPageSize(15U));
+  TEST_ASSERT_EQUAL_UINT16(0U, getPageSize(0U));
+  for (uint16_t i = 0; i < 288U; i++) { setPageValue(2U, i, (uint8_t)((uint8_t)(i * 5U) + 1U)); }
+  TEST_ASSERT_EQUAL_UINT8(1U, getPageValue(2U, 0U));
+  TEST_ASSERT_EQUAL_UINT8(6U, getPageValue(2U, 1U));
+
+  // --- 'p' ---
+  TEST_ASSERT_TRUE(m52iReadOk(2U, 0U, 263U));          // largest reply that fits the 264 B buffer
+  TEST_ASSERT_EQUAL_UINT8(1U, s_m52iWire.txFirst[3]);
+  TEST_ASSERT_TRUE(m52iReadOk(2U, 280U, 8U));          // up to the last byte of the page
+  TEST_ASSERT_TRUE(m52iReadOk(2U, 288U, 0U));
+  TEST_ASSERT_TRUE(m52iReadOk(15U, 106U, 94U));        // the M52 block
+  TEST_ASSERT_EQUAL_UINT8(0xFFU, s_m52iWire.txFirst[3]);
+  TEST_ASSERT_TRUE(m52iReadOk(15U, 0U, 256U));
+  m52iReq('p', 2U, 0U, 264U, 7U);     TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));   // reply would need 265 B
+  m52iReq('p', 2U, 281U, 8U, 7U);     TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));   // one byte past the page
+  m52iReq('p', 2U, 289U, 0U, 7U);     TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));
+  m52iReq('p', 15U, 200U, 57U, 7U);   TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));
+  m52iReq('p', 16U, 0U, 1U, 7U);      TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));   // page past the table
+  m52iReq('p', 255U, 0U, 1U, 7U);     TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));
+  m52iReq('p', 0U, 0U, 1U, 7U);       TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));   // page 0 has no bytes
+  m52iReq('p', 2U, 0xFFFFU, 2U, 7U);  TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));   // offset + length wraps in 16 bit
+  m52iReq('p', 2U, 0xFFF0U, 0x20U, 7U); TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));
+
+  // --- 'M' ---
+  uint16_t sum = m52iPageSum(2U);
+  m52iReq('M', 2U, 100U, 8U, 15U);                     // 8 data bytes at payload index 7..14
+  s_m52iWire.seed = 0xA0U;
+  TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_OK));
+  for (uint8_t k = 0; k < 8U; k++) { TEST_ASSERT_EQUAL_UINT8((uint8_t)(0xA0U + (uint8_t)((7U + k) * 7U)), getPageValue(2U, (uint16_t)(100U + k))); }
+  TEST_ASSERT_TRUE(m52iPageSum(2U) != sum);
+  sum = m52iPageSum(2U);
+  // The accepted 'M' left a valid (page 2, offset 100, length 8) in serialPayload (an error reply does not touch it):
+  // a 'p' frame too short to carry its own arguments must not be served with those leftovers.
+  m52iReq('p', 2U, 0U, 8U, 3U);       TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));
+  m52iReq('p', 2U, 0U, 8U, 6U);       TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));
+  m52iReq('M', 2U, 0U, 100U, 15U);    TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));   // 100 announced, 8 received
+  m52iReq('M', 2U, 0U, 9U, 15U);      TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));   // one more than received
+  m52iReq('M', 2U, 0U, 0xFFF9U, 15U); TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));   // length + 7 wraps in 16 bit
+  m52iReq('M', 16U, 0U, 8U, 15U);     TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));
+  m52iReq('M', 255U, 0U, 8U, 15U);    TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));
+  m52iReq('M', 2U, 285U, 4U, 11U);    TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));   // one byte past the page
+  m52iReq('M', 2U, 0xFFFFU, 2U, 9U);  TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));   // offset + length wraps in 16 bit
+  m52iReq('M', 2U, 0U, 8U, 5U);       TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));   // header cut short
+  m52iReq('M', 2U, 0U, 8U, 6U);       TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));
+  TEST_ASSERT_EQUAL_UINT16(sum, m52iPageSum(2U));      // none of the refused writes touched the page
+  const uint16_t sum15 = m52iPageSum(15U);
+  m52iReq('M', 15U, 255U, 2U, 9U);    TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));
+  TEST_ASSERT_EQUAL_UINT16(sum15, m52iPageSum(15U));
+
+  m52iReq('M', 2U, 284U, 4U, 11U);                     // exactly up to the last byte
+  s_m52iWire.seed = 0x40U;
+  TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_OK));
+  TEST_ASSERT_EQUAL_UINT8((uint8_t)(0x40U + 10U * 7U), getPageValue(2U, 287U));
+  m52iReq('M', 2U, 0U, 256U, 263U);                    // TunerStudio's largest block: 7 + 256 = 263 B
+  s_m52iWire.seed = 0x11U;
+  TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_OK));
+  uint16_t bad = 0U;
+  for (uint16_t k = 0; k < 256U; k++) { if (getPageValue(2U, k) != (uint8_t)(0x11U + (uint8_t)((7U + k) * 7U))) { bad++; } }
+  TEST_ASSERT_EQUAL_UINT16(0U, bad);
+  TEST_ASSERT_TRUE(m52iReadOk(2U, 0U, 263U));          // and the read path returns what was written
+  TEST_ASSERT_TRUE(m52iSignatureOk());
+}
+
+// F4 / F5: calibration loads are bounded, and 'U' never blocks or resets with the engine turning.
+static void test_m52i_W11_calibration_and_reset(void)
+{
+  m52iBootTune(0);
+  BIT_CLEAR(currentStatus.status4, BIT_STATUS4_ALLOW_LEGACY_COMMS);
+  uint16_t calSum = 0U;
+  for (uint8_t i = 0; i < 32U; i++) { calSum = (uint16_t)((uint16_t)(calSum * 31U) + o2Calibration_values[i] + iatCalibration_values[i] + cltCalibration_values[i]); }
+
+  m52iReqCal(O2_CALIBRATION_PAGE, 769U, 256U, 263U);  TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));   // would end at 1025
+  m52iReqCal(O2_CALIBRATION_PAGE, 1023U, 2U, 9U);     TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));
+  m52iReqCal(O2_CALIBRATION_PAGE, 0xFFFFU, 2U, 9U);   TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));   // wraps in 16 bit
+  m52iReqCal(O2_CALIBRATION_PAGE, 0U, 256U, 262U);    TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));   // 256 announced, 255 received
+  m52iReqCal(O2_CALIBRATION_PAGE, 0U, 0xFFF9U, 263U); TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));   // length + 7 wraps in 16 bit
+  m52iReqCal(O2_CALIBRATION_PAGE, 0U, 256U, 4U);      TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));   // header cut short
+  m52iReqCal(IAT_CALIBRATION_PAGE, 0U, 64U, 27U);     TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));   // 64 announced, 20 received
+  m52iReqCal(CLT_CALIBRATION_PAGE, 0U, 64U, 70U);     TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));
+  uint16_t calSum2 = 0U;
+  for (uint8_t i = 0; i < 32U; i++) { calSum2 = (uint16_t)((uint16_t)(calSum2 * 31U) + o2Calibration_values[i] + iatCalibration_values[i] + cltCalibration_values[i]); }
+  TEST_ASSERT_EQUAL_UINT16(calSum, calSum2);
+
+  const byte savedReset = resetControl;
+  resetControl = RESET_CONTROL_DISABLED;               // upstream then only prints a text line: nothing can block
+  m52iReq('U', 0U, 0U, 0U, 1U);
+  currentStatus.RPM = 3000U;
+  TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_BUSY));
+  m52iReq('U', 0U, 0U, 0U, 1U);
+  currentStatus.RPM = 1U;
+  TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_BUSY));
+  m52iReq('U', 0U, 0U, 0U, 1U);
+  currentStatus.RPM = 0U;                              // engine stopped: the upstream branch is reached unchanged
+  m52iSend(true);
+  TEST_ASSERT_FALSE(s_m52iWire.isRc(M52I_RC_BUSY));
+  TEST_ASSERT_EQUAL_UINT8('R', s_m52iWire.txFirst[0]);  // "Reset control is currently disabled."
+  TEST_ASSERT_EQUAL_UINT8('e', s_m52iWire.txFirst[1]);
+  resetControl = savedReset;
+  TEST_ASSERT_TRUE(m52iSignatureOk());
+}
+
 static void runM52IntegrationTests(void)
 {
   SET_UNITY_FILENAME() {
@@ -1016,6 +1357,9 @@ static void runM52IntegrationTests(void)
     RUN_TEST_P(test_m52i_I5_rev_hyst_sweep);
     RUN_TEST_P(test_m52i_I8_xtau_hook_golden);
     RUN_TEST_P(test_m52i_I10_loop_stack);
+    RUN_TEST_P(test_m52i_W11_frame_header);
+    RUN_TEST_P(test_m52i_W11_page_read_write);
+    RUN_TEST_P(test_m52i_W11_calibration_and_reset);
   }
 }
 
