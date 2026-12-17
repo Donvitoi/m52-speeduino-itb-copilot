@@ -7,6 +7,8 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <vector>
+#include <dirent.h>
 #include "../firmware/m52_advanced.h"
 
 // UBSan only *reports* by default and the process still exits 0, so a signed overflow would not
@@ -4561,6 +4563,447 @@ static void runW07EgoSuite() {
   testW7ReopenAfterLongInhibit();
 }
 
+// =====================================================================================================
+// w08_pazi88_hw_init_sram (docs/specs/w08_pazi88_hw_init_sram.md)
+//   H1: coil pins pre-loaded with the idle level before they become outputs (no boot dwell / stray spark)
+//   H2: blank EEPROM -> BMW PnP map (31), the only supported board
+//   H3: freeRam() = stack high-water mark over a gap painted at the very start of setup()
+// None of init.cpp / board_avr2560.cpp / speeduino.ino / platformio.ini compiles on the host, and the simavr
+// unit-test env does not define M52_ADV_FORK (so W8-T8 cannot run there): this suite is exact-text guards on the
+// real sources plus two small host models. Real-AVR truth = Gate 1 build + bench (W8-T9 / W8-T10).
+// =====================================================================================================
+static std::string w8RepoRoot() {
+  const std::string self(__FILE__);
+  const size_t tail = self.rfind("tests/test_m52_advanced.cpp");
+  const std::string root = (tail != std::string::npos) ? self.substr(0, tail) : std::string();
+  const std::string roots[3] = { root, std::string("./"), std::string("../") };
+  for (int i = 0; i < 3; i++) {
+    std::string probe;
+    if (readTextFile(roots[i] + "speeduino-m52-adv/platformio.ini", probe)) { return roots[i]; }
+  }
+  const bool repoRootFound = false;
+  M52_REQUIRE(repoRootFound);                                   // fail closed
+  return std::string();
+}
+
+static std::vector<std::string> w8SplitTokens(const std::string &s) {
+  std::vector<std::string> out;
+  std::istringstream ss(s);
+  std::string tok;
+  while (ss >> tok) { out.push_back(tok); }
+  return out;
+}
+
+static size_t w8CountToken(const std::vector<std::string> &v, const std::string &tok) {
+  size_t n = 0;
+  for (size_t i = 0; i < v.size(); i++) { if (v[i] == tok) { n++; } }
+  return n;
+}
+
+static size_t w8CountPrefix(const std::vector<std::string> &v, const std::string &prefix) {
+  size_t n = 0;
+  for (size_t i = 0; i < v.size(); i++) { if (v[i].compare(0, prefix.size(), prefix) == 0) { n++; } }
+  return n;
+}
+
+// Minimal PlatformIO .ini reader: value of `key` inside `[section]` (';' / '#' comments removed, indented
+// continuation lines appended). Returns how many times the key is defined in that section.
+static size_t w8IniValue(const std::string &ini, const std::string &section, const std::string &key,
+                         std::string &value, size_t *sectionCount) {
+  std::istringstream ss(ini);
+  std::string line;
+  bool inSection = false;
+  bool inKey = false;
+  size_t keyCount = 0;
+  size_t secCount = 0;
+  value.clear();
+  while (std::getline(ss, line)) {
+    if (!line.empty() && (line[line.size() - 1U] == '\r')) { line.erase(line.size() - 1U); }
+    if (!line.empty() && ((line[0] == ';') || (line[0] == '#'))) { continue; }
+    const size_t sc = line.find(" ;");
+    if (sc != std::string::npos) { line.erase(sc); }
+    if (line.find_first_not_of(" \t") == std::string::npos) { continue; }
+    if (line[0] == '[') {
+      inSection = (line.compare(0, section.size() + 2U, "[" + section + "]") == 0);
+      if (inSection) { secCount++; }
+      inKey = false;
+      continue;
+    }
+    if (!inSection) { continue; }
+    if ((line[0] == ' ') || (line[0] == '\t')) {
+      if (inKey) { value += " " + line; }
+      continue;
+    }
+    const size_t eq = line.find('=');
+    if (eq == std::string::npos) { inKey = false; continue; }
+    std::string k = line.substr(0, eq);
+    while (!k.empty() && ((k[k.size() - 1U] == ' ') || (k[k.size() - 1U] == '\t'))) { k.erase(k.size() - 1U); }
+    inKey = (k == key);
+    if (inKey) { keyCount++; value += " " + line.substr(eq + 1U); }
+  }
+  if (sectionCount != NULL) { *sectionCount = secCount; }
+  return keyCount;
+}
+
+// --- W8-T1 / W8-I4: production build flags and the Serial3 strip guards ---------------------------------
+static void testW8BuildFlagsAndSerial3() {
+  const std::string root = w8RepoRoot();
+  std::string ini;
+  M52_REQUIRE(readTextFile(root + "speeduino-m52-adv/platformio.ini", ini));
+  const std::string env = "env:m52_pazi88_mega2560";
+  std::string v;
+  size_t secCount = 0;
+
+  M52_REQUIRE(w8IniValue(ini, env, "build_flags", v, &secCount) == 1U);
+  M52_REQUIRE(secCount == 1U);
+  const std::vector<std::string> flags = w8SplitTokens(v);
+  const char *required[5] = { "-O2", "-DINJ_CHANNELS=6", "-DIGN_CHANNELS=3", "-DM52_ADV_FORK=1", "-DM52_DISABLE_SERIAL3=1" };
+  for (int i = 0; i < 5; i++) { M52_REQUIRE(w8CountToken(flags, required[i]) == 1U); }
+  M52_REQUIRE(w8CountPrefix(flags, "-O") == 1U);                       // -O2 is the only optimisation level
+  M52_REQUIRE(w8CountPrefix(flags, "-DINJ_CHANNELS") == 1U);           // no second, conflicting definition
+  M52_REQUIRE(w8CountPrefix(flags, "-DIGN_CHANNELS") == 1U);
+  M52_REQUIRE(w8CountPrefix(flags, "-DM52_ADV_FORK") == 1U);
+  M52_REQUIRE(w8CountPrefix(flags, "-DM52_DISABLE_SERIAL3") == 1U);
+  M52_REQUIRE(w8CountPrefix(flags, "-U") == 0U);                       // nothing undefined again
+  M52_REQUIRE(v.find("${") == std::string::npos);                      // no flags inherited by interpolation
+
+  M52_REQUIRE(w8IniValue(ini, env, "build_unflags", v, NULL) == 1U);
+  const std::vector<std::string> unflags = w8SplitTokens(v);
+  M52_REQUIRE(unflags.size() == 1U && unflags[0] == "-Os");            // framework default -Os removed, nothing else
+
+  M52_REQUIRE(w8IniValue(ini, env, "platform", v, NULL) == 1U && w8SplitTokens(v).size() == 1U && w8SplitTokens(v)[0] == "atmelavr");
+  M52_REQUIRE(w8IniValue(ini, env, "board", v, NULL) == 1U && w8SplitTokens(v).size() == 1U && w8SplitTokens(v)[0] == "megaatmega2560");
+  M52_REQUIRE(w8IniValue(ini, env, "framework", v, NULL) == 1U && w8SplitTokens(v).size() == 1U && w8SplitTokens(v)[0] == "arduino");
+  // Other ways PlatformIO could silently change the flags of this env.
+  M52_REQUIRE(w8IniValue(ini, env, "extends", v, NULL) == 0U);
+  M52_REQUIRE(w8IniValue(ini, env, "build_src_flags", v, NULL) == 0U);
+  M52_REQUIRE(w8IniValue(ini, "env", "build_flags", v, &secCount) == 0U && secCount == 0U);   // no global [env]
+
+  // Serial3 is stripped by two preprocessor guards in the board header ...
+  const std::string hdr = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/board_avr2560.h");
+  M52_REQUIRE(countOccurrences(hdr, "#ifnotdefined(__AVR_ATmega2561__)&&!defined(M52_DISABLE_SERIAL3)#defineUSE_SERIAL3#endif") == 1U);
+  M52_REQUIRE(countOccurrences(hdr, "#if(defined(__AVR_ATmega1280__)||defined(__AVR_ATmega2560__))&&!defined(M52_DISABLE_SERIAL3)"
+                                    "#definesecondarySerial_AVAILABLE#endif") == 1U);
+  M52_REQUIRE(countOccurrences(hdr, "#defineUSE_SERIAL3") == 1U);
+  M52_REQUIRE(countOccurrences(hdr, "#definesecondarySerial_AVAILABLE") == 1U);
+  M52_REQUIRE(countOccurrences(hdr, "M52_DISABLE_SERIAL3") == 2U);
+  M52_REQUIRE(countOccurrences(hdr, "Serial3") == 0U);                 // the header never names the object itself
+  // ... and the only reference to the Serial3 object in the AVR board file sits behind the second guard.
+  const std::string brd = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/board_avr2560.cpp");
+  M52_REQUIRE(countOccurrences(brd, "#ifdefsecondarySerial_AVAILABLEpSecondarySerial=&Serial3;#endif") == 1U);
+  M52_REQUIRE(countOccurrences(brd, "Serial3") == 1U);
+}
+
+// --- W8-T2: BMW PnP (Pazi88) AVR pin map untouched ---------------------------------------------------
+static void testW8BmwPnpPinMap() {
+  const std::string init = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/init.cpp");
+  M52_REQUIRE(countOccurrences(init, "case31:") == 1U);
+  const std::string avrMap = sliceBetween(init, "case31:", "#elifdefined(STM32F407xx)");
+  M52_REQUIRE(avrMap ==
+    "case31:#ifdefined(CORE_AVR)"
+    "pinInjector1=8;pinInjector2=9;pinInjector3=10;pinInjector4=11;pinInjector5=12;pinInjector6=50;pinInjector7=39;pinInjector8=42;"
+    "pinCoil1=40;pinCoil2=38;pinCoil3=52;pinCoil4=48;pinCoil5=36;pinCoil6=34;pinCoil7=46;pinCoil8=53;"
+    "pinTrigger=19;pinTrigger2=18;pinTrigger3=20;"
+    "pinTPS=A2;pinMAP=A3;pinEMAP=A15;pinIAT=A0;pinCLT=A1;pinO2=A8;pinBat=A4;pinBaro=A5;"
+    "pinDisplayReset=41;pinTachOut=49;pinIdle1=5;pinIdle2=6;pinBoost=7;pinVVT_1=4;pinVVT_2=26;pinFuelPump=45;"
+    "pinStepperDir=16;pinStepperStep=17;pinStepperEnable=24;pinFan=47;pinLaunch=51;pinFlex=2;pinResetControl=43;pinVSS=3;"
+    "pinWMIEmpty=31;pinWMIIndicator=33;pinWMIEnabled=35;pinIdleUp=37;pinCTPS=A6;");
+  // The 6 injector and 6 coil pins the Pazi88 6+3 hardware uses are 12 distinct Mega pins, none of them 0 / 1 (USB serial).
+  const int used[12] = { 8, 9, 10, 11, 12, 50, 40, 38, 52, 48, 36, 34 };
+  for (int i = 0; i < 12; i++) {
+    M52_REQUIRE(used[i] > 1 && used[i] <= 53);
+    for (int j = i + 1; j < 12; j++) { M52_REQUIRE(used[i] != used[j]); }
+  }
+}
+
+// --- W8-T3 / W8-I1: coil idle level loaded into PORT before the pins become outputs ------------------
+// Host model of one AVR GPIO pin (DDR / PORT bits) under the Arduino digitalWrite() / pinMode() semantics.
+struct W8Pin {
+  bool ddr;            // true = output
+  bool port;           // output level, or pull-up enable while the pin is an input
+  bool drivenLowSeen;  // the pin has actively driven LOW at some point
+  bool drivenHighSeen;
+};
+static void w8PinTrack(W8Pin &p) {
+  if (p.ddr) { if (p.port) { p.drivenHighSeen = true; } else { p.drivenLowSeen = true; } }
+}
+static void w8DigitalWrite(W8Pin &p, bool level) { p.port = level; w8PinTrack(p); }
+static void w8PinModeOutput(W8Pin &p) { p.ddr = true; w8PinTrack(p); }
+
+static void testW8CoilIdlePreload() {
+  // Model: after reset every pin is an input with PORT = 0. "Going High" (IgInv = 1) drivers charge on LOW.
+  for (int igInv = 0; igInv <= 1; igInv++) {
+    const bool idle = (igInv == 1);                 // (configPage4.IgInv == GOING_HIGH) ? HIGH : LOW
+    const bool charging = !idle;
+    for (int h1 = 0; h1 <= 1; h1++) {
+      W8Pin pin = { false, false, false, false };
+      if (h1 == 1) { w8DigitalWrite(pin, idle); }   // H1 (M52): digitalWrite(pinCoilN, m52CoilIdle)
+      w8PinModeOutput(pin);                         // upstream: pinMode(pinCoilN, OUTPUT)
+      const bool chargedBeforeEnd = charging ? pin.drivenHighSeen : pin.drivenLowSeen;
+      w8DigitalWrite(pin, idle);                    // upstream, later in initialiseAll(): endCoilNCharge()
+      M52_REQUIRE(pin.ddr && (pin.port == idle));
+      if (h1 == 1) {
+        M52_REQUIRE(!chargedBeforeEnd);             // W8-I1: never at the charging level, either polarity
+        M52_REQUIRE(charging ? !pin.drivenHighSeen : !pin.drivenLowSeen);
+      } else {
+        // Upstream alone: "Going High" coils charge from pinMode() until endCoilNCharge() and then fire (the defect);
+        // "Going Low" was already clean, so H1 changes nothing for the shipped tunes.
+        M52_REQUIRE(chargedBeforeEnd == (igInv == 1));
+      }
+    }
+  }
+
+  const std::string init = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/init.cpp");
+  M52_REQUIRE(countOccurrences(init,
+    "if(ignitionOutputControl==OUTPUT_CONTROL_DIRECT){"
+    "#ifdefined(M52_ADV_FORK)"
+    "constuint8_tm52CoilIdle=(configPage4.IgInv==GOING_HIGH)?HIGH:LOW;"
+    "digitalWrite(pinCoil1,m52CoilIdle);digitalWrite(pinCoil2,m52CoilIdle);digitalWrite(pinCoil3,m52CoilIdle);"
+    "digitalWrite(pinCoil4,m52CoilIdle);digitalWrite(pinCoil5,m52CoilIdle);digitalWrite(pinCoil6,m52CoilIdle);"
+    "#endif"
+    "pinMode(pinCoil1,OUTPUT);pinMode(pinCoil2,OUTPUT);pinMode(pinCoil3,OUTPUT);pinMode(pinCoil4,OUTPUT);"
+    "#if(IGN_CHANNELS>=5)pinMode(pinCoil5,OUTPUT);"
+    "#elseif((configPage4.sparkMode==IGN_MODE_WASTEDCOP)&&(configPage2.nCylinders>=6)){pinMode(pinCoil5,OUTPUT);}#endif"
+    "#if(IGN_CHANNELS>=6)pinMode(pinCoil6,OUTPUT);"
+    "#elseif((configPage4.sparkMode==IGN_MODE_WASTEDCOP)&&(configPage2.nCylinders>=6)){pinMode(pinCoil6,OUTPUT);}#endif") == 1U);
+  // No other place makes a coil pin an output or writes it through digitalWrite().
+  M52_REQUIRE(countOccurrences(init, "ignitionOutputControl==OUTPUT_CONTROL_DIRECT") == 1U);
+  M52_REQUIRE(countOccurrences(init, "pinMode(pinCoil1,OUTPUT);") == 1U);
+  M52_REQUIRE(countOccurrences(init, "pinMode(pinCoil") == 10U);       // 1..4, 5 x2, 6 x2, 7, 8
+  M52_REQUIRE(countOccurrences(init, "digitalWrite(pinCoil") == 6U);
+  M52_REQUIRE(countOccurrences(init, "m52CoilIdle") == 7U);
+  // Polarity: H1 uses the same convention as the scheduler's own "stop charging" (and GOING_HIGH is still 1).
+  const std::string glob = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/globals.h");
+  M52_REQUIRE(countOccurrences(glob, "#defineGOING_LOW0#defineGOING_HIGH1") == 1U);
+  const std::string sio = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/scheduledIO.h");
+  for (int n = 1; n <= 6; n++) {
+    const std::string c = std::string("coil") + (char)('0' + n);
+    M52_REQUIRE(countOccurrences(sio, "#define" + c + "StopCharging_DIRECT()(configPage4.IgInv==GOING_HIGH?" + c + "High_DIRECT():" +
+                                      c + "Low_DIRECT())") == 1U);
+  }
+  // Boot order inside initialiseAll(): pin mapping (H1) -> end all coil charges -> schedulers.
+  const size_t posMap = init.find("else{setPinMapping(configPage2.pinMapping);}");
+  const size_t posEnd = init.find("endCoil1Charge();endCoil2Charge();endCoil3Charge();endCoil4Charge();endCoil5Charge();"
+                                  "#if(IGN_CHANNELS>=6)endCoil6Charge();"
+                                  "#elseif((configPage4.sparkMode==IGN_MODE_WASTEDCOP)&&(configPage2.nCylinders>=6)){endCoil6Charge();}#endif");
+  const size_t posSched = init.find("initialiseSchedulers();");
+  M52_REQUIRE(posMap != std::string::npos && posEnd != std::string::npos && posSched != std::string::npos);
+  M52_REQUIRE(posMap < posEnd && posEnd < posSched);
+}
+
+// --- W8-T4 / W8-I2: blank EEPROM -> BMW PnP map; a stored pinMapping is still honoured ----------------
+static void testW8BlankEepromPinMap() {
+  const std::string init = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/init.cpp");
+  M52_REQUIRE(countOccurrences(init,
+    "if((configPage2.pinMapping==255)||(configPage2.pinMapping==0)){"
+    "resetConfigPages();"
+    "#ifdefined(M52_ADV_FORK)setPinMapping(31);#elsesetPinMapping(3);#endif"
+    "}else{setPinMapping(configPage2.pinMapping);}") == 1U);
+  M52_REQUIRE(countOccurrences(init, "setPinMapping(31);") == 1U);
+  M52_REQUIRE(countOccurrences(init, "setPinMapping(3);") == 1U);
+  M52_REQUIRE(countOccurrences(init, "setPinMapping(") == 4U);         // the 3 calls above + the definition
+  M52_REQUIRE(countOccurrences(init, "voidsetPinMapping(byteboardID){") == 1U);
+}
+
+// --- W8-T5 / W8-I3: stack high-water mark ------------------------------------------------------------
+// Host mirror of m52PaintFreeRam() / freeRam() (M52) over a byte array standing in for the ATmega2560 SRAM.
+struct W8Ram {
+  uint8_t mem[0x2200];
+  uint16_t heapEnd;    // __brkval, or &__heap_start while the heap is unused
+  uint16_t sp;         // stack pointer (bytes at index >= sp are live stack)
+};
+static void w8Paint(W8Ram &r) {
+  uint16_t p = r.heapEnd;
+  const uint16_t end = (uint16_t)(r.sp - 64U);
+  while (p < end) { r.mem[p++] = 0xA5U; }
+}
+static uint16_t w8FreeRam(const W8Ram &r) {
+  uint16_t p = r.heapEnd;
+  uint16_t n = 0U;
+  while ((p < r.sp) && (r.mem[p] == 0xA5U)) { p++; n++; }
+  return n;
+}
+static uint32_t w8Checksum(const W8Ram &r) {
+  uint32_t h = 2166136261UL;
+  for (size_t i = 0; i < sizeof(r.mem); i++) { h = (h ^ r.mem[i]) * 16777619UL; }
+  return h;
+}
+
+static void testW8StackHighWaterModel() {
+  const uint16_t HEAP = 0x1F44U;       // __heap_start of the production ELF (static SRAM 7,492 B)
+  const uint16_t SP0 = 0x21F8U;        // stack pointer inside setup()
+  static W8Ram r;
+  uint32_t rng = 0xC0FFEE08UL;
+
+  for (int boot = 0; boot < 3; boot++) {
+    // boot 0: SRAM full of 0x00, boot 1: 0xFF, boot 2: warm reset (keeps the previous run's stack garbage + old paint)
+    if (boot == 0) { std::memset(r.mem, 0x00, sizeof(r.mem)); }
+    if (boot == 1) { std::memset(r.mem, 0xFF, sizeof(r.mem)); }
+    r.heapEnd = HEAP;
+    r.sp = SP0;
+    if (boot != 2) { M52_REQUIRE(w8FreeRam(r) == 0U); }       // never painted -> reports 0 (fail-safe: Burn stays locked)
+    for (uint16_t i = SP0; i < 0x2200U; i++) { r.mem[i] = (uint8_t)(0x11U + i); }     // live frames of main()/setup()
+    const uint8_t staticProbe = r.mem[HEAP - 1U];
+    w8Paint(r);
+    M52_REQUIRE(r.mem[HEAP - 1U] == staticProbe);             // .data / .bss untouched
+    for (uint16_t i = SP0; i < 0x2200U; i++) { M52_REQUIRE(r.mem[i] == (uint8_t)(0x11U + i)); }   // live stack untouched
+    M52_REQUIRE(r.mem[HEAP] == 0xA5U && r.mem[SP0 - 65U] == 0xA5U);
+    M52_REQUIRE(r.mem[SP0 - 64U] != 0xA5U);                  // 64 B guard below the painter's SP stays unpainted
+    uint16_t last = w8FreeRam(r);
+    M52_REQUIRE(last == (uint16_t)(SP0 - 64U - HEAP));        // 628 B: fresh high-water mark on every boot
+    M52_REQUIRE(last <= (uint16_t)(SP0 - HEAP));              // <= upstream instantaneous value
+
+    uint16_t minSp = SP0;                                     // deepest stack pointer since boot
+    uint16_t minWritten = SP0;                                // lowest address the stack actually wrote
+    for (int step = 0; step < 5000; step++) {
+      rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+      // An excursion `depth` bytes deep; most are shallow, a few are deep, one in 4 leaves an unwritten hole
+      // (a local buffer that is allocated but only partly written).
+      uint16_t depth = (uint16_t)((rng >> 8) % 96U);
+      if (((rng >> 20) & 0x3FU) == 0U) { depth = (uint16_t)((rng >> 8) % 660U); }
+      const bool hole = (((rng >> 28) & 0x3U) == 0U) && (depth > 40U);
+      const uint16_t low = (uint16_t)(SP0 - depth);
+      for (uint16_t a = low; a < SP0; a++) {
+        if (hole && (a >= (uint16_t)(low + 8U)) && (a < (uint16_t)(low + 32U))) { continue; }
+        uint8_t b = (uint8_t)(rng >> ((a & 3U) * 8U));
+        if (b == 0xA5U) { b = 0x5AU; }                        // (a stack byte equal to the paint is the documented blind spot)
+        r.mem[a] = b;
+      }
+      if (low < minSp) { minSp = low; }
+      if (low < minWritten) { minWritten = low; }
+      // freeRam() is called from some depth between "now" and the deepest point of this excursion.
+      r.sp = (uint16_t)(SP0 - ((rng >> 4) % (uint32_t)(depth + 1U)));
+      const uint32_t before = w8Checksum(r);
+      const uint16_t fr = w8FreeRam(r);
+      M52_REQUIRE(w8Checksum(r) == before);                   // W8-I3: read only
+      M52_REQUIRE(fr <= last);                                // W8-I3: monotonic non-increasing
+      M52_REQUIRE(fr <= (uint16_t)(r.sp - HEAP));             // W8-I3: <= upstream instantaneous value at this point
+      M52_REQUIRE(fr <= (uint16_t)(minSp - HEAP));            // never above the true minimum free RAM
+      M52_REQUIRE(fr == (uint16_t)(((minWritten < (uint16_t)(SP0 - 64U)) ? minWritten : (uint16_t)(SP0 - 64U)) - HEAP));
+      last = fr;
+    }
+    M52_REQUIRE(last >= 32U && last < 150U);                  // the deep excursions really happened
+    // The heap growing (not used by this firmware) only lowers the report.
+    r.sp = SP0;
+    r.heapEnd = (uint16_t)(HEAP + 16U);
+    M52_REQUIRE(w8FreeRam(r) == (uint16_t)(last - 16U));
+    r.heapEnd = HEAP;
+  }
+  // Stack overflow down to the heap: reports 0 and never scans past the stack pointer.
+  r.heapEnd = HEAP;
+  r.sp = SP0;
+  w8Paint(r);
+  for (uint16_t a = HEAP; a < SP0; a++) { r.mem[a] = 0x77U; }
+  M52_REQUIRE(w8FreeRam(r) == 0U);
+  std::memset(r.mem, 0xA5, sizeof(r.mem));                    // pathological: everything looks painted
+  r.sp = (uint16_t)(HEAP + 10U);
+  M52_REQUIRE(w8FreeRam(r) == 10U);                           // bounded by SP
+  r.sp = HEAP;
+  M52_REQUIRE(w8FreeRam(r) == 0U);
+  r.sp = (uint16_t)(HEAP + 30U);                              // less than the 64 B guard free: nothing is painted
+  std::memset(r.mem, 0x00, sizeof(r.mem));
+  w8Paint(r);
+  M52_REQUIRE(w8FreeRam(r) == 0U);
+  for (size_t i = 0; i < sizeof(r.mem); i++) { M52_REQUIRE(r.mem[i] == 0x00U); }
+}
+
+static size_t w8CountInFirmwareDir(const std::string &needle, size_t *filesWithHit) {
+  const std::string dir = w8RepoRoot() + "speeduino-m52-adv/speeduino";
+  DIR *d = opendir(dir.c_str());
+  M52_REQUIRE(d != NULL);                                     // fail closed
+  size_t total = 0;
+  size_t files = 0;
+  size_t scanned = 0;
+  for (struct dirent *e = readdir(d); e != NULL; e = readdir(d)) {
+    const std::string name(e->d_name);
+    const size_t dot = name.rfind('.');
+    if (dot == std::string::npos) { continue; }
+    const std::string ext = name.substr(dot);
+    if ((ext != ".cpp") && (ext != ".h") && (ext != ".ino") && (ext != ".hpp") && (ext != ".c")) { continue; }
+    std::string raw;
+    M52_REQUIRE(readTextFile(dir + "/" + name, raw));
+    scanned++;
+    const size_t n = countOccurrences(stripCommentsAndWhitespace(raw), needle);
+    total += n;
+    if (n > 0U) { files++; }
+  }
+  closedir(d);
+  M52_REQUIRE(scanned > 50U);                                 // the real firmware tree, not an empty directory
+  if (filesWithHit != NULL) { *filesWithHit = files; }
+  return total;
+}
+
+static void testW8StackPaintSourceGuards() {
+  const std::string ino = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/speeduino.ino");
+  const std::string brd = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/board_avr2560.cpp");
+  const std::string hdr = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/board_avr2560.h");
+
+  // The paint is the very first statement of setup(): before initialiseAll() and before anything else can use the stack.
+  M52_REQUIRE(countOccurrences(ino,
+    "voidsetup(void){"
+    "#ifdefined(M52_ADV_FORK)&&defined(CORE_AVR)m52PaintFreeRam();#endif"
+    "currentStatus.initialisationComplete=false;initialiseAll();") == 1U);
+  M52_REQUIRE(countOccurrences(ino, "voidsetup(void)") == 1U);
+  // Exactly one call in the whole firmware (a second paint would reset the high-water mark): definition + prototype + call.
+  size_t files = 0;
+  M52_REQUIRE(w8CountInFirmwareDir("m52PaintFreeRam(", &files) == 3U && files == 3U);
+  M52_REQUIRE(countOccurrences(ino, "m52PaintFreeRam(") == 1U);
+  M52_REQUIRE(countOccurrences(brd, "m52PaintFreeRam(") == 1U);
+  M52_REQUIRE(countOccurrences(hdr, "m52PaintFreeRam(") == 1U);
+  M52_REQUIRE(countOccurrences(hdr,
+    "voidinitBoard(void);uint16_tfreeRam(void);#ifdefined(M52_ADV_FORK)voidm52PaintFreeRam(void);#endifvoiddoSystemReset(void);") == 1U);
+
+  // Painter + M52 freeRam() + untouched upstream freeRam() in the #else, exactly as mirrored by the model above.
+  const std::string m52Block =
+    "#ifdefined(M52_ADV_FORK)"
+    "#defineM52_STACK_PAINT0xA5U#defineM52_PAINT_GUARD64U"
+    "voidm52PaintFreeRam(void){externint__heap_start,*__brkval;uint8_tsreg=SREG;cli();"
+    "uint8_t*p=(uint8_t*)((__brkval==0)?(uintptr_t)&__heap_start:(uintptr_t)__brkval);"
+    "uint8_t*end=(uint8_t*)(uintptr_t)(SP-M52_PAINT_GUARD);"
+    "while(p<end){*p++=M52_STACK_PAINT;}SREG=sreg;}";
+  const std::string m52FreeRam =
+    "uint16_tfreeRam(void){externint__heap_start,*__brkval;"
+    "constuint8_t*p=(constuint8_t*)((__brkval==0)?(uintptr_t)&__heap_start:(uintptr_t)__brkval);"
+    "constuint8_t*top=(constuint8_t*)(uintptr_t)SP;uint16_tn=0U;"
+    "while((p<top)&&(*p==M52_STACK_PAINT)){p++;n++;}returnn;}";
+  const std::string upstreamFreeRam =
+    "uint16_tfreeRam(void){externint__heap_start,*__brkval;intcurrentVal;uint16_tv;"
+    "if(__brkval==0){currentVal=(int)&__heap_start;}else{currentVal=(int)__brkval;}return(uint16_t)&v-currentVal;}";
+  M52_REQUIRE(countOccurrences(brd, m52Block + m52FreeRam + "#else" + upstreamFreeRam + "#endifvoiddoSystemReset(void)") == 1U);
+  M52_REQUIRE(countOccurrences(brd, "uint16_tfreeRam(void)") == 2U);
+  // W8-T5: the M52 freeRam() is read-only - every pointer is const, the only '=' are the three initialisers and the
+  // "==" of the scan loop (no assignment through a pointer, no array store), and it never masks interrupts.
+  M52_REQUIRE(countOccurrences(m52FreeRam, "constuint8_t*") == 4U && countOccurrences(m52FreeRam, "uint8_t*") == 4U);
+  const size_t scanPos = m52FreeRam.find("while(");
+  M52_REQUIRE(scanPos != std::string::npos);
+  const std::string scanLoop = m52FreeRam.substr(scanPos);
+  M52_REQUIRE(scanLoop == "while((p<top)&&(*p==M52_STACK_PAINT)){p++;n++;}returnn;}");
+  M52_REQUIRE(countOccurrences(scanLoop, "=") == 2U && countOccurrences(scanLoop, "==") == 1U);
+  M52_REQUIRE(countOccurrences(m52FreeRam, "=") == 7U);                 // __brkval==0 (2), p=, top=, n=, *p== (2)
+  M52_REQUIRE(m52FreeRam.find("]=") == std::string::npos && m52FreeRam.find("cli()") == std::string::npos);
+  M52_REQUIRE(m52FreeRam.find("SREG") == std::string::npos);
+  // freeRam() keeps feeding the same LiveData bytes (Co-Pilot Burn lock reads this channel).
+  const std::string logger = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/logger.cpp");
+  M52_REQUIRE(countOccurrences(logger, "currentStatus.freeRAM=freeRam();") == 5U);
+}
+
+static void runW08HwInitSuite() {
+  testW8BuildFlagsAndSerial3();
+  std::cout << "[PASS] w08 W8-T1: [env:m52_pazi88_mega2560] -O2 (only), -Os unflagged, INJ 6 / IGN 3, M52_ADV_FORK, "
+               "M52_DISABLE_SERIAL3; both Serial3 strip guards intact.\n";
+  testW8BmwPnpPinMap();
+  std::cout << "[PASS] w08 W8-T2: BMW PnP (Pazi88) AVR pin map unchanged (inj 8,9,10,11,12,50; coils 40,38,52,48,36,34).\n";
+  testW8CoilIdlePreload();
+  std::cout << "[PASS] w08 W8-T3 (H1): coil idle level written before pinMode(OUTPUT) for the 6 coils, polarity == "
+               "coilNStopCharging (source guard + pin model; real edges only on the bench, W8-T9).\n";
+  testW8BlankEepromPinMap();
+  std::cout << "[PASS] w08 W8-T4 (H2): blank EEPROM -> setPinMapping(31) under M52_ADV_FORK, upstream (3) in #else, stored map honoured.\n";
+  testW8StackHighWaterModel();
+  testW8StackPaintSourceGuards();
+  std::cout << "[PASS] w08 W8-T5 (H3): m52PaintFreeRam() first statement of setup(), called once; freeRam() read-only "
+               "high-water mark, monotonic, <= instantaneous (host mirror, 15000 excursions); upstream freeRam() in #else.\n";
+}
+
 int main() {
   assert(sizeof(struct m52_adv_config_t) == 94);
   std::cout << "[PASS] sizeof(m52_adv_config_t) == " << sizeof(struct m52_adv_config_t)
@@ -4745,6 +5188,9 @@ int main() {
 
   // 14) w07_ego_delay_corrections: EGO open loop at high load, transport-delay holdoff after DFCO
   runW07EgoSuite();
+
+  // 15) w08_pazi88_hw_init_sram: coil idle preload, blank-EEPROM BMW PnP map, stack high-water freeRam()
+  runW08HwInitSuite();
 
   std::cout << "\nALL v3 TESTS PASSED SUCCESSFULLY!\n";
   return 0;

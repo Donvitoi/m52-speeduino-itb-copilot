@@ -183,7 +183,11 @@ void initialiseAll(void)
     {
       //First time running on this board
       resetConfigPages();
+#if defined(M52_ADV_FORK)
+      setPinMapping(31); //M52 fork: force BMW PnP (Pazi88 MS41) on a blank EEPROM - the only supported board
+#else
       setPinMapping(3); //Force board to v0.4
+#endif
     }
     else { setPinMapping(configPage2.pinMapping); }
 
@@ -2833,6 +2837,17 @@ void setPinMapping(byte boardID)
 
   if(ignitionOutputControl == OUTPUT_CONTROL_DIRECT)
   {
+#if defined(M52_ADV_FORK)
+    // M52: pre-load the idle (non-charging) level into PORT before the pin becomes an output, so an inverted
+    // ("Going High") coil driver never sees a LOW (= charging) glitch at power-on/reset -> no stray dwell/spark.
+    const uint8_t m52CoilIdle = (configPage4.IgInv == GOING_HIGH) ? HIGH : LOW;
+    digitalWrite(pinCoil1, m52CoilIdle);
+    digitalWrite(pinCoil2, m52CoilIdle);
+    digitalWrite(pinCoil3, m52CoilIdle);
+    digitalWrite(pinCoil4, m52CoilIdle);
+    digitalWrite(pinCoil5, m52CoilIdle);
+    digitalWrite(pinCoil6, m52CoilIdle);
+#endif
     pinMode(pinCoil1, OUTPUT);
     pinMode(pinCoil2, OUTPUT);
     pinMode(pinCoil3, OUTPUT);
