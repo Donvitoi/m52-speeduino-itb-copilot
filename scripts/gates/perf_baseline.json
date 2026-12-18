@@ -1,0 +1,27 @@
+{
+  "mcu": "atmega2560",
+  "f_cpu_hz": 16000000,
+  "env": "m52_pazi88_mega2560_sim_unittest",
+  "max_regression_pct": 15.0,
+  "policy_note": "Caps set just above verified v3 baseline (m52ApplyXTau=573us due to 32-bit AVR software divisions). Tighten hard_max_us_per_call after bit-shift/div100 optimization sprint. Baseline re-anchored at production flags (-O2, M52_ADV_FORK, 6/3 ch) in Wave 10; previous numbers were -O3 -funroll-loops.",
+  "hard_max_us_per_call": {
+    "m52ProcessTPS": 70.0,
+    "m52CalcITBLoad": 260.0,
+    "m52CalcChargeTemp": 220.0,
+    "m52ApplyXTau": 650.0,
+    "m52FullLoopHook": 1100.0,
+    "m52XTauFuelHook": 660.0,
+    "m52XTauFuelHook_dry": 450.0,
+    "m52XTauFuelHook_dt0": 660.0
+  },
+  "baseline_us_per_call": {
+    "m52ProcessTPS": 56.08,
+    "m52CalcITBLoad": 156.0,
+    "m52CalcChargeTemp": 200.52,
+    "m52ApplyXTau": 589.88,
+    "m52FullLoopHook": 913.32,
+    "m52XTauFuelHook": 591.88,
+    "m52XTauFuelHook_dry": 275.36,
+    "m52XTauFuelHook_dt0": 492.8
+  }
+}

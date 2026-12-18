@@ -32,7 +32,11 @@ byte checkRevLimit(void)
 #if defined(M52_ADV_FORK)
       uint16_t hardLimRpm = (uint16_t)configPage4.HardRevLim * 100U;
       uint16_t effSoftLimRpm = m52GetEffectiveSoftRevLim(M52_CFG, (uint16_t)configPage4.SoftRevLim * 100U);
-      if ( m52EvalHardRevCut(M52_CFG, currentStatus.RPM, hardLimRpm) || ((configPage4.SoftLimMax > 0U) && (softLimitTime >= configPage4.SoftLimMax) && (currentStatus.RPM >= effSoftLimRpm)) )
+      const bool m52Hyst  = m52RevHystEnabled(M52_CFG);
+      const bool m52Latch = m52EvalHardRevCut(M52_CFG, currentStatus.RPM, hardLimRpm);   // bypass: only clears latch/flag
+      if ( m52Hyst
+             ? ( m52Latch || ((configPage4.SoftLimMax > 0U) && (softLimitTime >= configPage4.SoftLimMax) && (currentStatus.RPM >= effSoftLimRpm)) )
+             : ( (currentStatus.RPMdiv100 >= configPage4.HardRevLim) || ((softLimitTime > configPage4.SoftLimMax) && (currentStatus.RPMdiv100 >= configPage4.SoftRevLim)) ) )
 #else
       if ( (currentStatus.RPMdiv100 >= configPage4.HardRevLim) || ((softLimitTime > configPage4.SoftLimMax) && (currentStatus.RPMdiv100 >= configPage4.SoftRevLim)) )
 #endif
@@ -46,7 +50,9 @@ byte checkRevLimit(void)
     {
       currentLimitRPM = (int16_t)(table2D_getValue(&coolantProtectTable, currentStatus.coolant + CALIBRATION_TEMPERATURE_OFFSET));
 #if defined(M52_ADV_FORK)
-      if(m52EvalHardRevCut(M52_CFG, currentStatus.RPM, (uint16_t)currentLimitRPM * 100U))
+      const bool m52Hyst  = m52RevHystEnabled(M52_CFG);
+      const bool m52Latch = m52EvalHardRevCut(M52_CFG, currentStatus.RPM, (uint16_t)((uint16_t)currentLimitRPM * 100U));
+      if ( m52Hyst ? m52Latch : (currentStatus.RPMdiv100 > currentLimitRPM) )
 #else
       if(currentStatus.RPMdiv100 > currentLimitRPM)
 #endif

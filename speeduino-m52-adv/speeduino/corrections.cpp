@@ -28,6 +28,9 @@ There are 2 top level functions that call more detailed corrections for Fuel and
 #include "speeduino.h"
 #include "timers.h"
 #include "maths.h"
+#if defined(M52_ADV_FORK)
+#include <SimplyAtomic.h>   // atomic read of volatile ignitionCount (same idiom as sensors.cpp/decoders.cpp)
+#endif
 #include "sensors.h"
 #include "src/PID_v1/PID_v1.h"
 
@@ -490,7 +493,7 @@ byte correctionIATDensity(void)
 {
   byte IATValue = 100;
 #if defined(M52_ADV_FORK)
-  uint8_t m52LoadPct = (currentStatus.fuelLoad > 100) ? 100U : (uint8_t)((currentStatus.fuelLoad < 0) ? 0 : currentStatus.fuelLoad);
+  uint8_t m52LoadPct = m52ChargeTempLoadPct(m52UseItbForFuel(M52_CFG), currentStatus.fuelLoad, currentStatus.MAP, currentStatus.baro);
   int16_t effChargeTemp = m52CalcChargeTemp(M52_CFG, currentStatus.IAT, currentStatus.coolant, currentStatus.RPM, m52LoadPct);
   IATValue = table2D_getValue(&IATDensityCorrectionTable, effChargeTemp + CALIBRATION_TEMPERATURE_OFFSET);
 #else
@@ -636,11 +639,23 @@ PID (Best suited to wideband sensors):
 byte correctionAFRClosedLoop(void)
 {
   byte AFRValue = 100U;
+#if defined(M52_ADV_FORK)
+  const uint8_t m52EgoLoad = m52ChargeTempLoadPct(m52UseItbForFuel(M52_CFG), currentStatus.fuelLoad, currentStatus.MAP, currentStatus.baro);
+  const bool m52EgoHiLoad = m52EgoHighLoadInhibit(M52_CFG, m52EgoLoad);
+#endif
 
   if((configPage6.egoType > 0) && (BIT_CHECK(currentStatus.status1, BIT_STATUS1_DFCO) != 1  ) ) //egoType of 0 means no O2 sensor. If DFCO is active do not run the ego controllers to prevent iterator wind-up.
   {
     AFRValue = currentStatus.egoCorrection; //Need to record this here, just to make sure the correction stays 'on' even if the nextCycle count isn't ready
-    
+#if defined(M52_ADV_FORK)
+    if (m52EgoHiLoad)
+    {
+      AFRValue = 100U;                                 // E1: open loop at high load (PID not computed -> I frozen)
+      (void)m52EgoHoldoff(M52_CFG, millis());
+      ATOMIC() { AFRnextCycle = ignitionCount; }       // E5: keep the ignition gate armed (reopens right after)
+    }
+    else
+#endif
     if(((uint16_t)(ignitionCount - AFRnextCycle)) < UINT16_HALF_RANGE) //Check whether ignitionCount has exceeded AFRnextCycle. This method prevents any issues when AFRnextCycle overflows but these variables cannot be more than UINT16_HALF_RANGE apart
     {
       AFRnextCycle = ignitionCount + configPage6.egoCount; //Set the target ignition event for the next calculation
@@ -697,9 +712,24 @@ byte correctionAFRClosedLoop(void)
         }
         else { AFRValue = 100; } // Occurs if the egoAlgorithm is set to 0 (No Correction)
       } //Multi variable check 
-      else { AFRValue = 100; } // If multivariable check fails disable correction
+      else
+      {
+#if defined(M52_ADV_FORK)
+        (void)m52EgoHoldoff(M52_CFG, millis());        // E2 (AFRnextCycle already advanced above)
+#endif
+        AFRValue = 100; // If multivariable check fails disable correction
+      }
     } //Ignition count check
   } //egoType
+#if defined(M52_ADV_FORK)
+  else
+  {
+    if (m52EgoHoldoff(M52_CFG, millis()))              // E2: DFCO -> wait one transport delay after exit
+    {
+      ATOMIC() { AFRnextCycle = ignitionCount; }       // E5: only with the module active (bypass stays upstream)
+    }
+  }
+#endif
 
   //Final check to ensure within authority range (This can be needed if the user has lowered the authority limit)
   if(AFRValue < (100U - configPage6.egoLimit)) {AFRValue = (100U - configPage6.egoLimit); }
@@ -859,7 +889,8 @@ int8_t correctionSoftRevLimit(int8_t advance)
   uint16_t effSoftLimRpm = m52GetEffectiveSoftRevLim(M52_CFG, (uint16_t)configPage4.SoftRevLim * 100U);
   if (softProtEnabled)
   {
-    if (currentStatus.RPM >= effSoftLimRpm) //Fine 10 RPM Softcut limit (e.g., 6650 RPM)
+    if ( m52RevHystEnabled(M52_CFG) ? (currentStatus.RPM >= effSoftLimRpm)                       //Fine 10 RPM Softcut limit (e.g., 6650 RPM)
+                                    : (currentStatus.RPMdiv100 >= configPage4.SoftRevLim) )      //bypass: upstream literal (rounded RPMdiv100)
 #else
   if (configPage6.engineProtectType == PROTECT_CUT_IGN || configPage6.engineProtectType == PROTECT_CUT_BOTH) 
   {

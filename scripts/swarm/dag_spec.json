@@ -1,0 +1,36 @@
+{
+  "watch": {
+    "grace": 180,
+    "finish_grace": 600
+  },
+  "waves": [
+    {
+      "name": "m52_firmware_pipeline",
+      "items": [
+        "xtau_dfco_hook"
+      ],
+      "stages": "spec:architect -> code:avr-coder -> precheck:triage -> gates:gate-runner -> sil:sil-eng -> redteam:red-team:verify",
+      "stage_priority": {
+        "redteam": 10,
+        "sil": 9,
+        "gates": 8,
+        "precheck": 7,
+        "code": 5,
+        "spec": 4
+      },
+      "stage_gate": {
+        "precheck": "python3 scripts/gates/gate1_avr_memory.py --skip-build",
+        "gates": "python3 scripts/gates/gate1_avr_memory.py && python3 scripts/gates/gate4_simavr_cycles.py",
+        "sil": "python3 scripts/gates/gate2_ini_struct_sync.py && python3 scripts/gates/gate3_sil_replay.py"
+      },
+      "stage_description": {
+        "spec": "Atue como Arquiteto (Opus 5.5). Escreva a spec de ponto fixo em docs/specs/{item}.md cobrindo matematica inteira, offsets configPage/.ini, impacto de SRAM e todos os casos de borda (tip-in, DFCO, 0% TPS, WOT, rev cut, EEPROM 0x00/0xFF). Nao edite codigo C++.",
+        "code": "Atue como Implementador AVR (Gemini Neon Next). Implemente {item} estritamente conforme docs/specs/{item}.md e .agents/rules/avr-constraints.md. Mantenha firmware/m52_advanced.* sincronizado com speeduino-m52-adv/speeduino/m52_advanced.*. Zero float/malloc/String.",
+        "precheck": "Atue como Triagem Rapida (Gemini Hydrogen). Verifique sintaxe, espelhamento de arquivos e .agents/rules/avr-constraints.md no diff de {item}. Finalize com swarmctl done para disparar o gate estatico.",
+        "gates": "Atue como Executor de Hard Gates (Gemini Pro Next). Valide compilacao ATmega2560, SRAM/Flash (Gate 1) e ciclos simavr (Gate 4) para {item}. Se qualquer gate falhar, reporte o erro exato ao avr-coder via swarmctl reject --upstream code:{item}.",
+        "sil": "Atue como Engenheiro de SIL (Claude Fable 5.2). Atualize/adicione testes unitarios C++ (UBSan), testes Co-Pilot e valide replay SIL nos datalogs reais .mlg + integridade structs<->.ini para {item}. Finalize com swarmctl done para rodar Gates 2 e 3.",
+        "redteam": "Atue como Auditor Red Team (Gemini 4 Neon). Carregue .agents/skills/embedded-red-team/SKILL.md e audite o git diff completo de {item} buscando overflow 8/16-bit, div/0, race em ISR, hooks inalcancaveis ou quebra de fail-safe. Se encontrar qualquer falha critica/alta, execute swarmctl reject redteam:{item} --upstream code:{item} --reason '<arquivo:linha - prova>'. Nunca aprove codigo com defeito."
+      }
+    }
+  ]
+}

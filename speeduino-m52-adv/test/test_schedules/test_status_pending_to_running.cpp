@@ -136,7 +136,7 @@ void test_status_pending_to_running_ign5(void)
 
 void test_status_pending_to_running_ign6(void)
 {
-#if INJ_CHANNELS >= 6
+#if IGN_CHANNELS >= 6
     initialiseSchedulers();
     ignitionSchedule6.pStartCallback = emptyCallback;
     ignitionSchedule6.pEndCallback = emptyCallback;
@@ -148,7 +148,7 @@ void test_status_pending_to_running_ign6(void)
 
 void test_status_pending_to_running_ign7(void)
 {
-#if INJ_CHANNELS >= 7
+#if IGN_CHANNELS >= 7
     initialiseSchedulers();
     ignitionSchedule7.pStartCallback = emptyCallback;
     ignitionSchedule7.pEndCallback = emptyCallback;
@@ -160,7 +160,7 @@ void test_status_pending_to_running_ign7(void)
 
 void test_status_pending_to_running_ign8(void)
 {
-#if INJ_CHANNELS >= 8
+#if IGN_CHANNELS >= 8
     initialiseSchedulers();
     ignitionSchedule8.pStartCallback = emptyCallback;
     ignitionSchedule8.pEndCallback = emptyCallback;

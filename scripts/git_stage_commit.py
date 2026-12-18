@@ -13,8 +13,12 @@ import sys
 from pathlib import Path
 from typing import Iterable, List
 
-from dulwich import porcelain
-from dulwich.repo import Repo
+try:
+    from dulwich import porcelain
+    from dulwich.repo import Repo
+except ImportError:  # pragma: no cover - optional when importing scanner only
+    porcelain = None  # type: ignore[assignment]
+    Repo = None  # type: ignore[assignment]
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 AUTHOR = b"Vito Ialongo <vitoialongo@gmail.com>"
@@ -47,12 +51,18 @@ DENY_SUFFIXES = (
     ".pyc",
     ".pyo",
 )
+ALLOWLISTED_IDENTIFIERS = {
+    b"m52_pazi88_mega2560_sim_unittest",
+    b"m52_pazi88_stm32f407_future",
+}
 SECRET_PATTERNS = [
     re.compile(rb"m52_[A-Za-z0-9_-]{24,}"),
     re.compile(rb"tskey-auth-[A-Za-z0-9_-]+"),
     re.compile(rb"ghp_[A-Za-z0-9]{20,}"),
     re.compile(rb"github_pat_[A-Za-z0-9_]{20,}"),
     re.compile(rb"gho_[A-Za-z0-9]{20,}"),
+    re.compile(rb"AIza[0-9A-Za-z_-]{35}"),
+    re.compile(rb"\bsk-[A-Za-z0-9_-]{20,}"),
     re.compile(rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
 ]
 
@@ -81,7 +91,9 @@ def _scan_for_secrets(rel_path: str, abs_path: Path) -> None:
     if b"\x00" in data[:4096]:
         return
     for pat in SECRET_PATTERNS:
-        if pat.search(data):
+        for m in pat.finditer(data):
+            if m.group(0) in ALLOWLISTED_IDENTIFIERS:
+                continue
             raise RuntimeError(f"Zero Trust block: potential secret detected in '{rel_path}'")
 
 
@@ -98,7 +110,13 @@ def _collect_trackable_files() -> List[str]:
     return files
 
 
+def _require_dulwich() -> None:
+    if porcelain is None or Repo is None:
+        raise RuntimeError("dulwich is required for git_stage_commit repository operations")
+
+
 def cmd_init() -> int:
+    _require_dulwich()
     if not (ROOT_DIR / ".git").exists():
         repo = Repo.init(str(ROOT_DIR))
         cfg = repo.get_config()
@@ -113,6 +131,7 @@ def cmd_init() -> int:
 
 
 def cmd_commit(message: str, paths: Iterable[str] | None = None) -> int:
+    _require_dulwich()
     if not (ROOT_DIR / ".git").exists():
         cmd_init()
     repo = Repo(str(ROOT_DIR))
@@ -140,6 +159,7 @@ def cmd_commit(message: str, paths: Iterable[str] | None = None) -> int:
 
 
 def cmd_status() -> int:
+    _require_dulwich()
     repo = Repo(str(ROOT_DIR))
     st = porcelain.status(repo)
     print("Staged:", st.staged)
@@ -149,6 +169,7 @@ def cmd_status() -> int:
 
 
 def cmd_log(max_entries: int = 10) -> int:
+    _require_dulwich()
     repo = Repo(str(ROOT_DIR))
     if b"HEAD" not in repo.refs or repo.refs[b"HEAD"] not in repo.object_store:
         print("(no commits yet)")
@@ -162,6 +183,7 @@ def cmd_log(max_entries: int = 10) -> int:
 
 
 def cmd_push(remote: str = "origin", branch: str = "main") -> int:
+    _require_dulwich()
     repo = Repo(str(ROOT_DIR))
     cfg = repo.get_config()
     url = cfg.get((b"remote", remote.encode("utf-8")), b"url").decode("utf-8")
