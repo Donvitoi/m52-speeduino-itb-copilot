@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="ISO-8859-1"?>
 <msq xmlns="http://www.msefi.com/:msq">
 <bibliography author="TunerStudio MS 3.3.01 - EFI Analytics, Inc." tuneComment="" writeDate="Sun Dec 13 21:18:10 BRST 2026"/>
-<versionInfo fileFormat="5.0" firmwareInfo="Speeduino+2025.01.6" nPages="15" signature="speeduino 202501"/>
+<versionInfo fileFormat="5.0" firmwareInfo="Speeduino+2025.01.7+M52v3" nPages="15" signature="speeduino 202501"/>
 <page>
 <pcVariable name="tsCanId">"CAN ID 0"</pcVariable>
 <pcVariable digits="0" name="rpmhigh" units="rpm">8000.0</pcVariable>
@@ -549,7 +549,7 @@
 <constant digits="0" name="baroMax" units="kpa">121.0</constant>
 <constant digits="0" name="EMAPMin" units="kpa">10.0</constant>
 <constant digits="0" name="EMAPMax" units="kpa">118.0</constant>
-<constant name="fanWhenOff">"Yes"</constant>
+<constant name="fanWhenOff">"No"</constant>
 <constant name="fanWhenCranking">"No"</constant>
 <constant name="useDwellMap">"No"</constant>
 <constant name="fanEnable">"Off"</constant>
@@ -587,7 +587,7 @@
       </constant>
 <constant name="CTPSPin">"Board Default"</constant>
 <constant name="CTPSPolarity">"Inverted"</constant>
-<constant name="CTPSEnabled">"On"</constant>
+<constant name="CTPSEnabled">"Off"</constant>
 <constant name="idleAdvEnabled">"Switched"</constant>
 <constant name="idleAdvAlgorithm">"TPS"</constant>
 <constant name="idleAdvDelay">"1.0"</constant>
@@ -601,7 +601,7 @@
       </constant>
 <constant digits="1" name="idleTaperTime" units="S">15.9</constant>
 <constant digits="1" name="dfcoDelay" units="S">2.0</constant>
-<constant digits="0" name="dfcoMinCLT" units="C">30.0</constant>
+<constant digits="0" name="dfcoMinCLT" units="C">55.0</constant>
 <constant name="vssMode">"Off"</constant>
 <constant name="vssPin">"3"</constant>
 <constant digits="0" name="vssPulsesPerKm" units="pulses">65535.0</constant>
@@ -644,7 +644,7 @@
          157.0 177.0 170.0 145.0 129.0 120.0 116.0 108.0 101.0 100.0 106.0 113.0 123.0 124.0 157.0 108.0 
          161.0 171.0 171.0 167.0 170.0 156.0 158.0 159.0 167.0 181.0 181.0 186.0 197.0 200.0 231.0 140.0 
          112.0 152.0 157.0 161.0 166.0 165.0 172.0 206.0 214.0 210.0 207.0 205.0 196.0 199.0 190.0 112.0 
-         107.0 107.0 107.0 107.0 107.0 107.0 107.0 126.0 126.0 126.0 126.0 126.0 126.0 126.0 108.0 108.0 
+         107.0 152.0 157.0 161.0 166.0 165.0 172.0 206.0 214.0 210.0 207.0 205.0 196.0 199.0 190.0 108.0 
       </constant>
 <constant cols="1" digits="0" name="rpmBins" rows="16" units="RPM">
          400.0 
@@ -755,7 +755,7 @@
 <constant name="trigPatternSec">"Poll level"</constant>
 <constant name="PollLevelPol">"High"</constant>
 <constant digits="0" name="bootloaderCaps" units="level">0.0</constant>
-<constant name="resetControl">"Serial Command"</constant>
+<constant name="resetControl">"Prevent When Running"</constant>
 <constant name="resetControlPin">"Board Default"</constant>
 <constant digits="0" name="SkipCycles" units="cycles">0.0</constant>
 <constant name="boostType">"Closed Loop"</constant>
@@ -996,23 +996,23 @@
 <constant digits="0" name="egoKI" units="%">50.0</constant>
 <constant digits="0" name="egoKD" units="%">1.0</constant>
 <constant digits="0" name="egoTemp" units="C">70.0</constant>
-<constant digits="0" name="egoCount">6.0</constant>
+<constant digits="0" name="egoCount">8.0</constant>
 <constant name="vvtMode">"On/Off"</constant>
 <constant name="vvtLoadSource">"MAP"</constant>
 <constant name="vvtPWMdir">"Advance"</constant>
 <constant name="vvtCLUseHold">"No"</constant>
 <constant name="vvtCLAlterFuelTiming">"No"</constant>
 <constant name="boostCutEnabled">"Off"</constant>
-<constant digits="0" name="egoLimit">16.0</constant>
-<constant digits="1" name="ego_min_afr" units="AFR">9.0</constant>
-<constant digits="3" name="ego_min_lambda" units="Lambda">0.6122449</constant>
-<constant digits="1" name="ego_max_afr" units="AFR">19.0</constant>
-<constant digits="3" name="ego_max_lambda" units="Lambda">1.292517</constant>
+<constant digits="0" name="egoLimit">10.0</constant>
+<constant digits="1" name="ego_min_afr" units="AFR">10.2</constant>
+<constant digits="3" name="ego_min_lambda" units="Lambda">0.6938776</constant>
+<constant digits="1" name="ego_max_afr" units="AFR">16.5</constant>
+<constant digits="3" name="ego_max_lambda" units="Lambda">1.122449</constant>
 <constant digits="0" name="ego_sdelay" units="sec">40.0</constant>
-<constant digits="0" name="egoRPM" units="rpm">400.0</constant>
-<constant digits="1" name="egoTPSMax" units="%">100.0</constant>
+<constant digits="0" name="egoRPM" units="rpm">1000.0</constant>
+<constant digits="1" name="egoTPSMax" units="%">70.0</constant>
 <constant name="vvt1Pin">"Board Default"</constant>
-<constant name="useExtBaro">"No"</constant>
+<constant name="useExtBaro">"Yes"</constant>
 <constant name="boostMode">"Full"</constant>
 <constant name="boostPin">"Board Default"</constant>
 <constant name="tachoMode">"Match Dwell"</constant>
@@ -1156,8 +1156,8 @@
 <constant name="fanInv">"No"</constant>
 <constant name="fanUnused">"Off"</constant>
 <constant name="fanPin">"Board Default"</constant>
-<constant digits="0" name="fanSP" units="C">75.0</constant>
-<constant digits="0" name="fanHyster" units="C">2.0</constant>
+<constant digits="0" name="fanSP" units="C">93.0</constant>
+<constant digits="0" name="fanHyster" units="C">4.0</constant>
 <constant digits="0" name="fanFreq" units="Hz">6.0</constant>
 <constant cols="1" digits="0" name="fanPWMBins" rows="4" units="C">
          60.0 
@@ -2443,10 +2443,10 @@
 7000.0
 </constant>
   <constant cols="1" digits="1" name="itbSwitchTps" rows="6" units="%">
- 4.0
-6.0
-9.0
-14.0
+ 8.0
+10.0
+13.0
+16.5
 20.0
 27.0
 </constant>

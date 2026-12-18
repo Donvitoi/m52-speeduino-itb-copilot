@@ -97,6 +97,35 @@ void initBoard(void)
   Returns how much free dynamic memory exists (between heap and stack)
   This function is one big MISRA violation. MISRA advisories forbid directly poking at memory addresses, however there is no other way of determining heap size on embedded systems.
 */
+#if defined(M52_ADV_FORK)
+#define M52_STACK_PAINT   0xA5U
+#define M52_PAINT_GUARD   64U     // bytes kept unpainted below the painter's own stack pointer
+
+/* M52: fill the gap between heap end and the current stack pointer with a known pattern.
+   Called once at the very start of setup(), interrupts masked so no ISR frame is overwritten. */
+void m52PaintFreeRam(void)
+{
+    extern int __heap_start, *__brkval;
+    uint8_t sreg = SREG;
+    cli();
+    uint8_t *p   = (uint8_t *)((__brkval == 0) ? (uintptr_t)&__heap_start : (uintptr_t)__brkval);
+    uint8_t *end = (uint8_t *)(uintptr_t)(SP - M52_PAINT_GUARD);
+    while (p < end) { *p++ = M52_STACK_PAINT; }
+    SREG = sreg;
+}
+
+/* M52: returns the MINIMUM free RAM since boot (bytes of the painted gap never touched by the stack).
+   Conservative lower bound: excludes the 64 B paint guard. */
+uint16_t freeRam(void)
+{
+    extern int __heap_start, *__brkval;
+    const uint8_t *p   = (const uint8_t *)((__brkval == 0) ? (uintptr_t)&__heap_start : (uintptr_t)__brkval);
+    const uint8_t *top = (const uint8_t *)(uintptr_t)SP;
+    uint16_t n = 0U;
+    while ((p < top) && (*p == M52_STACK_PAINT)) { p++; n++; }
+    return n;
+}
+#else
 uint16_t freeRam(void)
 {
     extern int __heap_start, *__brkval;
@@ -111,6 +140,7 @@ uint16_t freeRam(void)
     /* cppcheck-suppress misra-c2012-11.4 ; DEVIATION(D3) */
     return (uint16_t) &v - currentVal; //cppcheck-suppress misra-c2012-11.4
 }
+#endif
 
 void doSystemReset(void) { return; }
 void jumpToBootloader(void) { return; }

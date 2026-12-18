@@ -1,0 +1,36 @@
+{
+  "mcu": "atmega2560",
+  "env": "m52_pazi88_mega2560",
+  "total_sram_bytes": 8192,
+  "usable_flash_bytes": 253952,
+  "baseline": {
+    "sram_bytes": 7492,
+    "free_sram_bytes": 700,
+    "flash_bytes": 215078,
+    "m52_state_bytes": 22,
+    "hex_sha256": "d3cfbf5e325915aeb7cc084829d61171540a64648f1e932fb2b7640111551ba1"
+  },
+  "limits": {
+    "policy_note": "Stock Speeduino 202501.7 megaatmega2560-6-3 already uses 7639 B SRAM (553 B free). Fork M52 v3 has 702 B free (+149 B over stock). Hard gate blocks any SRAM regression > +30 B (min 672 B free) and warns on > +8 B. Switch min_free_sram_bytes to 1024 or 1536 if an SRAM-reclaim sprint is executed.",
+    "max_sram_bytes": 7520,
+    "min_free_sram_bytes": 672,
+    "warn_sram_delta_bytes": 8,
+    "max_flash_bytes": 228556,
+    "max_m52_state_bytes": 32
+  },
+  "top_sram_symbols": {
+    "toothHistory": 508,
+    "ignitionTable2": 327,
+    "ignitionTable": 327,
+    "fuelTable2": 327,
+    "fuelTable": 327,
+    "afrTable": 327,
+    "_ZL13serialPayload.lto_priv.156": 264,
+    "currentStatus": 202,
+    "configPage9": 192,
+    "configPage10": 192,
+    "configPage15": 176,
+    "Serial": 157,
+    "m52State": 22
+  }
+}

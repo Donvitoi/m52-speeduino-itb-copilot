@@ -1,12 +1,61 @@
-# BMW E36 328i M52B28 ITB — Speeduino 202501.7 M52 v3 Firmware & Virtual Tuner Co-Pilot v5
+# BMW E36 328i M52B28 ITB — Speeduino 202501.7 M52 v3 Firmware & Virtual Tuner Co-Pilot v6.2
 
-Repositório completo e autocontido do projeto de engenharia de injeção eletrônica para **BMW E36 328i (1996) M52B28 aspirado com ITBs de E46 M3 (S54B32)** rodando em **Etanol** com **escape catalisado**, baseado em **Pazi88 Speeduino v0.4.3 for MS41 rev 1.3 (ATmega2560, Wasted COP 6+3)**.
+Repositório completo, auditado e autocontido de engenharia de injeção eletrônica para **BMW E36 328i (1996) M52B28 aspirado com ITBs de E46 M3 (S54B32)** rodando em **Etanol** com **escape catalisado**, baseado em **Pazi88 Speeduino v0.4.3 for MS41 rev 1.3 (ATmega2560, Wasted COP 6+3)**.
 
-> **Para continuidade em outro ambiente agêntico:** leia primeiro [`AGENT_CONTINUATION_HANDOFF.md`](AGENT_CONTINUATION_HANDOFF.md) e [`CHANGELOG_AND_ITERATIONS.md`](CHANGELOG_AND_ITERATIONS.md).
+> ### 🚀 Vai atualizar a ECU ou acertar o carro em outro PC/Mac?
+> **Comece direto pelo guia simplificado (sem jargões e passo a passo):**  
+> 👉 **[`docs/GUIA_SIMPLES_FLASH_E_ACERTO.md`](docs/GUIA_SIMPLES_FLASH_E_ACERTO.md)**
+>
+> - **Checklist técnico completo KOEO (referência de bancada/oficina):** [`docs/KOEO_ZERO_STIM_CHECKLIST.md`](docs/KOEO_ZERO_STIM_CHECKLIST.md)
+> - **Continuidade em ambiente agêntico:** [`AGENT_CONTINUATION_HANDOFF.md`](AGENT_CONTINUATION_HANDOFF.md) e [`CHANGELOG_AND_ITERATIONS.md`](CHANGELOG_AND_ITERATIONS.md)
 
 ---
 
-## 1. Especificação do Veículo e Hardware
+## 1. Arquivos Prontos para Download (`dist/`)
+
+Todos os artefatos abaixo foram verificados nos **4 Hard Gates** (compilação AVR `-O2`, ABI `Page 15`/INI/MSQ, C++ UBSan + suítes Co-Pilot/Chaos + replay SIL em 5 `.mlg` reais, e simulação em silício ATmega2560 `simavr`):
+
+| Artefato | Caminho | Detalhe / Verificação |
+| :--- | :--- | :--- |
+| **Firmware `.hex` único** | [`dist/speeduino_m52_202501.7_pazi88.hex`](dist/speeduino_m52_202501.7_pazi88.hex) | `SHA-256: d3cfbf5e325915aeb7cc084829d61171540a64648f1e932fb2b7640111551ba1` |
+| **Definição TunerStudio** | [`dist/speeduino_m52_adv.ini`](dist/speeduino_m52_adv.ini) | `signature = "speeduino 202501"`, `ochBlockSize = 134`, 4 canais M52 (`130..133`) |
+| **Mapa Inicial (Stage A)** | [`dist/M52_StageA_ReadyToRun.msq`](dist/M52_StageA_ReadyToRun.msq) | Mapa endurecido para 1ª partida segura (sem picos VE, `dfcoMinCLT=55°C`, `Fuel Only`) |
+| **Mapa ITB (Stage B)** | [`dist/M52_StageB_ITB_Blended.msq`](dist/M52_StageB_ITB_Blended.msq) | Ativa `ITB Load Blended` + `Non-Linear TPS` (carregar somente após validar Stage A) |
+| **Manifesto SHA-256** | [`dist/RELEASE_SHA256.txt`](dist/RELEASE_SHA256.txt) | Hashes canônicos dos 7 artefatos de release |
+
+- **Uso de Memória ATmega2560 (`-O2`, `-DM52_DISABLE_SERIAL3=1`):**
+  - **Flash (Program):** `215.078 / 253.952 B` (**`84,7%`**)
+  - **SRAM Estática (Data):** `7.492 / 8.192 B` (**`91,5%`** → **`700 B` livres**; teto de política `<= 7.520 B`, `m52State = 22 B`, pilha `M52_STACK = 95 B` medida em `simavr`)
+
+---
+
+## 2. Como Rodar o Co-Pilot v6.2 em Qualquer PC / Mac / Linux
+
+Requisito único: **Python 3.10+** instalado.
+
+### Windows
+1. Baixe o repositório (**`<> Code` → `Download ZIP`** e extraia, ou `git clone`).
+2. Dê **duplo clique em [`start_copilot.bat`](start_copilot.bat)**.
+   - Na 1ª execução ele cria `.venv`, instala [`requirements.txt`](requirements.txt) e abre **`http://127.0.0.1:8080`** automaticamente.
+
+### macOS e Linux
+```bash
+git clone https://github.com/Donvitoi/m52-speeduino-itb-copilot.git
+cd m52-speeduino-itb-copilot
+./start_copilot.command
+```
+*(No macOS também funciona dando duplo clique em `start_copilot.command` — usa `caffeinate` para evitar hibernação durante o acerto.)*
+
+### Destaques do Co-Pilot v6.2
+- **Início seguro em Modo Monitor (`Auto-Tuner OFF`):** conectar na ECU nunca altera mapas automaticamente até você ligar o Auto-Tuner e selecionar o escopo de tabelas.
+- **Metodologia profissional HP Academy (7 etapas sequenciais):** KOEO → Aquecimento WUE → Marcha Lenta Malha Aberta → Mapa VE & ITB Switchpoint (Malha Aberta) → Malha Fechada Wideband (PID EGO + Delay) → Transientes X-Tau & DFCO → VANOS, Ignição & WOT → Auditoria Global & Burn Manual.
+- **Cobertura Total da Região + Auditor de Coerência + Confirmação Manual:** exige cobertura real da ROI (75%–100%), audita suavidade 2D, monotonicidade, WOT `<= 28°` e janela do VANOS, e só avança para a próxima etapa após sua confirmação.
+- **HMI Automotivo 60 fps Offline (4 temas: `GT7`, `Forza`, `F1 Wall`, `Touge`):** seletor de visão, áudio padrão calmo em `Tons Suaves` (voz `Rádio` opcional), simuladores `sim://m52-guided` e `sim://m52-guided-fast` para testar tudo em casa.
+- **Burn EEPROM estritamente manual (`auto_burn = False`):** sempre exige confirmação explícita e `freeRAM >= 250 B`.
+
+---
+
+## 3. Especificação do Veículo e Hardware
 
 | Item | Especificação Verificada |
 | :--- | :--- |
@@ -16,100 +65,57 @@ Repositório completo e autocontido do projeto de engenharia de injeção eletr�
 | **Escapamento** | Coletor 6-em-1 **com catalisador** (corte de giro estritamente `Fuel Only`) |
 | **ECU** | **Pazi88 Speeduino MS41 rev 1.3** + **Arduino Mega 2560** (`pinLayout = "BMW PnP"`, case 55) |
 | **Ignição / Injeção** | `INJ_CHANNELS=6` (Semi-Sequential), `IGN_CHANNELS=3` com `pinCoil1..6` pareados (`Wasted COP` 6+3) |
-| **Baro Dedicado** | `MPXH6115A6U` (U5, pino `A5`, `baroMin=10`, `baroMax=121`, leitura real em SP ~`92 kPa`) |
-| **TPS** | Sensor BMW invertido (`tpsMin=240` fechado, `tpsMax=45` WOT), janela failsafe `[20..250]` |
+| **Baro Dedicado** | `MPXH6115A6U` (U5, pino `A5`, `baroMin=10`, `baroMax=121`, leitura real em SP ~`91–92 kPa`) |
+| **TPS** | Sensor BMW invertido (`tpsMin=240` fechado, `tpsMax=45` WOT), validação bruta + failsafe `[20..250]` |
 | **Wideband** | Bosch LSU 4.2 + ODG Dakar (`0.2 V = 8.6 AFR`, `4.8 V = 17.3 AFR`), EGO PID com atraso por RPM |
-| **Atuadores** | VANOS simples (`On/Off`) e válvula ICV controlados pela Speeduino |
+| **Atuadores** | VANOS simples (`On/Off`, janela `1500–4800 RPM`) e válvula ICV controlados pela Speeduino |
 | **Limites de Giro (Catalisador)** | `engineProtectType = "Fuel Only"`, Soft **`6650 RPM`** (`6600 + 50`), Hard **`6800 RPM`** (histerese **`120 RPM`**, libera em `<= 6680 RPM`) |
 
 ---
 
-## 2. Estado Atual do Firmware Compilado (`dist/`)
-
-- **Arquivo oficial pronto para gravar:** [`dist/speeduino_m52_202501.7_pazi88.hex`](dist/speeduino_m52_202501.7_pazi88.hex)
-- **SHA-256:** `af979553733342a11fcd8e768bb34e115d4cab0994605c20f834406e2f1a2b27`
-- **Definição TunerStudio (.ini):** [`dist/speeduino_m52_adv.ini`](dist/speeduino_m52_adv.ini) (`ochBlockSize = 134`)
-- **Uso de Memória ATmega2560 (`-O2`, `-DM52_DISABLE_SERIAL3=1`):**
-  - **Flash (Program):** `213.324 bytes` (**`81.4%`** de 256 KB)
-  - **SRAM Estática (Data):** `7.490 bytes` (**`91.4%`** de 8.192 B → **`~702 B` livres** para stack/heap, superior aos `525 B` medidos ao vivo na `2025.01.6` stock do carro)
-- **6 Hooks Integrados na Base Speeduino `202501.7`:**
-  1. `setup()` (`speeduino.ino`): `m52AdvInit()` + macro `M52_CFG` na Page 15 (offsets `106..199`, 94 bytes).
-  2. `readTPS()` (`sensors.cpp`): `m52ProcessTPS()` — Failsafe ADC `[20..250]` + Curva Non-Linear TPS (8 pts).
-  3. `fuelLoad` / `ignLoad` / `vvtLoad` (`speeduino.ino`): `m52CalcITBLoad()` — Blending SD ↔ Alpha-N normalizado por Baro, com Bit 6 (Opção B) para estender ITB Load a Ignição e VANOS.
-  4. `correctionIATDensity()` (`corrections.cpp`): `m52CalcChargeTemp()` — Charge Temp Blending (IAT/CLT vs RPM/Carga) contra *heat-soak*.
-  5. `speeduino.ino` & `corrections.cpp`: `m52ApplyXTau()` (modelo de filme de parede X-Tau 32-bit para etanol com decaimento limpo em DFCO) e `m52EgoStepAllowed()` (EGO Transport Delay variável por RPM).
-  6. `corrections.cpp` / `engineProtection.cpp`: `m52GetEffectiveSoftRevLim()` (`6650 RPM`) e `m52EvalHardRevCut()` (`6800 RPM` com histerese de `120 RPM`, `BIT_STATUS2_HRDLIM` garantido).
-  - **4 Canais de Telemetria Adicionados (`liveData` bytes `130..133`):** `m52ItbLoad`, `m52ChargeTemp`, `m52XTauCorrPct`, `m52StatusFlags`.
-
----
-
-## 3. Estrutura do Repositório
+## 4. Estrutura do Repositório
 
 ```text
 .
-├── README.md                          # Este guia geral
-├── AGENT_CONTINUATION_HANDOFF.md      # Handoff técnico para outro ambiente agêntico
-├── CHANGELOG_AND_ITERATIONS.md        # Histórico completo de todas as fases e iterações
-├── ANTIGRAVITY_HANDOFF.md             # Especificação original v3 do kit
+├── README.md                          # Visão geral e links rápidos
+├── requirements.txt                   # Dependências mínimas do Co-Pilot v6.2 (PC / Mac / Linux)
+├── start_copilot.bat                  # Launcher 1-clique Windows (instala .venv automático)
+├── start_copilot.command              # Launcher 1-clique macOS / Linux (instala .venv automático)
+├── docs/
+│   ├── GUIA_SIMPLES_FLASH_E_ACERTO.md # Guia simplificado passo a passo (comece por aqui)
+│   ├── KOEO_ZERO_STIM_CHECKLIST.md    # Checklist técnico completo de 7 fases (sem simulador)
+│   ├── GUIA_INSTALACAO_E_ACERTO_M52.md
+│   └── GUIA_VEAL_AUTOTUNE_E_COPILOTO.md
+├── dist/                              # Artefatos finais auditados (.hex, .ini, Stage A/B .msq, SHA-256)
 ├── firmware/                          # Módulo C++ isolado M52 v3 (m52_advanced.h/.cpp)
 ├── speeduino-m52-adv/                 # Código-fonte completo do firmware Speeduino 202501.7 M52 v3
-├── patches/                           # Patch unificado speeduino_202501.7_m52_v3.patch
-├── dist/                              # Artefatos finais (.hex único validado, .ini, Stage A/B .msq, preset VEAL)
-├── copilot/                           # M52 Virtual Tuner Co-Pilot v5 (FastAPI + WebSocket + CRC32 + UI única)
-│   ├── m52_copilot_engine.py          # Motor de telemetria, Super-AutoTune VE ±8%, tutorial 6 fases, voz PT-BR
-│   ├── m52_multitable_optimizer.py    # Otimizador adaptativo de 7 tabelas (Ign, VANOS + 5 curvas Page 15) + ABI 94B
-│   ├── speeduino_protocol.py          # Driver CRC32 202501.7, serial anti-reset (HUPCL OFF), simulador offline
-│   ├── serial_tcp_proxy.py            # Modo 1: Proxy Serial-TCP transparente (127.0.0.1:2000)
-│   ├── web_app.py                     # API REST/WebSocket, Auto-Apply RAM ao vivo, edições inline, Burn manual
-│   └── static/index.html              # Painel único escuro com todas as 8 tabelas + flags editáveis em tempo real
-├── colab/                             # Ponte Zero Trust Tailscale + Colab GPU Worker (MCP/CLI, sem segredos)
-├── scripts/                           # Scripts de patch do fork, patch de .msq, git helper Zero Trust (dulwich)
-├── tests/                             # Testes C++ (firmware) e suíte Python completa (9 suítes, incluindo 72k samples)
+├── patches/                           # Patch unificado speeduino_202501.7_m52_v3.patch (14 arquivos)
+├── copilot/                           # M52 Virtual Tuner Co-Pilot v6.2 (FastAPI, HMI 60fps, AI Brain, Áudio)
+├── scripts/                           # Hard Gates (gate1..4), preflight_car_check.py, patchers e Zero Trust
+├── tests/                             # Testes C++ UBSan, suítes Co-Pilot (C1/C2/C4/V6.2) e Chaos (C3)
 ├── tunes/                             # Partial tune M52_StageA_All_Settings.msqpart
 ├── tunerstudio/                       # Snippet INI + preset VEAL (veal_m52_preset.json)
-├── docs/                              # Guias de instalação, acerto e uso do VEAL/Co-Pilot
-├── logs_and_tunes/                    # Logs reais (.mlg), restorePoints (.msq), CurrentTune e logs do Co-Pilot
-└── start_copilot.command              # Launcher macOS 1-clique (com caffeinate anti-sleep)
+└── logs_and_tunes/                    # Datalogs reais (.mlg) e backups de tunes (.msq)
 ```
 
 ---
 
-## 4. Como Compilar, Testar e Executar
+## 5. Validação de Engenharia (4 Hard Gates + Pré-Voo)
 
-### Ambiente Python (macOS / Linux)
-```bash
-python3 -m venv .venv
-.venv/bin/pip install pyserial fastapi uvicorn httpx mcp platformio dulwich
-```
+Para desenvolvedores que quiserem recompilar ou auditar toda a pilha localmente:
 
-### Testes Automatizados do Co-Pilot v5 (9 suítes)
 ```bash
-.venv/bin/python copilot/m52_copilot_engine.py --demo > /dev/null
-.venv/bin/python tests/test_copilot_suite.py
-```
-
-### Testes Unitários C++ do Módulo M52 v3
-```bash
-g++ -std=c++11 -Wall -Wextra -Werror firmware/m52_advanced.cpp tests/test_m52_advanced.cpp -o /tmp/test_m52 && /tmp/test_m52
-```
-
-### Compilar o Firmware ATmega2560 (PlatformIO)
-```bash
-cd speeduino-m52-adv && ../.venv/bin/pio run -e m52_pazi88_mega2560
-```
-
-### Abrir o M52 Virtual Tuner Co-Pilot v5
-```bash
-./start_copilot.command
-# ou diretamente:
-.venv/bin/uvicorn copilot.web_app:app --host 127.0.0.1 --port 8080
-# Interface web: http://127.0.0.1:8080
+python3 scripts/gates/gate1_avr_memory.py
+python3 scripts/gates/gate2_ini_struct_sync.py
+python3 scripts/gates/gate3_sil_replay.py
+python3 scripts/gates/gate4_simavr_cycles.py
+python3 scripts/preflight_car_check.py
 ```
 
 ---
 
-## 5. Segurança & Zero Trust
+## 6. Segurança & Zero Trust
 
-- `.env.colab`, chaves privadas (`*.pem`, `*.key`), tokens (`*.token`, `ghp_*`, `tskey-auth-*`) e `.tailscale_state/` são estritamente ignorados em `.gitignore` e bloqueados pelo scanner Zero Trust de [`scripts/git_stage_commit.py`](scripts/git_stage_commit.py).
-- **EEPROM Burn é estritamente manual (`auto_burn = False`):** nenhuma operação do Co-Pilot (incluindo `Auto-Apply RAM ao Vivo`) grava na EEPROM sem confirmação explícita do usuário e verificação de `freeRAM >= 250 B`.
-- **Gating automático de firmware:** se a ECU ainda estiver rodando `Speeduino 2025.01.6`, a escrita da `Page 15` é bloqueada automaticamente (`HTTP 409`) enquanto `VE (Page 2)`, `Ignição (Page 3)` e `VANOS (Page 7)` seguem operacionais.
+- `.env.colab`, chaves privadas (`*.pem`, `*.key`), tokens (`*.token`, `ghp_*`, `tskey-auth-*`) e `.tailscale_state/` são estritamente ignorados em `.gitignore` e bloqueados pelos scanners Zero Trust em [`scripts/git_stage_commit.py`](scripts/git_stage_commit.py) e [`scripts/preflight_car_check.py`](scripts/preflight_car_check.py).
+- **EEPROM Burn estritamente manual (`auto_burn = False`):** nenhuma operação do Co-Pilot grava EEPROM sem confirmação explícita do usuário e verificação de `freeRAM >= 250 B`.
+- **Gating automático de firmware (`Page 15`):** se a ECU ainda estiver rodando `Speeduino 2025.01.6`, a escrita da `Page 15` é bloqueada automaticamente (`HTTP 409`).

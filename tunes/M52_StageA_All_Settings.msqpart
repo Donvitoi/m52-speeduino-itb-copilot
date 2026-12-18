@@ -5,8 +5,13 @@
 <page number="0" size="128">
   <constant name="SoftLimitMode">"Relative "</constant>
   <constant name="hardCutType">"Full"</constant>
+  <constant digits="0" name="dfcoMinCLT" units="C">55.0</constant>
+  <constant name="CTPSEnabled">"Off"</constant>
+  <constant name="fanWhenOff">"No"</constant>
+  <constant name="fanWhenCranking">"No"</constant>
 </page>
 <page number="3" size="128">
+  <constant name="resetControl">"Prevent When Running"</constant>
   <constant digits="0" name="SoftRevLim" units="rpm">6600.0</constant>
   <constant digits="0" name="SoftLimRetard" units="deg">6.0</constant>
   <constant digits="1" name="SoftLimMax" units="s">1.0</constant>
@@ -15,7 +20,17 @@
 </page>
 <page number="5" size="128">
   <constant name="engineProtectType">"Fuel Only"</constant>
-  <constant digits="0" name="egoCount">6.0</constant>
+  <constant name="useExtBaro">"Yes"</constant>
+  <constant digits="0" name="egoCount">8.0</constant>
+  <constant digits="0" name="egoRPM" units="rpm">1000.0</constant>
+  <constant digits="1" name="egoTPSMax" units="%">70.0</constant>
+  <constant digits="0" name="egoLimit">10.0</constant>
+  <constant digits="1" name="ego_min_afr" units="AFR">10.2</constant>
+  <constant digits="3" name="ego_min_lambda" units="Lambda">0.6938776</constant>
+  <constant digits="1" name="ego_max_afr" units="AFR">16.5</constant>
+  <constant digits="3" name="ego_max_lambda" units="Lambda">1.122449</constant>
+  <constant digits="0" name="fanSP" units="C">93.0</constant>
+  <constant digits="0" name="fanHyster" units="C">4.0</constant>
 </page>
 <page number="14" size="256">
   <!-- Master Switches: Stage A Safe (Failsafe + Charge Temp + EGO Delay + Rev Hyst ON; ITB/NL-TPS/X-Tau pre-loaded OFF) -->
@@ -60,10 +75,10 @@
 7000.0
   </constant>
   <constant cols="1" digits="1" name="itbSwitchTps" rows="6" units="%">
-4.0
-6.0
-9.0
-14.0
+8.0
+10.0
+13.0
+16.5
 20.0
 27.0
   </constant>

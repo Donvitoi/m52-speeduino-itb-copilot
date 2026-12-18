@@ -31,6 +31,9 @@
   #endif
   void initBoard(void);
   uint16_t freeRam(void);
+  #if defined(M52_ADV_FORK)
+  void m52PaintFreeRam(void);   // paint the free heap/stack gap at boot (stack high-water mark)
+  #endif
   void doSystemReset(void);
   void jumpToBootloader(void);
 

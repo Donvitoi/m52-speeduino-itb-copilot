@@ -155,7 +155,11 @@ void test_accuracy_timeout(void)
     RUN_TEST(test_accuracy_timeout_ign1);
     RUN_TEST(test_accuracy_timeout_ign2);
     RUN_TEST(test_accuracy_timeout_ign3);
+// W10 (spec 2.5): ignitionSchedule4 has no compare ISR when IGN_CHANNELS < 4 (scheduler.h / board_avr2560.cpp), so this
+// test would wait forever on the Pazi88 6+3 build (IGN_CHANNELS=3). Same guard style as channels 5..8 below.
+#if IGN_CHANNELS >= 4
     RUN_TEST(test_accuracy_timeout_ign4);
+#endif
 #if IGN_CHANNELS >= 5
     RUN_TEST(test_accuracy_timeout_ign5);
 #endif

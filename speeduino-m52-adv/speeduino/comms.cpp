@@ -100,6 +100,9 @@ static uint32_t SDreadNumSectors;
 static uint32_t SDreadCompletedSectors = 0;
 #endif
 static uint8_t serialPayload[SERIAL_BUFFER_SIZE]; //!< Serial payload buffer
+#if defined(M52_ADV_FORK)
+static_assert((LOG_ENTRY_SIZE + 1U) <= SERIAL_BUFFER_SIZE, "live-data block must fit serialPayload");
+#endif
 static uint16_t serialPayloadLength = 0; //!< How many bytes in serialPayload were received or sent
 Stream* pPrimarySerial;
 
@@ -318,7 +321,11 @@ static void sendReturnCodeMsg(byte returnCode)
  */
 static bool updatePageValues(uint8_t pageNum, uint16_t offset, const byte *buffer, uint16_t length)
 {
+#if defined(M52_ADV_FORK)
+  if ( ((uint32_t)offset + (uint32_t)length) <= (uint32_t)getPageSize(pageNum) )
+#else
   if ( (offset + length) <= getPageSize(pageNum) )
+#endif
   {
     for(uint16_t i = 0; i < length; i++)
     {
@@ -499,8 +506,20 @@ void serialReceive(void)
       serialPayloadLength = readSerialIntegralTimeout<uint16_t>();
       if (!isRxTimeout()) 
       {
-        serialBytesRxTx = 0U;
-        serialStatusFlag = SERIAL_RECEIVE_INPROGRESS; //Flag the serial receive as being in progress
+#if defined(M52_ADV_FORK)
+        if ((serialPayloadLength == 0U) || (serialPayloadLength > SERIAL_BUFFER_SIZE))
+        {
+          // M52: empty/oversize frame header (host bug, typing in a terminal, line noise, desync):
+          // never write past serialPayload and never replay the previous command.
+          flushRXbuffer();
+          sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);
+        }
+        else
+#endif
+        {
+          serialBytesRxTx = 0U;
+          serialStatusFlag = SERIAL_RECEIVE_INPROGRESS; //Flag the serial receive as being in progress
+        }
       }
     }
   }
@@ -674,6 +693,15 @@ void processSerialCommand(void)
 
     case 'M':
     {
+#if defined(M52_ADV_FORK)
+      const uint16_t m52Len = word(serialPayload[6], serialPayload[5]);
+      if ( (serialPayloadLength < 7U) || (serialPayload[2] >= getPageCount()) ||
+           (((uint32_t)m52Len + 7U) > (uint32_t)serialPayloadLength) )
+      {
+        sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);   // header length larger than the data actually received
+        break;
+      }
+#endif
       //New write command
       //7 bytes required:
       //2 - Page identifier
@@ -722,6 +750,16 @@ void processSerialCommand(void)
       //2 - offset
       //2 - Length
       uint16_t length = word(serialPayload[6], serialPayload[5]);
+#if defined(M52_ADV_FORK)
+      const uint16_t m52Offset = word(serialPayload[4], serialPayload[3]);
+      if ( (serialPayloadLength < 7U) || (serialPayload[2] >= getPageCount()) ||
+           (((uint32_t)m52Offset + (uint32_t)length) > (uint32_t)getPageSize(serialPayload[2])) ||
+           (((uint32_t)length + 1U) > (uint32_t)SERIAL_BUFFER_SIZE) )
+      {
+        sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);
+        break;
+      }
+#endif
 
       //Setup the transmit buffer
       serialPayload[0] = SERIAL_RC_OK;
@@ -747,8 +785,18 @@ void processSerialCommand(void)
 
       if(cmd == SEND_OUTPUT_CHANNELS) //Send output channels command 0x30 is 48dec
       {
-        generateLiveValues(offset, length);
-        sendSerialPayloadNonBlocking(length + 1U);
+#if defined(M52_ADV_FORK)
+        // M52: never let a host-supplied (offset,length) run past the live-data block or serialPayload.
+        if ( ((uint32_t)offset + (uint32_t)length) > (uint32_t)LOG_ENTRY_SIZE )
+        {
+          sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);
+        }
+        else
+#endif
+        {
+          generateLiveValues(offset, length);
+          sendSerialPayloadNonBlocking(length + 1U);
+        }
       }
       else if(cmd == 0x0fU)
       {
@@ -891,6 +939,14 @@ void processSerialCommand(void)
       uint8_t cmd = serialPayload[2];
       uint16_t offset = word(serialPayload[3], serialPayload[4]);
       uint16_t calibrationLength = word(serialPayload[5], serialPayload[6]); // Should be 256
+#if defined(M52_ADV_FORK)
+      if ( (serialPayloadLength < 7U) || (((uint32_t)calibrationLength + 7U) > (uint32_t)serialPayloadLength) ||
+           ((cmd == O2_CALIBRATION_PAGE) && (((uint32_t)offset + (uint32_t)calibrationLength) > 1024UL)) )
+      {
+        sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);
+        break;
+      }
+#endif
 
       if(cmd == O2_CALIBRATION_PAGE)
       {
@@ -914,6 +970,13 @@ void processSerialCommand(void)
     }
 
     case 'U': //User wants to reset the Arduino (probably for FW update)
+#if defined(M52_ADV_FORK)
+      if (currentStatus.RPM > 0U)
+      {
+        sendReturnCodeMsg(SERIAL_RC_BUSY_ERR);   // M52: never block the main loop / reset with the engine turning
+        break;
+      }
+#endif
       if (resetControl != RESET_CONTROL_DISABLED)
       {
       #ifndef SMALL_FLASH_MODE
