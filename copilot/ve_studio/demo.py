@@ -29,6 +29,10 @@ def demo_tune():
         "Off",
         False,
         (),
+        (800, 1500, 2500, 4000, 5500, 7000),
+        (8, 10, 13, 16.5, 20, 27),
+        90,
+        (50,) * 6,
     )
 
 
@@ -84,4 +88,12 @@ def demonstration(tune):
                     )
                     if i < 4:
                         s["Accel Enrich"] = 120
+                    # Illustrative physical pressure, distinct from the ITB table load.
+                    s["MAP"] = min(78, 1.30 * s["FuelLoad"] + 4)
                     yield s
+        # A repeatable mid-interval residual for the resolution inspector only.
+        for i in range(52):
+            t += 0.08
+            r = sample(tune, t, 3100, 46, -0.04)
+            r["MAP"] = 64
+            yield r

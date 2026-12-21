@@ -41,6 +41,7 @@ class Tune:
     itb_rpm: tuple = ()
     switch: tuple = ()
     baro_pct: float = 0.0
+    switch_load: tuple = ()
 
     @property
     def unit(self):
@@ -139,6 +140,7 @@ class Tune:
             numbers("itbRpmBins", 6, 0, 15000, axis=True),
             numbers("itbSwitchTps", 6, 0, 100),
             numbers("itbBaroSwitchPct", 1, 50, 100)[0],
+            numbers("itbSwitchLoad", 6, 10, 90) if flag("m52ItbLoadEnable") else (),
         )
 
 
