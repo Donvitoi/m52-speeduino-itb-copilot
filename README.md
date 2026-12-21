@@ -2,7 +2,13 @@
 
 Repositório completo, auditado e autocontido de engenharia de injeção eletrônica para **BMW E36 328i (1996) M52B28 aspirado com ITBs de E46 M3 (S54B32)** rodando em **Etanol** com **escape catalisado**, baseado em **Pazi88 Speeduino v0.4.3 for MS41 rev 1.3 (ATmega2560, Wasted COP 6+3)**.
 
-> ### 🚀 Vai atualizar a ECU ou acertar o carro em outro PC/Mac?
+## VE Studio • acerto de combustível sem navegador
+
+**[Guia de uso e limites](docs/VE_STUDIO.md)** · [Windows](start_ve_studio.bat) · [macOS/Linux](start_ve_studio.command) · [Dependência Qt](requirements-studio.txt)
+
+O TunerStudio mantém a conexão USB. A nova janela lê um log em gravação ou vários logs do mesmo mapa, estima correções de VE e mostra a evidência em cada região. Revise com o carro parado. A exportação cria apenas uma cópia do MSQ para comparação offline e validação em bancada. Não abre a serial, não faz Burn e não requer atualizar o firmware. O cockpit web v6.2 continua disponível separadamente; não rode outros afinadores na mesma coleta.
+
+> ### 🚀 Vai consultar a documentação da ECU em outro PC/Mac?
 > **Comece direto pelo guia simplificado (sem jargões e passo a passo):**  
 > 👉 **[`docs/GUIA_SIMPLES_FLASH_E_ACERTO.md`](docs/GUIA_SIMPLES_FLASH_E_ACERTO.md)**
 >

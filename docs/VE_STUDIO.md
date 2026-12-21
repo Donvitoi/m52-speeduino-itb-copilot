@@ -1,0 +1,69 @@
+# M52 • VE Studio | Comece aqui
+
+**Para que serve:** analisar a mistura com a calibração que está no carro. O TunerStudio continua conectado à ECU e grava o log. O Studio abre uma janela própria, lê o arquivo e calcula uma proposta de VE. Não precisa de navegador, servidor, plug-in Java, IA externa ou outra conexão USB.
+
+**O que não faz:** não controla o carro, não grava na ECU (nem em RAM), não faz Burn, não muda a curva de TPS nem o ponto de ignição. Não é um monitor de segurança. O arquivo pode demorar a atualizar. Não use a tela enquanto dirige nem tente completar o mapa na rua. Use bancada para validar alterações e dinamômetro instrumentado com profissional para carga alta e potência.
+
+## 1. Abra o exemplo, sem conectar a ECU
+
+1. Extraia o ZIP **inteiro** em uma pasta com permissão de escrita. Não abra o aplicativo dentro do ZIP. Se estiver usando o repositório, use a pasta que contém este projeto.
+2. Instale o Python 3.10 a 3.13 de 64 bits. A primeira abertura requer internet para instalar a interface Qt. Depois a análise funciona offline.
+3. **Windows:** abra `start_ve_studio.bat`. **Mac:** abra `start_ve_studio.command`. **Linux:** use `bash start_ve_studio.command` na pasta extraída. Se o sistema bloquear a execução, respeite a política do computador. Não é necessário alterar permissões de segurança nem usar administrador.
+4. Aparece **EXEMPLO SIMULADO**. Selecione **Δ pontos VE** e clique em uma célula azul-clara. Veja a VE anterior, a proposta e a estimativa na última passagem. **Próxima proposta** percorre as mudanças. O exemplo não gera MSQ.
+
+Se o iniciador não funcionar, confira a versão do Python, a instalação do `venv` e a internet. Para usuários técnicos: em um ambiente virtual com as dependências de `requirements-studio.txt`, rode `python -m copilot.ve_studio` na pasta extraída. A janela foi testada em Linux com Qt, não em Windows/macOS físicos.
+
+## 2. Use os dados certos
+
+- [ ] No TunerStudio, com o carro parado, salve uma **cópia completa do mapa atual** (`.msq`). Use a versão que corresponde à gravação, não um preset de fábrica nem um arquivo parcial.
+- [ ] Confirme que a wideband funciona, que a leitura coincide com o controlador e que leitura e alvo usam a mesma escala. Etanol com indicação de AFR equivalente à gasolina não é a mesma coisa que AFR real de etanol. Não misture AFR e lambda.
+- [ ] Cheque arrefecimento, sincronismo, alimentação, pressão de combustível, vazamentos no escape e calibrações dos sensores. Não compense defeito mecânico na tabela. Se houver alerta, interrompa o ensaio e investigue.
+- [ ] Use um mapa fixo por sessão. **Não rode VE Analyze Live, Auto-Apply, outro afinador ou edições simultâneas.** Não mude TPS, VANOS, alvo, injetores, combustível ou carga ITB entre os logs. O Studio verifica compatibilidade, mas o log não identifica de forma inequívoca todas as configurações da ECU.
+- [ ] Clique em **1 Abrir mapa MSQ**. Confira o nome e o eixo: **MAP kPa** ou **ITB %**. Se estiver errado, pare. Não converta a pressão de admissão em porcentagem por conta própria.
+
+## 3. Grave ou reproduza
+
+**Já tenho gravações:** clique em **2 Analisar logs** e selecione de uma só vez os registros do mesmo mapa. Eles são lidos por ordem alfabética do nome, idealmente com data e hora. Cada análise substitui a anterior. Para continuar em outro dia, reúna novamente os arquivos não sobrepostos da mesma calibração.
+
+**Quero acompanhar uma gravação:** ainda estacionado, inicie o datalog no TunerStudio (preferencialmente MLG v2). No VE Studio, clique em **Acompanhar log** e selecione o arquivo que está crescendo, normalmente em `DataLogs`. Confirme que o total de registros aumenta. Deixe o computador preso, sem operar a tela em movimento. Se o TunerStudio só liberar o arquivo ao terminar, use a análise de logs encerrados. Não abra uma segunda conexão com a ECU.
+
+**Quando terminar:** com o carro parado, encerre primeiro a gravação no TunerStudio. Depois clique em **Encerrar leitura** no Studio. Se faltar o fim do último registro, o diagnóstico fica disponível, mas a cópia MSQ é bloqueada: reabra o log finalizado.
+
+## 4. Leia o mapa sem tentar pintar tudo de verde
+
+Abra **Sessão** para ver os descartes e a próxima região a revisar. Comece pela lenta quente, depois transição, cruzeiro e carga parcial. O filtro de região só destaca a área: a proposta e a revisão final continuam sendo do conjunto completo.
+
+| Estado | Interpretação e próxima ação |
+| --- | --- |
+| Sem dados | Não há observação suficiente. O valor original permanece. |
+| Coletando | Houve passagem, mas faltam períodos estáveis repetidos. Clique para ver o motivo local dos descartes. |
+| Na meta | Os registros satisfazem as tolerâncias. A contagem não inclui células apenas propostas. |
+| Proposta | O cálculo sugere ajuste e prevê melhora em uma passagem separada. **Ainda não é melhora medida.** |
+| Revisar | Divergência de dados, erro elevado, efeito de arredondamento ou piora na vizinhança. Não force o ajuste. |
+| Reservado | Registro para diagnóstico, não para correção. Inclui bordas, partida, alta carga e alta rotação. |
+
+**Registros brutos** mostra a presença nas 256 células dentro dos eixos, inclusive dados descartados. **Visitas estáveis** não é contagem de linhas: ficar no mesmo ponto por muito tempo não equivale a várias passagens. No mapa Stage B do repositório, 72 de 256 nós podem receber propostas nesta versão. Nem todos são alcançáveis. Não há recompensa por completar a grade.
+
+Se quase nada foi aceito, veja a aba **Sessão**. Temperatura, enriquecimento, sinal de sincronia, corte, movimentos rápidos, dados divergentes e instabilidade descartam amostras. Zero proposta não significa necessariamente que o motor está acertado.
+
+## 5. Revise com o carro parado
+
+1. Salve **Relatório CSV**. Uma linha por célula, incluindo contagens, motivo, erro, variação e diferença em pontos de VE. Filtre por `Revisar` e `Proposta`. A origem e a impressão digital do MSQ identificam a análise.
+2. Compare **VE original**, **Δ pontos VE** e **VE proposta**. Na última visita, compare o erro observado com a estimativa. O indicador superior é a mediana nas células propostas, não é ganho de potência, nem previsão de segurança.
+3. Se a origem e as medições estiverem corretas, **Revisar e criar cópia MSQ** lista todas as mudanças e pede confirmação. Salve em **uma nova pasta fora do projeto ativo**. Não substitui o original e não exporta com nome `CurrentTune.msq`. Se discordar de um ponto, cancele e investigue antes de usar o conjunto.
+4. Abra a cópia em um projeto **offline** do TunerStudio. Compare com o original e confira que só a tabela VE mudou. Não importe diretamente em uma ECU conectada. A cópia herda as demais configurações e eventuais problemas do MSQ de origem. Valide em bancada e em ambiente controlado antes de qualquer uso. Para avaliar uma revisão, use novos logs dela, separados dos antigos.
+
+**TPS / Ignição:** o gráfico compara a curva de TPS configurada com a linha reta. O multiplicador indica o trecho mais sensível, não uma recomendação de alterar o pedal. Se houver dados no cruzamento MAP/baro, a aba compara a mediana de TPS já processado e a referência ITB por RPM. Não confunda com o sinal bruto. Mudanças na curva ITB podem deslocar o ponto lido da VE; se mudar a curva, reinicie o estudo. O limite de 28° em carga ≥ 85 é uma restrição deste projeto e não um alvo. Sem torque medido e monitoramento confiável de detonação, não se conclui qual é o melhor ponto. `Knock: Off` não significa ausência de detonação.
+
+---
+
+## Como o cálculo funciona
+
+- **Entradas:** MSQ completo Speeduino 202501 com campos M52, algoritmo MAP ou ITB M52, injeção sem staging, sem tabela secundária, sonda wideband. O formato 2025.01.6 com esses campos serve apenas para diagnóstico; para propostas é necessário 2025.01.7 compatível. Log MLG v2 ou texto MSL/CSV com nomes de canais do INI M52, tempo em segundos, CLT/IAT em °C, pressão em kPa, PW em ms e AFR na escala do projeto. O Studio lê o `FuelLoad` efetivo, não presume que `MAP = carga ITB`. Não inventa dados para canais obrigatórios ausentes.
+- **Filtro:** sincronismo completo, motor em regime, CLT ≥ 75 e < 100 °C, tensão 12,2–15,2 V, sem corte ou enriquecimento ativo, correção da sonda longe da saturação e sem variações rápidas. Atraso da wideband estimado por RPM a partir da curva `egoDelayMs` do MSQ: é uma aproximação, não uma medição da dinâmica do escape. Um intervalo inconsistente quebra o histórico. A razão estimada de combustível é `(AFR medido / AFR alvo do evento anterior) × (Gego do evento / 100)`.
+- **Evidência:** a ECU interpola até quatro nós. O modelo usa os pesos bilineares e exige um nó predominante (≥ 55%). Cada visita requer no mínimo 10 amostras consistentes durante 1,2 s; leituras contíguas contam como uma visita. São mantidas até 16 visitas de até 240 amostras por nó. São necessárias 3 visitas com separação observada ou logs distintos. A última visita verifica a previsão e não entra na regressão. Ela participa da seleção: não é um ensaio independente no motor.
+- **Ajuste:** regressão conjunta com perda robusta de Huber, penalização de correções excessivas e de diferenças entre nós adjacentes medidos. A suavização atua nas **correções**, não alisa por força a superfície original. O algoritmo rejeita inconsistências e verifica a tabela inteira quantizada com interpolação Q8 do Speeduino. Rejeita pioras superiores à tolerância nas últimas visitas vizinhas e propostas sem benefício estimado suficiente. Não extrapola para células vazias. Uma mudança pode afetar pontos intermediários não medidos.
+- **Limites:** no máximo ±4% por cópia sobre o MSQ original, em pontos inteiros; não empilhe cópias. Somente nós de 600–4500 RPM e carga < 65 (na unidade do mapa), com margem nos eixos adjacentes. A análise de propostas também exclui TPS ≥ 55%, MAP/baro ≥ 85% e a faixa de comutação ITB. Alta carga fica em diagnóstico. O recorte é conservador e não substitui medições em dinamômetro.
+- **Critério “Na meta”:** medianas de erro corrigido dentro de ±1,2% e desvio absoluto mediano de AFR ≤ 0,35 em cada visita válida. São regras de triagem desta ferramenta, não certificação do acerto, da potência nem do hardware.
+
+**Para desenvolvimento:** `python -m unittest discover -s tests -p "test_ve_*.py" -v` na raiz do repositório com Qt instalado. O teste gráfico usa a plataforma offscreen. Os testes que leem arquivos de referência dependem do repositório completo, não do ZIP leve.
