@@ -306,6 +306,10 @@ class Studio(QMainWindow):
         self.follow.setToolTip(
             "Antes de sair, abra o arquivo em gravação no TunerStudio. Não é uma conexão com a ECU."
         )
+        self.arm = button(bar, "Próximo MLG", self.next_log)
+        self.arm.setToolTip(
+            "Selecione DataLogs antes de iniciar uma gravação. Acompanha somente o primeiro MLG novo."
+        )
         self.stop = button(bar, "Encerrar leitura", self.finish, "stop")
         self.badge = label("", 12, ORANGE, 700)
         self.context = label("", 13, GREY, 500)
@@ -582,12 +586,18 @@ class Studio(QMainWindow):
                 self._advancing = report.total > self._tail_count
             age = int(monotonic() - self._last_update)
             self.reading.refresh(report, follow, age, self._advancing)
+            if self.stop.isEnabled():
+                self.stop.setText(
+                    "Cancelar espera"
+                    if report.waiting_for_log
+                    else ("Encerrar e ver plano" if follow else "Cancelar")
+                )
             self.notice.setText(
                 ("Somente diagnóstico   /   " + problems(report)[0])
                 if problems(report)
                 else (
                     "Resultados provisórios  /  sem escrita na ECU"
-                    if age < 4
+                    if age < 4 or report.waiting_for_log
                     else "Sem atualização do arquivo • confira a gravação ao estacionar"
                 )
             )
@@ -639,6 +649,7 @@ class Studio(QMainWindow):
         self.export.setVisible(self.export.isEnabled())
         self.save_text.setVisible(self.save_text.isEnabled())
         self.follow.setVisible(not demo and not active)
+        self.arm.setVisible(not demo and not active)
         self.logs.setVisible(not demo and not active)
         self.example.setVisible(not demo and not active)
         self.open_map.setVisible(not active)
@@ -744,6 +755,24 @@ class Studio(QMainWindow):
         if logs:
             self.import_logs(logs, False)
         event.acceptProposedAction()
+
+    def next_log(self):
+        if self.job_thread or not self.report or self.report.demo:
+            return
+        directory = self.tune.path.parent / "DataLogs"
+        name = QFileDialog.getExistingDirectory(
+            self,
+            "Pasta onde o TunerStudio criará o próximo MLG",
+            str(directory if directory.is_dir() else directory.parent),
+        )
+        if not name:
+            return
+        try:
+            if Tune.read(self.tune.path) != self.tune:
+                raise ValueError("O MSQ mudou. Abra o mapa novamente.")
+            self.start_job(Job.next_recording(self.tune, name), preserve=True)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Não foi possível iniciar o acompanhamento", str(exc))
 
     def choose_logs(self, follow, add=False):
         filters = "Logs TunerStudio (*.mlg *.msl *.csv *.MLG *.MSL *.CSV)"

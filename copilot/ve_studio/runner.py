@@ -10,6 +10,7 @@ from threading import Event
 from time import monotonic
 
 from .analysis import Session
+from .live import VirtualVE
 from .sources import REQUIRED, LogReader
 
 
@@ -23,6 +24,66 @@ class Job:
         self.stop = Event()
         self.cancel = Event()
         self.current_file = ""
+        self.virtual = VirtualVE(tune)
+        self.folder = None
+
+    @classmethod
+    def next_recording(cls, tune, directory):
+        folder = Path(directory).resolve(strict=True)
+        if not folder.is_dir():
+            raise ValueError("Selecione a pasta DataLogs do TunerStudio.")
+        job = cls(tune, [folder], True)
+        job.folder = folder
+        job.paths = ()
+        job.existing = job._recordings()
+        job.current_file = "Aguardando novo MLG em " + folder.name
+        return job
+
+    def _recordings(self):
+        return {
+            p
+            for p in self.folder.iterdir()
+            if p.suffix.lower() == ".mlg"
+            and not p.name.startswith(".")
+            and not p.is_symlink()
+            and p.is_file()
+        }
+
+    def _wait_for_recording(self, emit):
+        emit(replace(self.session.fit(), waiting_for_log=True))
+        while not self.stop.is_set() and not self.cancel.is_set():
+            new = self._recordings() - self.existing
+            if len(new) > 1:
+                raise ValueError("Mais de um log novo. Escolha o arquivo correto em Ao vivo por log.")
+            if new:
+                self.paths = tuple(new)
+                return True
+            self.stop.wait(0.2)
+        return False
+
+    def _compare_snapshot(self, reader):
+        if reader.snapshot_issue:
+            self.session._warn(reader.snapshot_issue)
+        elif reader.snapshot is not None:
+            selected = dict(self.session.tune.calibration)
+            recorded = dict(reader.snapshot.calibration)
+            delta = sorted(
+                k for k in selected.keys() | recorded.keys() if selected.get(k) != recorded.get(k)
+            )
+            if delta or self.session.tune.version != reader.snapshot.version:
+                changes = ", ".join(delta[:5]) or "versão"
+                self.session._warn(
+                    f"{reader.path.name}: o MSQ incorporado diverge em {changes}. Analise este arquivo separadamente com o MSQ da coleta."
+                )
+        elif reader.binary:
+            self.session._warn("Sem MSQ incorporado no MLG. Somente diagnóstico.")
+
+    def _project(self, report):
+        values = self.virtual.refresh(report)
+        return replace(
+            report,
+            virtual_changes=tuple((i, v) for i, v in enumerate(values) if v != self.virtual.tune.ve[i]),
+        )
 
     @staticmethod
     def recovery(message):
@@ -55,6 +116,14 @@ class Job:
         return None
 
     def run(self, emit=lambda report: None):
+        try:
+            if self.folder and not self._wait_for_recording(emit):
+                return None
+            return self._read(emit)
+        finally:
+            self.virtual.reset()
+
+    def _read(self, emit):
         seen = set()
         if self.session.logs:
             raise ValueError("Sessão já usada. Inicie uma nova análise.")
@@ -66,6 +135,7 @@ class Job:
                 return None
             try:
                 self.session.start_log(path.name, reader.version)
+                self._compare_snapshot(reader)
                 if (
                     self.session.tune.knock_mode != "Off"
                     and not {"Knock Active", "Knock Retard"} <= reader.columns.keys()
@@ -86,9 +156,12 @@ class Job:
                         if self.follow:
                             preview = replace(
                                 preview,
-                                at_tail=reader.file.tell() >= path.stat().st_size or reader.partial,
+                                at_tail=not reader.partial
+                                and reader.file.tell() == path.stat().st_size,
                             )
-                        emit(preview)
+                        if self.follow and not preview.at_tail:
+                            self.virtual.reset()
+                        emit(self._project(preview) if self.follow else preview)
                         last_emit = now
                     if not batch:
                         if final:
@@ -109,4 +182,5 @@ class Job:
                 reader.close()
         if self.cancel.is_set():
             return None
-        return replace(self.session.fit(), finalized=True)
+        result = replace(self.session.fit(), finalized=True)
+        return self._project(result) if self.follow else result

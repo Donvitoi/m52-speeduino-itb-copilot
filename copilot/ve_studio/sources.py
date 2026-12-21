@@ -8,7 +8,7 @@ import os
 import re
 import struct
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import pairwise
 from pathlib import Path
 
@@ -42,6 +42,7 @@ class Tune:
     switch: tuple = ()
     baro_pct: float = 0.0
     switch_load: tuple = ()
+    calibration: tuple = field(default=(), repr=False, compare=False)
 
     @property
     def unit(self):
@@ -52,6 +53,10 @@ class Tune:
         path = Path(path)
         with path.open("rb") as fh:
             raw = fh.read(4_000_001)
+        return cls.parse(path, raw)
+
+    @classmethod
+    def parse(cls, path, raw):
         if len(raw) > 4_000_000 or b"<!DOCTYPE" in raw.upper() or b"\x00" in raw:
             raise ValueError("MSQ muito grande ou em formato não suportado.")
         try:
@@ -111,6 +116,27 @@ class Tune:
             warnings.append("Firmware antigo: apenas diagnóstico. Não misture com dados M52 v3.")
         if text("engineProtectType") != "Fuel Only" or text("hardCutType") != "Full":
             warnings.append("Confira Fuel Only / Full antes de qualquer acerto.")
+        if version == "2025.01.7":
+            if text("resetControl") != "Prevent When Running":
+                warnings.append(
+                    "Proteção de reset serial desativada ou incompatível. Valide o circuito com o motor parado."
+                )
+            if (
+                not flag("m52RevHystEnable")
+                or text("hardRevMode") != "Fixed"
+                or any(
+                    float(text(k)) != expected
+                    for k, expected in [
+                        ("SoftRevLim", 6600),
+                        ("m52SoftLimFineRpm", 50),
+                        ("hardRevLim", 6800),
+                        ("m52RevLimHystRpm", 120),
+                    ]
+                )
+            ):
+                warnings.append(
+                    "Limites de giro diferentes dos parâmetros do projeto. Revise a calibração."
+                )
         rpm = numbers("rpmBins", 16, 0, 15000, axis=True, integer=True)
         load = numbers("fuelLoadBins", 16, 0, 510, axis=True, integer=True)
         ve = numbers("veTable", 256, 1, 255, integer=True)
@@ -141,6 +167,11 @@ class Tune:
             numbers("itbSwitchTps", 6, 0, 100),
             numbers("itbBaroSwitchPct", 1, 50, 100)[0],
             numbers("itbSwitchLoad", 6, 10, 90) if flag("m52ItbLoadEnable") else (),
+            tuple(
+                sorted(
+                    (name, " ".join((item.text or "").split())) for name, item in fields.items() if name
+                )
+            ),
         )
 
 
@@ -236,6 +267,8 @@ class LogReader:
         self.binary = self.path.suffix.lower() == ".mlg"
         self.file = self.path.open("rb")
         self.version = None
+        self.snapshot = None
+        self.snapshot_issue = ""
         self.count = 0
         self.partial = False
         self.columns = {}
@@ -315,7 +348,22 @@ class LogReader:
                 if _key(name) in _NAMES:
                     self.bits[_NAMES[_key(name)]] = bit
                 pos = end + 1
-        self.version = _version(info.decode("latin1"))
+        # Only the logger preamble identifies the session. Embedded XML is a separate source.
+        self.version = _version(
+            info.partition(b"NEW_INFO_PROVIDER")[0].partition(b"<?xml")[0].decode("latin1")
+        )
+        marker = b"LogStart_MAIN_TUNE"
+        if marker in info:
+            offset = info.index(marker)
+            start_xml = info.find(b"<?xml", offset)
+            end_xml = info.find(b"</msq>", start_xml)
+            if start_xml < 0 or end_xml < start_xml or info.count(marker) != 1:
+                self.snapshot_issue = "MSQ incorporado ausente, ambíguo ou incompleto."
+            else:
+                try:
+                    self.snapshot = Tune.parse(self.path, info[start_xml : end_xml + 6])
+                except ValueError as exc:
+                    self.snapshot_issue = f"MSQ incorporado não conferido: {exc}"
 
     def _text_header(self):
         for _ in range(24):

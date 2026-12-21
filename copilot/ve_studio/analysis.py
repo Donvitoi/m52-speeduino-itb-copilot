@@ -8,6 +8,7 @@ from collections import Counter, deque
 from dataclasses import dataclass
 from statistics import median
 
+from .live import EpisodeTracker
 from .resolution import Distribution, Resolution, preserves_edge
 from .sources import REQUIRED, Tune
 
@@ -192,6 +193,9 @@ class Report:
     last_frame: tuple = ()
     last_filter: str = ""
     at_tail: bool = False
+    episodes: tuple = ()
+    virtual_changes: tuple = ()
+    waiting_for_log: bool = False
 
     @property
     def changed(self):
@@ -309,6 +313,8 @@ class Session:
     def __init__(self, tune: Tune, demo=False):
         self.tune, self.demo = tune, demo
         self.resolution = Resolution(tune)
+        self.episodes = EpisodeTracker()
+        self.signals = EpisodeTracker()
         self.total = self.accepted = 0
         self.peak_clt = None
         self.reasons = Counter()
@@ -351,6 +357,8 @@ class Session:
             raise ValueError(f"Log {version} e mapa {self.tune.version} não combinam.")
         if not version:
             self._warn("Versão ausente no log. Apenas diagnóstico; prefira MLG do projeto.")
+        self.episodes.split()
+        self.signals.split()
         self.resolution.restart()
         self.logs.append(name)
         self._serial += 1
@@ -385,8 +393,10 @@ class Session:
             return "Temperatura alta"
         if not 75 <= s["CLT"] < 100 or not -10 <= s["IAT"] <= 60 or abs(s["Gwarm"] - 100) > 0.5:
             return "Aquecimento / temperatura"
-        if s["Sync status"] != 2 or s["Sync Loss #"] != 0 or s["Engine"] != 1:
-            return "Sincronia / regime"
+        if s["Sync status"] != 2 or s["Sync Loss #"] != 0:
+            return "Sincronia"
+        if s["Engine"] != 1:
+            return "Regime não estacionário"
         if not 12.2 <= s["Battery V"] <= 15.2 or ("Free RAM" in s and s["Free RAM"] < 250):
             return "Tensão ou RAM"
         if (
@@ -420,10 +430,9 @@ class Session:
             return "Eixo incompatível"
         if not 600 <= rpm < 6650:
             return "Fora da faixa de estudo"
-        if not (
-            self.tune.rpm[0] <= rpm <= self.tune.rpm[-1]
-            and self.tune.load[0] <= load <= self.tune.load[-1]
-        ):
+        if load < self.tune.load[0]:
+            return "Abaixo da primeira linha de carga"
+        if not (self.tune.rpm[0] <= rpm <= self.tune.rpm[-1] and load <= self.tune.load[-1]):
             return "Fora da tabela"
         if not 1.3 <= s["PW"] <= 30 or not 0 < s["Duty Cycle"] < 80 or (rpm > 1300 and tps < 2):
             return "Pulso / alívio"
@@ -513,6 +522,31 @@ class Session:
             self._warn("Amostras ausentes ou não finitas. Sessão apenas para diagnóstico.")
             return self._reject("Dados inválidos", 0.65)
         self._check_loaded_afr(s)
+        source = self.logs[-1] if self.logs else "Sessão"
+        if s["CLT"] >= 103:
+            self.signals.add(source, s, s, "CLT crítica (bruto)")
+        elif (
+            s["Time"] >= self._cut_until
+            and s["TPS"] >= 15
+            and s["PW"] > 0.15
+            and s["Engine"] == 1
+            and s["Sync status"] == 2
+            and s["CLT"] >= 75
+        ):
+            if s["AFR"] >= 17.3:
+                self.signals.add(source, s, s, "AFR no limite de leitura (bruto)")
+                if self.signals.current():
+                    self._warn(
+                        "AFR no limite de leitura com injeção ativa. Confira a wideband, o escape e a alimentação antes de ajustar."
+                    )
+            elif s["AFR"] - s["AFR Target"] > 1.1:
+                self.signals.add(source, s, s, "AFR acima do alvo (bruto)")
+            elif s["AFR Target"] - s["AFR"] > 0.65 and s["FuelLoad"] >= 85:
+                self.signals.add(source, s, s, "AFR abaixo do alvo em alta carga (bruto)")
+            else:
+                self.signals.split()
+        else:
+            self.signals.split()
         now, rpm, load = s["Time"], s["RPM"], s["FuelLoad"]
         self.peak_clt = s["CLT"] if self.peak_clt is None else max(self.peak_clt, s["CLT"])
         critical = (
@@ -561,7 +595,9 @@ class Session:
         problem = self._filter(s, prev, dt)
         if problem:
             if problem == "Eixo incompatível":
-                self._warn("FuelLoad diverge do eixo MAP/ITB. Confira mapa, canais e firmware.")
+                self._warn(
+                    "FuelLoad e o canal de conferência divergiram. Confira escala e sincronização dos canais; isso não prova erro no mapa."
+                )
             return self._reject(problem, 0.65)
         # Separate descriptive ITB crossover observations from the VE estimator.
         ratio = s["MAP"] / s["Baro Pressure"]
@@ -583,7 +619,7 @@ class Session:
         while len(self.history) > 1 and self.history[1]["Time"] < now - 2.8:
             self.history.popleft()
         if now - self.history[0]["Time"] < max(delay, 0.40):
-            return self._reject("Alinhamento da sonda")
+            return self._reject("Aguardando histórico da sonda")
         ev = min(reversed(self.history), key=lambda x: abs(now - delay - x["Time"]))
         if (
             abs(now - delay - ev["Time"]) > 0.12
@@ -627,6 +663,9 @@ class Session:
             return self._reject("Reservado / diagnóstico")
         if abs(error) > 0.12 or abs(s["AFR"] - ev["AFR Target"]) > 1.1:
             return self._reject("Erro excessivo: diagnosticar", 0.65)
+        self.episodes.add(
+            source, s, ev, "Entre nós (sem alteração)" if peak < 0.55 else "Região de VE (observação)"
+        )
         self.resolution.qualify(s, ev, original * (1 + error) - interpolated)
         if peak < 0.55:
             return self._reject("Entre células")
@@ -780,4 +819,5 @@ class Session:
             if self.latest
             else (),
             last_filter=self.last_filter,
+            episodes=self.signals.snapshot() + self.episodes.snapshot(),
         )
