@@ -22,6 +22,37 @@ class Job:
         self.follow = follow
         self.stop = Event()
         self.cancel = Event()
+        self.current_file = ""
+
+    @staticmethod
+    def recovery(message):
+        if "não combinam" in message:
+            return "O log e o MSQ indicam versões diferentes. Em “Abrir mapa MSQ”, selecione a cópia salva quando gravou este log. Não troque o firmware para contornar o aviso."
+        if "canal" in message.lower() or "coluna" in message.lower():
+            return "Abra o MLG v2 original de DataLogs. Se o erro continuar, verifique no TunerStudio se o INI M52 e os canais listados estão presentes. Um CSV reduzido pode não conter as proteções necessárias."
+        if "duplicado" in message:
+            return "A mesma gravação foi selecionada duas vezes. Selecione arquivos distintos, sem trechos sobrepostos."
+        if "incompleto" in message or "Sem amostras" in message:
+            return "Finalize a gravação no TunerStudio. Use Analisar logs para abrir o arquivo completo. Um registro cortado não pode validar a VE."
+        return "Confira se a gravação terminou e se o arquivo abre no TunerStudio. Selecione o log original do mesmo projeto sem concatenar ou converter dados."
+
+    def _open(self, path, emit):
+        # A TS log can exist before the complete header is flushed. Wait only
+        # for an incomplete header on an explicitly selected growing file.
+        started = monotonic()
+        while not self.cancel.is_set():
+            try:
+                return LogReader(path)
+            except ValueError as exc:
+                if not self.follow or not any(
+                    k in str(exc) for k in ("Cabeçalho MLG incompleto", "Cabeçalho Time / RPM ausente")
+                ):
+                    raise
+                if self.stop.is_set() or monotonic() - started >= 20:
+                    raise ValueError("Cabeçalho incompleto. Nenhuma gravação legível.") from exc
+                emit(self.session.fit())
+                self.stop.wait(0.60)
+        return None
 
     def run(self, emit=lambda report: None):
         seen = set()
@@ -29,7 +60,10 @@ class Job:
             raise ValueError("Sessão já usada. Inicie uma nova análise.")
         last_emit = 0.0
         for path in self.paths:
-            reader = LogReader(path)
+            self.current_file = path.name
+            reader = self._open(path, emit)
+            if reader is None:
+                return None
             try:
                 self.session.start_log(path.name, reader.version)
                 if (
@@ -48,7 +82,13 @@ class Job:
                         self.session.observe(row)
                     now = monotonic()
                     if now - last_emit >= 0.6:
-                        emit(self.session.fit())
+                        preview = self.session.fit()
+                        if self.follow:
+                            preview = replace(
+                                preview,
+                                at_tail=reader.file.tell() >= path.stat().st_size or reader.partial,
+                            )
+                        emit(preview)
                         last_emit = now
                     if not batch:
                         if final:
@@ -67,4 +107,6 @@ class Job:
                 seen.add(digest.digest())
             finally:
                 reader.close()
+        if self.cancel.is_set():
+            return None
         return replace(self.session.fit(), finalized=True)

@@ -99,6 +99,9 @@ class Observation:
     count: int
     noise: float
     replay: tuple
+    afr: float
+    target: float
+    ego: float
 
 
 class Visit:
@@ -110,9 +113,9 @@ class Visit:
         self.end = start
         self.samples = deque(maxlen=240)
 
-    def append(self, t, basis, err, afr_error, fixed, original):
+    def append(self, t, basis, err, afr_error, fixed, original, afr, target, ego):
         self.end = t
-        self.samples.append((t, basis, err, afr_error, fixed, original))
+        self.samples.append((t, basis, err, afr_error, fixed, original, afr, target, ego))
 
     def summary(self):
         if len(self.samples) < MIN_FRAMES or self.end - self.samples[0][0] < MIN_SECONDS - 1e-8:
@@ -134,6 +137,9 @@ class Visit:
             len(good),
             noise,
             tuple((s[4], s[5], s[2]) for s in good),
+            median(s[6] for s in good),
+            median(s[7] for s in good),
+            median(s[8] for s in good),
         )
 
 
@@ -156,6 +162,10 @@ class Cell:
     reason: str = "Não houve registro próximo deste ponto."
     before: float | None = None
     after: float | None = None
+    discard: str = ""
+    afr: float | None = None
+    target: float | None = None
+    ego: float | None = None
 
     @property
     def delta(self):
@@ -179,6 +189,9 @@ class Report:
     after: float | None
     distribution: Distribution
     finalized: bool = False
+    last_frame: tuple = ()
+    last_filter: str = ""
+    at_tail: bool = False
 
     @property
     def changed(self):
@@ -304,6 +317,16 @@ class Session:
         self.seen = Counter()
         self.counts = Counter()
         self.warnings = list(tune.warnings)
+        self.spark_issues = tuple(
+            (tune.ign_rpm[k % 16], tune.ign_load[k // 16], v)
+            for k, v in enumerate(tune.spark)
+            if tune.ign_load[k // 16] >= 85 and v > 28
+        )
+        if self.spark_issues:
+            rpm, load, val = self.spark_issues[0]
+            self._warn(
+                f"Ignição: {len(self.spark_issues)} ponto(s) acima de 28° com carga ≥ 85. Primeiro: {rpm:g} RPM, carga {load:g}, {val:g}°. Revise TPS / Ignição."
+            )
         self.logs = []
         self.history = deque(maxlen=640)
         self.visits = [deque(maxlen=16) for _ in range(256)]
@@ -320,6 +343,8 @@ class Session:
         self._departed = set()
         self._reserved = [deque(maxlen=240) for _ in range(256)]
         self.latest = None
+        self.last_filter = ""
+        self._cut_until = -1.0
 
     def start_log(self, name, version):
         if version and version != self.tune.version:
@@ -332,6 +357,9 @@ class Session:
         self._last_near.clear()
         self._departed.clear()
         self._last, self._t, self._until, self._active = None, -1.0, -1.0, None
+        self._cut_until = -1.0
+        self.latest = None
+        self.last_filter = ""
         self.history.clear()
 
     def _warn(self, text):
@@ -339,6 +367,7 @@ class Session:
             self.warnings.append(text)
 
     def _reject(self, reason, pause=0.0):
+        self.last_filter = reason
         self.reasons[reason] += 1
         if self._nearest is not None:
             self.local_reasons[self._nearest][reason] += 1
@@ -425,6 +454,55 @@ class Session:
             return "Transiente"
         return None
 
+    def _check_loaded_afr(self, s):
+        # Safety triage is independent of fit eligibility: a clipped wideband
+        # reading must not make an earlier low-load candidate exportable.
+        now = s["Time"]
+        if (
+            s["DFCO"]
+            or s["PW"] <= 0.15
+            or s["Hard Limiter"]
+            or s["RPM"] >= 6650
+            or (s["TPS"] < 2 and s["RPM"] > 1300)
+            or s.get("TPS DOT", 0) < -25
+            or int(s["M52 Status Flags"]) & 0x20
+            or any(
+                s.get(k, 0)
+                for k in (
+                    "Fuel Cut",
+                    "Soft Limiter",
+                    "Hard Launch",
+                    "Boost cut",
+                    "Engine Prot. RPM",
+                    "Engine Prot. CLT",
+                )
+            )
+        ):
+            self._cut_until = max(self._cut_until, now + 0.65)
+            return
+        if (
+            now < self._cut_until
+            or s["Sync status"] != 2
+            or s["RPM"] < 600
+            or s["TPS"] < 15
+            or s["CLT"] < 60
+        ):
+            return
+        loaded = (
+            s["FuelLoad"] >= 65
+            or s["TPS"] >= 55
+            or (s["Baro Pressure"] >= 65 and s["MAP"] >= 0.85 * s["Baro Pressure"])
+        )
+        suspect = (
+            not 10.5 <= s["AFR"] <= 16.8
+            or not 11.5 <= s["AFR Target"] <= 16
+            or s["AFR"] - s["AFR Target"] > 1.1
+        )
+        if loaded and suspect:
+            self._warn(
+                "Leitura de AFR suspeita sob carga. Confira sonda, alvo e alimentação em dinamômetro. Isso não confirma mistura pobre."
+            )
+
     def observe(self, s):
         self.total += 1
         self._nearest = None
@@ -434,6 +512,7 @@ class Session:
             self._last = None
             self._warn("Amostras ausentes ou não finitas. Sessão apenas para diagnóstico.")
             return self._reject("Dados inválidos", 0.65)
+        self._check_loaded_afr(s)
         now, rpm, load = s["Time"], s["RPM"], s["FuelLoad"]
         self.peak_clt = s["CLT"] if self.peak_clt is None else max(self.peak_clt, s["CLT"])
         critical = (
@@ -551,6 +630,7 @@ class Session:
         self.resolution.qualify(s, ev, original * (1 + error) - interpolated)
         if peak < 0.55:
             return self._reject("Entre células")
+        self.last_filter = "Amostra aceita"
         self.accepted += 1
         self.counts[k] += 1
         # Contribution to the *relative* change in interpolated VE.
@@ -566,7 +646,17 @@ class Session:
                 visit.earlier = self.visits[k][-1]
             self._departed.discard(k)
             self._active = self._last_visit[k] = visit
-        self._active.append(now, basis, error, abs(s["AFR"] - ev["AFR Target"]), fixed, original)
+        self._active.append(
+            now,
+            basis,
+            error,
+            abs(s["AFR"] - ev["AFR Target"]),
+            fixed,
+            original,
+            s["AFR"],
+            ev["AFR Target"],
+            ev["Gego"],
+        )
         if self._active.earlier is not None and len(self._active.samples) > len(
             self._active.earlier.samples
         ):
@@ -591,6 +681,8 @@ class Session:
                 sum(o.seconds for o in obs),
             )
             cells.append(cell)
+            if self.local_reasons[k]:
+                cell.discard = self.local_reasons[k].most_common(1)[0][0]
             if cell.zone == "Reservado":
                 cell.state, cell.reason = (
                     "Reservado",
@@ -602,6 +694,9 @@ class Session:
                 continue
             if obs:
                 held[k] = obs[-1]
+                cell.afr = median(o.afr for o in obs)
+                cell.target = median(o.target for o in obs)
+                cell.ego = median(o.ego for o in obs)
                 cell.error = median(o.error for o in obs) * 100
                 cell.spread = (max(o.error for o in obs) - min(o.error for o in obs)) * 100
                 cell.afr_error = median(o.afr_error for o in obs)
@@ -659,11 +754,7 @@ class Session:
         changes = [c for c in cells if c.new != c.base]
         before = median(c.before for c in changes) if changes else None
         after = median(c.after for c in changes) if changes else None
-        spark = [
-            (self.tune.ign_rpm[k % 16], self.tune.ign_load[k // 16], val)
-            for k, val in enumerate(self.tune.spark)
-            if self.tune.ign_load[k // 16] >= 85 and val > 28
-        ]
+        spark = self.spark_issues
         points = []
         for rpm, ref, readings in zip(self.tune.itb_rpm, self.tune.switch, self.breakpoints):
             if len(readings) >= 10:
@@ -683,4 +774,10 @@ class Session:
             before,
             after,
             self.resolution.snapshot(bool(self.warnings or spark)),
+            last_frame=tuple(
+                self.latest[key] for key in ("Time", "RPM", "FuelLoad", "AFR", "AFR Target", "CLT")
+            )
+            if self.latest
+            else (),
+            last_filter=self.last_filter,
         )

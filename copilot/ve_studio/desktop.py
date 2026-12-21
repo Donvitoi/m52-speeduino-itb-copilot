@@ -32,9 +32,11 @@ from PySide6.QtWidgets import (
 from .analysis import REGIONS, Session
 from .axis_view import AxisDialog
 from .demo import demo_tune, demonstration
+from .plan import problems, ranked, save_plan
 from .review import candidate, export_csv
 from .runner import Job
 from .sources import Tune
+from .workflow import Reading, Result, Welcome
 
 INK = "#e8eef0"
 GREY = "#99abb5"
@@ -132,7 +134,7 @@ class Matrix(QWidget):
         self.selected = 85
         self.layer = 0
         self.zone = None
-        self.setMinimumSize(645, 336)
+        self.setMinimumSize(645, 304)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setCursor(Qt.CursorShape.CrossCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -267,7 +269,9 @@ class ReaderThread(QThread):
 class Studio(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("M52   /   VE Studio     ·     análise local")
+        self.setWindowTitle("M52 Co-Pilot   /   VE Studio    •    Plano de acerto")
+        self.paths = ()
+        self.setAcceptDrops(True)
         available = self.screen().availableGeometry()
         self.resize(min(1280, available.width()), min(810, available.height() - 55))
         self.setMinimumSize(min(1080, available.width()), min(690, available.height() - 55))
@@ -278,23 +282,27 @@ class Studio(QMainWindow):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         self.setCentralWidget(scroll)
+        self.shell = QStackedWidget()
+        scroll.setWidget(self.shell)
+        self.welcome = Welcome(self)
+        self.shell.addWidget(self.welcome)
         page = QWidget()
-        scroll.setWidget(page)
+        self.shell.addWidget(page)
         root = QVBoxLayout(page)
-        root.setContentsMargins(20, 16, 20, 14)
-        root.setSpacing(9)
+        root.setContentsMargins(18, 12, 18, 12)
+        root.setSpacing(7)
         bar = row(root, 10)
         bar.addWidget(label("///", 25, ORANGE, 900))
-        bar.addWidget(label("M52", 23, INK, 800))
-        bar.addWidget(label("VE STUDIO", 16, GREY, 600))
+        bar.addWidget(label("M52 CO-PILOT", 18, INK, 750))
+        bar.addWidget(label("VE STUDIO", 14, GREY, 600))
         bar.addStretch()
         self.example = button(bar, "Exemplo", self.demo)
-        self.open_map = button(bar, "1   Abrir mapa MSQ", self.choose_map, "primary")
+        self.open_map = button(bar, "1   Abrir mapa MSQ", self.choose_map)
         self.logs = button(bar, "2   Analisar logs", lambda: self.choose_logs(False))
         self.logs.setToolTip(
             "Selecione todas as gravações do mesmo mapa de uma vez. Substitui a sessão anterior."
         )
-        self.follow = button(bar, "Acompanhar log", lambda: self.choose_logs(True))
+        self.follow = button(bar, "Ao vivo por log", lambda: self.choose_logs(True))
         self.follow.setToolTip(
             "Antes de sair, abra o arquivo em gravação no TunerStudio. Não é uma conexão com a ECU."
         )
@@ -321,9 +329,26 @@ class Studio(QMainWindow):
             number = label("", 24, MINT if self.metrics else INK, 650)
             col.addWidget(number)
             self.metrics.append(number)
+        nav = row(root)
+        self.plan_btn = button(nav, "Plano de acerto", lambda: self.go(0))
+        self.map_btn = button(nav, "Mapa e detalhes", lambda: self.go(1))
+        for btn in (self.plan_btn, self.map_btn):
+            btn.setCheckable(True)
         self.notice = label("", 13, ORANGE, 500, True)
-        root.addWidget(self.notice)
-        body = row(root, 12)
+        nav.addWidget(self.notice, 1)
+        self.pages = QStackedWidget()
+        root.addWidget(self.pages, 1)
+        self.results = Result()
+        self.results.request.connect(self.perform)
+        self.results.focus_point.connect(self.show_cell)
+        self.pages.addWidget(self.results)
+        self.reading = Reading()
+        map_page = QWidget()
+        self.pages.addWidget(map_page)
+        self.pages.addWidget(self.reading)
+        body = QHBoxLayout(map_page)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(12)
         main = panel(body, 12, 1)
         header = row(main)
         self.head = label("VE  /  16 × 16", 15, INK, 650)
@@ -404,9 +429,49 @@ class Studio(QMainWindow):
             label("Revise com o carro parado. Nenhuma gravação automática.", 12, GREY, 500, True), 1
         )
         self.axes_btn = button(footer, "Resolução e degraus", self.show_axes)
-        self.export = button(footer, "Relatório CSV", self.save_report)
-        self.copy = button(footer, "Revisar e criar cópia MSQ", self.save_candidate, "primary")
-        self.demo()
+        self.export = button(footer, "Dados CSV", self.save_report)
+        self.save_text = button(footer, "Salvar plano TXT", self.save_text_plan)
+        self.copy = button(footer, "Revisar cópia MSQ", self.save_candidate, "primary")
+        self.shell.setCurrentIndex(0)
+
+    def perform(self, command):
+        actions = {
+            "why": self.results.explain,
+            "map": self.choose_map,
+            "logs": lambda: self.choose_logs(False),
+            "cell": self.results.jump,
+            "add": lambda: self.choose_logs(False, add=True),
+            "copy": self.save_candidate,
+            "axes": self.show_axes,
+        }
+        if not self.job_thread and command in actions:
+            actions[command]()
+
+    def go(self, index):
+        if self.job_thread and index == 0:
+            index = 2
+        self.pages.setCurrentIndex(index)
+        self.plan_btn.setChecked(index != 1)
+        self.map_btn.setChecked(index == 1)
+        self.copy.setVisible(index == 1 and self.copy.isEnabled())
+        self.centralWidget().verticalScrollBar().setValue(0)
+
+    def show_cell(self, k):
+        self.area.setCurrentIndex(0)
+        self.layer.setCurrentIndex(0)
+        self.pick(k)
+        self.go(1)
+
+    def save_text_plan(self):
+        if self.job_thread or not self.save_text.isEnabled():
+            return
+        path = self.destination("Plano-VE", "txt")
+        if path:
+            try:
+                save_plan(self.report, path)
+                self.notice.setText("Plano salvo: " + path.name)
+            except (OSError, ValueError) as exc:
+                QMessageBox.warning(self, "Não foi possível salvar o plano.", str(exc))
 
     def tab(self, n):
         self.stack.setCurrentIndex(n)
@@ -461,12 +526,12 @@ class Studio(QMainWindow):
         boundaries = sum(c.index in edge for edge in self.report.distribution.edges)
         note = f"\n{boundaries} borda(s) ITB sem suavização entre vizinhos." if boundaries else ""
         self.detail.setText(c.reason + note)
-        self.next_btn.setEnabled(
-            any(
-                not self.matrix.zone or self.report.cells[i].zone == self.matrix.zone
-                for i in self.report.changed
-            )
-        )
+        ids = [
+            i
+            for i in self.report.changed
+            if not self.matrix.zone or self.report.cells[i].zone == self.matrix.zone
+        ]
+        self.next_btn.setVisible(bool(ids) and (len(ids) > 1 or c.index not in ids))
 
     def refresh_caption(self):
         if self.report is None:
@@ -492,9 +557,10 @@ class Studio(QMainWindow):
         self.badge.setText(
             "EXEMPLO SIMULADO" if demo else ("LEITURA EM CURSO" if active else "REVISÃO LOCAL")
         )
+        source = report.source or (self.job_thread.job.current_file if active else "")
         self.context.setText(
             f"{tune.path.name}   /   {tune.version}    ·    "
-            + (report.source or "Escolha um log do mesmo mapa.")
+            + (source or "Escolha um log do mesmo mapa.")
         )
         self.context.setToolTip(self.context.text())
         ok, change, total = report.progress()
@@ -506,28 +572,26 @@ class Studio(QMainWindow):
         )
         for w, v in zip(self.metrics, values):
             w.setText(v)
-        if demo:
-            notice = "Dados fictícios. Abra o MSQ da sua ECU para iniciar uma sessão."
-        elif report.warnings:
-            notice = report.warnings[-1] + "  ·  Apenas diagnóstico."
-        elif report.spark_issues:
-            notice = "Exportação bloqueada: confira o teto de avanço na aba TPS / Ignição."
-        elif active and self.job_thread.job.follow:
-            if self._last_count != report.total:
+        if active:
+            follow = self.job_thread.job.follow
+            if report.total != self._last_count:
                 self._last_count, self._last_update = report.total, monotonic()
+            if follow and report.at_tail and report.total:
+                if self._tail_count is None:
+                    self._tail_count = report.total
+                self._advancing = report.total > self._tail_count
             age = int(monotonic() - self._last_update)
-            notice = (
-                f"Sem novos registros há {age} s. Verifique a gravação só depois de estacionar."
-                if age >= 4
-                else "Leitura do arquivo, sujeita a atraso. Não interaja com a tela ao dirigir."
+            self.reading.refresh(report, follow, age, self._advancing)
+            self.notice.setText(
+                ("Somente diagnóstico   /   " + problems(report)[0])
+                if problems(report)
+                else (
+                    "Resultados provisórios  /  sem escrita na ECU"
+                    if age < 4
+                    else "Sem atualização do arquivo • confira a gravação ao estacionar"
+                )
             )
-        elif active:
-            notice = "Lendo gravações… resultados provisórios."
-        elif report.total:
-            notice = "A estimativa não é uma medição pós-ajuste. " + report.next_review()
-        else:
-            notice = "Inicie um log MLG no TunerStudio ou selecione os logs já encerrados deste mapa."
-        self.notice.setText(notice)
+        self.plan_btn.setText("Leitura do log" if active else "Plano de acerto")
         self.areas.setText(
             "\n".join(
                 f"{z}     {a} + {b} de {n}" for z in REGIONS[:-1] for a, b, n in [report.progress(z)]
@@ -540,7 +604,7 @@ class Studio(QMainWindow):
         )
         peak = f"CLT máx. {report.peak_clt:.1f} °C" if report.peak_clt is not None else ""
         self.notes.setText(
-            "\n".join([peak, *report.warnings] if report.warnings else [peak, report.next_review()])
+            "\n".join([peak, problems(report)[0]] if problems(report) else [peak, report.next_review()])
         )
         self.plot.series = list(zip(tune.tps_x, tune.tps_y))
         self.plot.update()
@@ -571,6 +635,28 @@ class Studio(QMainWindow):
         self.stop.setVisible(active)
         self.axes_btn.setEnabled(not active)
         self.export.setEnabled(not active and bool(report.total))
+        self.save_text.setEnabled(not active and bool(report.total))
+        self.export.setVisible(self.export.isEnabled())
+        self.save_text.setVisible(self.save_text.isEnabled())
+        self.follow.setVisible(not demo and not active)
+        self.logs.setVisible(not demo and not active)
+        self.example.setVisible(not demo and not active)
+        self.open_map.setVisible(not active)
+        self.axes_btn.setVisible(not active)
+        if not active:
+            self.results.populate(report)
+            issues = problems(report)
+            if issues:
+                self.notice.setText("Somente diagnóstico   /   " + issues[0])
+            elif demo:
+                self.notice.setText("Simulação • sem gravação")
+            elif not report.total:
+                self.notice.setText("Mapa pronto  /  escolha o log")
+            else:
+                self.notice.setText(
+                    f"Análise concluída  •  {report.total} registros  •  {len(self.paths)} "
+                    + ("arquivo" if len(self.paths) == 1 else "arquivos")
+                )
         self.copy.setEnabled(
             not active
             and report.finalized
@@ -579,6 +665,7 @@ class Studio(QMainWindow):
             and not report.warnings
             and not report.spark_issues
         )
+        self.copy.setVisible(self.pages.currentIndex() == 1 and self.copy.isEnabled())
         self.refresh_caption()
         self.inspect()
         self.matrix.update()
@@ -589,28 +676,76 @@ class Studio(QMainWindow):
         self.tab(0)
 
     def demo(self):
+        self.paths = ()
+        self.shell.setCurrentIndex(1)
         s = Session(demo_tune(), demo=True)
         s.start_log("3 passagens sintéticas", s.tune.version)
         for sample in demonstration(s.tune):
             s.observe(sample)
         self.render(s.fit())
         self.reset_view()
-        self.pick(self.report.changed[len(self.report.changed) // 2])
+        self.pick(ranked(self.report)[0].index)
+        self.go(0)
 
     def choose_map(self):
         path, _ = QFileDialog.getOpenFileName(
             self, "Mapa salvo no TunerStudio", "", "Mapas (*.msq *.MSQ)"
         )
         if path:
-            try:
-                self.render(Session(Tune.read(path)).fit())
-                self.reset_view()
-                self.pick(0)
-                self.tab(1)
-            except (ValueError, OSError) as exc:
-                QMessageBox.warning(self, "Mapa não carregado", str(exc))
+            self.load_map(path)
 
-    def choose_logs(self, follow):
+    def load_map(self, path):
+        try:
+            fresh = Session(Tune.read(path)).fit()
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(
+                self,
+                "Mapa não carregado",
+                f"{Path(path).name}: {exc}\n\nSalve uma cópia completa do projeto M52 no TunerStudio. O arquivo anterior não foi trocado.",
+            )
+            return False
+        self.paths = ()
+        self.shell.setCurrentIndex(1)
+        self.render(fresh)
+        self.reset_view()
+        self.pick(0)
+        self.tab(1)
+        self.go(0)
+        return True
+
+    def dragEnterEvent(self, event):
+        if (
+            not self.job_thread
+            and event.mimeData().hasUrls()
+            and all(u.isLocalFile() for u in event.mimeData().urls())
+        ):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        if self.job_thread:
+            return
+        files = [Path(u.toLocalFile()) for u in event.mimeData().urls() if u.isLocalFile()]
+        maps = [p for p in files if p.suffix.lower() == ".msq"]
+        logs = [p for p in files if p.suffix.lower() in (".mlg", ".msl", ".csv")]
+        if (
+            not files
+            or len(maps) > 1
+            or len(maps) + len(logs) != len(files)
+            or (not maps and (not self.report or self.report.demo))
+        ):
+            QMessageBox.warning(
+                self,
+                "Arquivos não carregados",
+                "Arraste um MSQ completo e os logs MLG, MSL ou CSV do mesmo mapa.",
+            )
+            return
+        if maps and not self.load_map(maps[0]):
+            return
+        if logs:
+            self.import_logs(logs, False)
+        event.acceptProposedAction()
+
+    def choose_logs(self, follow, add=False):
         filters = "Logs TunerStudio (*.mlg *.msl *.csv *.MLG *.MSL *.CSV)"
         parent = self.tune.path.parent
         start = str(parent / "DataLogs" if (parent / "DataLogs").is_dir() else parent)
@@ -623,41 +758,93 @@ class Studio(QMainWindow):
             paths, _ = QFileDialog.getOpenFileNames(
                 self, "Logs do mesmo mapa (processados por nome)", start, filters
             )
-        if not paths:
+        if paths:
+            self.import_logs(paths, follow, add)
+
+    def import_logs(self, paths, follow=False, add=False):
+        if self.job_thread or not self.report or self.report.demo:
             return
         try:
             if Tune.read(self.tune.path) != self.tune:
                 raise ValueError("Seu MSQ mudou. Selecione a versão usada na gravação.")
-            self.start_job(Job(self.tune, paths, follow))
+            files = tuple(dict.fromkeys(Path(p).resolve() for p in paths))
+            if add:
+                files = tuple(dict.fromkeys((*self.paths, *files)))
+                if len(files) == len(self.paths):
+                    raise ValueError(
+                        "Esses logs já estão na sessão. Selecione outra gravação do mesmo mapa."
+                    )
+            self.start_job(Job(self.tune, files, follow), preserve=add)
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Sessão não iniciada", str(exc))
 
-    def start_job(self, job):
+    def start_job(self, job, *, preserve=False):
+        self._prior = (
+            (self.paths, self.report) if preserve and self.report and self.report.finalized else None
+        )
         self._last_count, self._last_update = 0, monotonic()
+        self._advancing = False
+        self._tail_count = None
+        self.shell.setCurrentIndex(1)
         self.job_thread = ReaderThread(job)
         self.reset_view()
+        self.go(2)
         self.render(job.session.fit())
         self.tab(1)
         self.stop.setEnabled(True)
-        self.stop.setText("Encerrar leitura" if job.follow else "Cancelar")
-        self.job_thread.frame.connect(self.render)
+        self.stop.setText("Encerrar e ver plano" if job.follow else "Cancelar")
+        self.job_thread.frame.connect(self.progress_frame)
         self.job_thread.finished.connect(self.finished)
         self.job_thread.start()
+
+    def progress_frame(self, report):
+        if self.sender() is self.job_thread and self.job_thread is not None:
+            self.render(report)
 
     def finish(self):
         worker = self.job_thread
         if worker:
             self.stop.setEnabled(False)
+            self.stop.setText("Finalizando…")
             (worker.job.stop if worker.job.follow else worker.job.cancel).set()
 
     def finished(self):
         worker = self.job_thread
         self.job_thread = None
+        prior, self._prior = self._prior, None
+        if worker.result is None and prior:
+            self.paths, report = prior
+            self.render(report)
+            self.go(0)
+            message = "Não adicionei os novos logs. O plano anterior foi mantido."
+            self.notice.setText(message)
+            if worker.error:
+                QMessageBox.warning(
+                    self,
+                    "Plano anterior mantido",
+                    f"{worker.job.current_file}: {worker.error}\n\n{worker.job.recovery(worker.error)}\n\n{message}",
+                )
+            worker.deleteLater()
+            return
+        self.paths = worker.job.paths if worker.result else ()
         self.render(worker.result or Session(self.tune).fit())
+        self.go(0)
         if worker.error:
-            QMessageBox.warning(self, "Leitura interrompida. Resultados descartados.", worker.error)
-        elif self.report.changed:
-            self.pick(self.report.changed[0])
+            self.results.title.setText("Não foi possível analisar estes arquivos")
+            self.results.message.setText(worker.error)
+            self.results.section.setText("COMO CORRIGIR")
+            self.results.no_rows.setText(worker.job.recovery(worker.error))
+            self.results.side_title.setText("Arquivo em análise")
+            self.results.values.setText(worker.job.current_file)
+            self.results.advice.setText(
+                "Nenhum resultado parcial foi liberado. Corrija a seleção e tente novamente."
+            )
+            self.results.primary.setText("Escolher outros logs")
+            self.notice.setText("Análise interrompida • nenhuma alteração salva")
+        elif not worker.result:
+            self.notice.setText("Análise cancelada. Escolha outro log.")
+        elif self.results.current is not None:
+            self.pick(self.results.current.index)
         worker.deleteLater()
 
     def closeEvent(self, event):

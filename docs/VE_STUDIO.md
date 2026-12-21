@@ -1,4 +1,23 @@
-# M52 • VE Studio | Comece aqui
+# M52 Co-Pilot • VE Studio | Comece aqui
+
+**Abra só o VE Studio.** É a janela de acerto de combustível do M52 Co-Pilot. Não precisa abrir o painel web antigo. O TunerStudio é o programa que se comunica com a ECU.
+
+## Já tenho um mapa e um log. E agora?
+
+1. Arraste para a janela **o MSQ e o log juntos**. Ou clique em **Abrir mapa MSQ** e depois em **Analisar logs**. Dê preferência ao MLG original.
+2. Aguarde o **Plano de acerto** abrir sozinho. A primeira linha mostra o ponto prioritário. Cada linha tem RPM, carga, VE atual, visitas, erro com EGO e resultado. Selecione a linha e clique em **Localizar no mapa** para ver onde ela fica. Volte ao plano pelo botão **Plano de acerto**.
+3. Use o botão verde conforme a situação:
+
+| O que apareceu | O que fazer |
+| --- | --- |
+| **Revisar e criar cópia MSQ** | Confira cada alteração e só confirme com o carro parado. Salve com outro nome e compare no TunerStudio offline. É uma proposta para validação, não uma alteração na ECU. |
+| **Adicionar logs** | A leitura foi útil, mas não se repetiu o suficiente. Adicione outros logs independentes do mesmo mapa. Não duplique nem divida uma mesma gravação para atingir o mínimo. |
+| **Ver bloqueios e soluções** ou **Ver descartes e soluções** | Leia os motivos e as quantidades. O aplicativo não libera uma cópia quando não pode justificar o ajuste. Resolva a causa em vez de desligar proteções. |
+| **Inspecionar ponto** | As passagens discordaram ou a correção pioraria outro ponto. Confira o histórico do mapa, a sonda e a região vizinha. |
+| **Ver cobertura** | Confira o que foi medido e o que falta. Nenhuma mudança justificada não significa que o mapa inteiro esteja acertado. |
+| **Escolher outros logs** | A leitura falhou. A tela informa o arquivo, o erro e como corrigir. O programa não exporta um resultado parcial. |
+
+4. **Salvar plano TXT** guarda o diagnóstico, os motivos de descarte e os próximos passos por ponto, mesmo com zero propostas. Isso não altera o mapa. **Dados CSV** guarda as 256 células para análise detalhada.
 
 **Para que serve:** analisar a mistura com a calibração que está no carro. O TunerStudio continua conectado à ECU e grava o log. O Studio abre uma janela própria, lê o arquivo e calcula uma proposta de VE. Não precisa de navegador, servidor, plug-in Java, IA externa ou outra conexão USB.
 
@@ -9,7 +28,7 @@
 1. Extraia o ZIP **inteiro** em uma pasta com permissão de escrita. Não abra o aplicativo dentro do ZIP. Se estiver usando o repositório, use a pasta que contém este projeto.
 2. Instale o Python 3.10 a 3.13 de 64 bits. A primeira abertura requer internet para instalar a interface Qt. Depois a análise funciona offline.
 3. **Windows:** abra `start_ve_studio.bat`. **Mac:** abra `start_ve_studio.command`. **Linux:** use `bash start_ve_studio.command` na pasta extraída. Se o sistema bloquear a execução, respeite a política do computador. Não é necessário alterar permissões de segurança nem usar administrador.
-4. Aparece **EXEMPLO SIMULADO**. Selecione **Δ pontos VE** e clique em uma célula azul-clara. Veja a VE anterior, a proposta e a estimativa na última passagem. **Próxima proposta** percorre as mudanças. O exemplo não gera MSQ.
+4. Para testar sem seus arquivos, clique em **Ver exemplo simulado**. Selecione uma linha e clique em **Localizar no mapa**. O exemplo não gera MSQ. Para sair, clique em **Abrir meu mapa**.
 
 Se o iniciador não funcionar, confira a versão do Python, a instalação do `venv` e a internet. Para usuários técnicos: em um ambiente virtual com as dependências de `requirements-studio.txt`, rode `python -m copilot.ve_studio` na pasta extraída. A janela foi testada em Linux com Qt, não em Windows/macOS físicos.
 
@@ -23,15 +42,15 @@ Se o iniciador não funcionar, confira a versão do Python, a instalação do `v
 
 ## 3. Grave ou reproduza
 
-**Já tenho gravações:** clique em **2 Analisar logs** e selecione de uma só vez os registros do mesmo mapa. Eles são lidos por ordem alfabética do nome, idealmente com data e hora. Cada análise substitui a anterior. Para continuar em outro dia, reúna novamente os arquivos não sobrepostos da mesma calibração.
+**Já tenho gravações:** clique em **2 Analisar logs** e selecione de uma só vez os registros do mesmo mapa. Eles são lidos por ordem alfabética do nome, idealmente com data e hora. **Analisar logs** inicia uma seleção nova. **Adicionar logs** relê os anteriores junto com os novos. Se a adição falhar, o plano anterior é mantido. Guarde os arquivos originais: para continuar outro dia, abra todos os logs da mesma calibração.
 
-**Quero acompanhar uma gravação:** ainda estacionado, inicie o datalog no TunerStudio (preferencialmente MLG v2). No VE Studio, clique em **Acompanhar log** e selecione o arquivo que está crescendo, normalmente em `DataLogs`. Confirme que o total de registros aumenta. Deixe o computador preso, sem operar a tela em movimento. Se o TunerStudio só liberar o arquivo ao terminar, use a análise de logs encerrados. Não abra uma segunda conexão com a ECU.
+**Quero acompanhar uma gravação:** ainda estacionado, inicie o datalog no TunerStudio (preferencialmente MLG v2). No VE Studio, clique em **Ao vivo por log** e selecione o arquivo que está crescendo, normalmente em `DataLogs`. Confirme que o total de registros aumenta. Deixe o computador preso, sem operar a tela em movimento. Se o TunerStudio só liberar o arquivo ao terminar, use a análise de logs encerrados. Não abra uma segunda conexão com a ECU.
 
-**Quando terminar:** com o carro parado, encerre primeiro a gravação no TunerStudio. Depois clique em **Encerrar leitura** no Studio. Se faltar o fim do último registro, o diagnóstico fica disponível, mas a cópia MSQ é bloqueada: reabra o log finalizado.
+**Quando terminar:** com o carro parado, encerre primeiro a gravação no TunerStudio. Depois clique em **Encerrar e ver plano** no Studio. Os valores durante a leitura são do último registro do arquivo. Se o arquivo parar de crescer por 4 segundos, o Studio oculta os números para não parecer que continuam ao vivo. Se faltar o fim do último registro, o diagnóstico fica disponível, mas a cópia MSQ é bloqueada: reabra o log finalizado.
 
 ## 4. Leia o mapa sem tentar pintar tudo de verde
 
-Abra **Sessão** para ver os descartes e a próxima região a revisar. Comece pela lenta quente, depois transição, cruzeiro e carga parcial. O filtro de região só destaca a área: a proposta e a revisão final continuam sendo do conjunto completo.
+Abra **Mapa e detalhes → Sessão** para ver os descartes e a próxima região a revisar. Comece pela lenta quente, depois transição, cruzeiro e carga parcial. O filtro de região só destaca a área: a proposta e a revisão final continuam sendo do conjunto completo.
 
 | Estado | Interpretação e próxima ação |
 | --- | --- |
@@ -59,7 +78,7 @@ Clique em **Resolução e degraus**, com o carro parado. Funciona também só co
 
 ## 6. Revise com o carro parado
 
-1. Salve **Relatório CSV**. Uma linha por célula, incluindo contagens, motivo, erro, variação e diferença em pontos de VE. Filtre por `Revisar` e `Proposta`. A origem e a impressão digital do MSQ identificam a análise.
+1. Salve **Dados CSV**. Uma linha por célula, incluindo contagens, motivo, erro, variação e diferença em pontos de VE. Filtre por `Revisar` e `Proposta`. A origem e a impressão digital do MSQ identificam a análise.
 2. Compare **VE original**, **Δ pontos VE** e **VE proposta**. Na última visita, compare o erro observado com a estimativa. O indicador superior é a mediana nas células propostas, não é ganho de potência, nem previsão de segurança.
 3. Se a origem e as medições estiverem corretas, **Revisar e criar cópia MSQ** lista todas as mudanças e pede confirmação. Salve em **uma nova pasta fora do projeto ativo**. Não substitui o original e não exporta com nome `CurrentTune.msq`. Se discordar de um ponto, cancele e investigue antes de usar o conjunto.
 4. Abra a cópia em um projeto **offline** do TunerStudio. Compare com o original e confira que só a tabela VE mudou. Não importe diretamente em uma ECU conectada. A cópia herda as demais configurações e eventuais problemas do MSQ de origem. Valide em bancada e em ambiente controlado antes de qualquer uso. Para avaliar uma revisão, use novos logs dela, separados dos antigos.
