@@ -11,7 +11,10 @@ from .analysis import MIN_VISITS, REGIONS, Cell, Report
 GUIDANCE = {
     "Dados inválidos": "Exporte o log original em MLG v2 com todos os canais e confira as unidades.",
     "Tempo repetido / invertido": "Use arquivos originais separados, sem juntar trechos nem alterar a coluna Time.",
-    "Sincronia / regime": "Confira Sync status, Sync Loss # e Engine. Se houve perda de sincronismo, investigue o sinal antes da VE.",
+    "Sincronia": "Confira Sync status e Sync Loss #. Investigue o sinal antes da VE.",
+    "Regime não estacionário": "A ECU indicou um regime diferente de funcionamento estável. Isso não equivale a perder sincronismo.",
+    "Abaixo da primeira linha de carga": "Confira FuelLoad e as linhas de baixa carga. A ECU usa o extremo inferior; não invente novas células em desaceleração.",
+    "Aguardando histórico da sonda": "O histórico ainda não cobre o atraso da sonda após uma interrupção. Não é uma falha de sonda por si só.",
     "Aquecimento / temperatura": "Confira CLT, IAT e Gwarm. Para VE base use um trecho já aquecido, sem enriquecimento de aquecimento.",
     "Temperatura alta": "Não compense temperatura com VE. Revise o arrefecimento; descartei leituras a partir de 100 °C.",
     "Transiente": "Separe mudanças de pedal, pressão e VANOS dos trechos estáveis. Não corrija a VE base por uma pisada.",
@@ -222,6 +225,11 @@ def explanation(report):
             lines.append(
                 "Esta sessão é histórica. Para gerar uma cópia use apenas o MSQ e os registros correspondentes ao M52 2025.01.7."
             )
+    if report.episodes:
+        lines.append(
+            "TRECHOS PARA INVESTIGAR • medianas descritivas, não correções. Os trechos brutos não têm compensação de atraso."
+        )
+        lines.extend(e.describe(report.tune.unit) for e in report.episodes)
     if report.peak_clt is not None:
         lines.append(f"Temperatura máxima registrada: {report.peak_clt:.1f} °C.")
     lines.append(

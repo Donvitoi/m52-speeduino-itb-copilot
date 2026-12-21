@@ -254,7 +254,9 @@ class Result(QWidget):
             self.values.setText(
                 "Use MLG v2, MSL ou CSV do TunerStudio gravado com este MSQ. Selecione vários arquivos de uma vez."
             )
-            self.advice.setText("Se a gravação ainda estiver em curso, use “Ao vivo por log”.")
+            self.advice.setText(
+                "Antes de gravar, use “Próximo MLG”. Se o arquivo já existe, use “Ao vivo por log”."
+            )
         elif self.blocked or not self.report.accepted or not c:
             self.side_title.setText("Por que não há cópia?")
             top = self.report.reasons.most_common(3)
@@ -300,10 +302,10 @@ class Result(QWidget):
 
     def explain(self):
         dlg = QDialog(self)
-        dlg.setWindowTitle("Diagnóstico do log")
+        dlg.setWindowTitle("Trechos e diagnóstico do log")
         dlg.resize(720, 520)
         layout = QVBoxLayout(dlg)
-        layout.addWidget(text("Por que os dados foram descartados?", 19, MINT, 700))
+        layout.addWidget(text("O que aconteceu e em que momento?", 19, MINT, 700))
         info = QPlainTextEdit()
         info.setReadOnly(True)
         info.setPlainText(explanation(self.report))
@@ -339,9 +341,13 @@ class Reading(QWidget):
         bottom.addWidget(self.last)
         self.summary = text("", 14, MUTED)
         bottom.addWidget(self.summary)
+        self.projection = text("", 14, MINT, 550)
+        bottom.addWidget(self.projection)
         self.warn = text("", 14, AMBER, 550)
         bottom.addWidget(self.warn)
         bottom.addStretch()
+        self.episode = text("", 13, AMBER)
+        bottom.addWidget(self.episode)
         self.end_note = text("", 13, MUTED)
         bottom.addWidget(self.end_note)
 
@@ -350,6 +356,9 @@ class Reading(QWidget):
         if not follow:
             title = "Analisando os arquivos…"
             note = "A análise abre o plano automaticamente ao terminar."
+        elif report.waiting_for_log:
+            title = "Pronto. Inicie a gravação no TunerStudio."
+            note = "Aguardando o próximo MLG na pasta selecionada. Os arquivos antigos não serão importados."
         elif not report.total:
             title = "Aguardando o primeiro registro"
             note = "Inicie a gravação no TunerStudio e verifique se escolheu o arquivo certo. Não é uma leitura USB."
@@ -387,6 +396,23 @@ class Reading(QWidget):
             + "   ·   ".join(f"{n} {reason.lower()}" for reason, n in report.reasons.most_common(3))
         )
         alerts = problems(report)
+        if report.waiting_for_log:
+            projection = "Nenhuma conexão com a ECU. Não use a tela em movimento."
+        elif alerts:
+            projection = "VE virtual bloqueada. Nenhuma correção aplicada."
+        elif not follow or age >= 4:
+            projection = ""
+        elif report.virtual_changes:
+            point, new = report.virtual_changes[0]
+            cell = report.cells[point]
+            projection = f"VE virtual • {len(report.virtual_changes)} ponto(s). Ex.: {location(cell, report.tune)}: {cell.base} → {new}. Apenas em memória no computador."
+        else:
+            projection = "VE virtual • sem ajuste repetível até agora."
+        self.projection.setText(projection)
+        last = max(report.episodes, key=lambda e: e.end, default=None)
+        self.episode.setText(
+            "Último trecho registrado: " + last.describe(report.tune.unit) if last and follow else ""
+        )
         self.warn.setText(alerts[0] if alerts else "Nenhuma alteração é enviada à ECU.")
         self.end_note.setText(
             "Depois de estacionar, finalize a gravação no TunerStudio. Clique em “Encerrar e ver plano” para revisar."

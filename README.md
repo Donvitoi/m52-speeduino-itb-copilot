@@ -4,7 +4,7 @@ Repositório completo, auditado e autocontido de engenharia de injeção eletrô
 
 ## M52 Co-Pilot • VE Studio | Acerto de combustível sem navegador
 
-**Comece aqui:** abra o VE Studio e arraste juntos o mapa MSQ e os logs. O **Plano de acerto** abre automaticamente com a próxima ação: revisar uma cópia, adicionar medições do mesmo mapa ou investigar os bloqueios. **Salvar plano TXT** também funciona quando a análise não gera alterações. O painel web antigo não é necessário. Para acompanhar uma gravação ainda aberta, escolha **Ao vivo por log** (somente leitura).
+**Comece aqui:** abra o VE Studio e arraste juntos o mapa MSQ e os logs. O **Plano de acerto** abre automaticamente com a próxima ação: revisar uma cópia, adicionar medições do mesmo mapa ou investigar os bloqueios. **Salvar plano TXT** também funciona quando a análise não gera alterações. O painel web antigo não é necessário. Antes de iniciar o datalog, use **Próximo MLG** e escolha a pasta de gravação. Para um log já aberto, escolha **Ao vivo por log**. A VE virtual existe apenas no notebook, sem acesso à ECU.
 
 **[Guia de uso e limites](docs/VE_STUDIO.md)** · [Windows](start_ve_studio.bat) · [macOS/Linux](start_ve_studio.command) · [Dependência Qt](requirements-studio.txt)
 
