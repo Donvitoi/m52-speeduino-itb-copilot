@@ -1,0 +1,2 @@
+# Python 3.10–3.13, desktop only. No dependency on the web/serial stack.
+PySide6-Essentials>=6.8,<6.11
