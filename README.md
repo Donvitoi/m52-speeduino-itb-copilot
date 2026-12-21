@@ -2,7 +2,9 @@
 
 Repositório completo, auditado e autocontido de engenharia de injeção eletrônica para **BMW E36 328i (1996) M52B28 aspirado com ITBs de E46 M3 (S54B32)** rodando em **Etanol** com **escape catalisado**, baseado em **Pazi88 Speeduino v0.4.3 for MS41 rev 1.3 (ATmega2560, Wasted COP 6+3)**.
 
-## VE Studio • acerto de combustível sem navegador
+## M52 Co-Pilot • VE Studio | Acerto de combustível sem navegador
+
+**Comece aqui:** abra o VE Studio e arraste juntos o mapa MSQ e os logs. O **Plano de acerto** abre automaticamente com a próxima ação: revisar uma cópia, adicionar medições do mesmo mapa ou investigar os bloqueios. **Salvar plano TXT** também funciona quando a análise não gera alterações. O painel web antigo não é necessário. Para acompanhar uma gravação ainda aberta, escolha **Ao vivo por log** (somente leitura).
 
 **[Guia de uso e limites](docs/VE_STUDIO.md)** · [Windows](start_ve_studio.bat) · [macOS/Linux](start_ve_studio.command) · [Dependência Qt](requirements-studio.txt)
 
