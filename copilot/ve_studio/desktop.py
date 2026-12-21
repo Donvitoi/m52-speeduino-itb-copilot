@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from .analysis import REGIONS, Session
+from .axis_view import AxisDialog
 from .demo import demo_tune, demonstration
 from .review import candidate, export_csv
 from .runner import Job
@@ -402,6 +403,7 @@ class Studio(QMainWindow):
         footer.addWidget(
             label("Revise com o carro parado. Nenhuma gravação automática.", 12, GREY, 500, True), 1
         )
+        self.axes_btn = button(footer, "Resolução e degraus", self.show_axes)
         self.export = button(footer, "Relatório CSV", self.save_report)
         self.copy = button(footer, "Revisar e criar cópia MSQ", self.save_candidate, "primary")
         self.demo()
@@ -456,7 +458,9 @@ class Studio(QMainWindow):
             f"Erro com EGO     {pct(c.error, True)}\nAmplitude     {pct(c.spread).replace('%', ' pp')}\n"
             f"Última visita     {pct(c.before)} → {pct(c.after)}"
         )
-        self.detail.setText(c.reason)
+        boundaries = sum(c.index in edge for edge in self.report.distribution.edges)
+        note = f"\n{boundaries} borda(s) ITB sem suavização entre vizinhos." if boundaries else ""
+        self.detail.setText(c.reason + note)
         self.next_btn.setEnabled(
             any(
                 not self.matrix.zone or self.report.cells[i].zone == self.matrix.zone
@@ -565,6 +569,7 @@ class Studio(QMainWindow):
         self.logs.setEnabled(not active and not demo)
         self.follow.setEnabled(not active and not demo)
         self.stop.setVisible(active)
+        self.axes_btn.setEnabled(not active)
         self.export.setEnabled(not active and bool(report.total))
         self.copy.setEnabled(
             not active
@@ -679,6 +684,10 @@ class Studio(QMainWindow):
                 self, "Arquivo protegido", "Escolha um nome novo. O original nunca é substituído."
             )
         return None
+
+    def show_axes(self):
+        if not self.job_thread:
+            AxisDialog(self.report, self).exec()
 
     def save_report(self):
         if self.job_thread or not self.export.isEnabled():

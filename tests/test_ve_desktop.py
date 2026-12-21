@@ -11,7 +11,7 @@ try:
     from PySide6.QtCore import QEventLoop, Qt, QTimer
     from PySide6.QtTest import QTest
 
-    from copilot.ve_studio.desktop import QApplication, Studio
+    from copilot.ve_studio.desktop import AxisDialog, QApplication, Studio
 except ModuleNotFoundError as exc:
     if exc.name != "PySide6":
         raise
@@ -30,6 +30,17 @@ class DesktopTest(unittest.TestCase):
         self.assertTrue(w.report.demo)
         self.assertFalse(w.copy.isEnabled())
         self.assertFalse(w.follow.isEnabled())
+        axis = AxisDialog(w.report, w)
+        axis.show()
+        for index in range(4):
+            axis.mode.setCurrentIndex(index)
+            axis.filtered.setChecked(index == 1)
+            app.processEvents()
+            self.assertFalse(axis.grab().isNull())
+        self.assertEqual(axis.table.rowCount(), 30)
+        self.assertGreater(axis.edges.rowCount(), 0)
+        self.assertTrue(any(b.candidate for b in axis.bands))
+        axis.close()
         w.area.setCurrentIndex(3)
         w.layer.setCurrentIndex(1)
         w.pick(85)

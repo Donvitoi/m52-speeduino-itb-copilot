@@ -6,6 +6,8 @@ Repositório completo, auditado e autocontido de engenharia de injeção eletrô
 
 **[Guia de uso e limites](docs/VE_STUDIO.md)** · [Windows](start_ve_studio.bat) · [macOS/Linux](start_ve_studio.command) · [Dependência Qt](requirements-studio.txt)
 
+**Resolução e degraus:** compare o tempo em RPM × MAP físico com o tempo em RPM × carga da VE. Investigue erros entre os pontos e confira os dois lados de picos e vales protegidos. A análise não desloca os eixos.
+
 O TunerStudio mantém a conexão USB. A nova janela lê um log em gravação ou vários logs do mesmo mapa, estima correções de VE e mostra a evidência em cada região. Revise com o carro parado. A exportação cria apenas uma cópia do MSQ para comparação offline e validação em bancada. Não abre a serial, não faz Burn e não requer atualizar o firmware. O cockpit web v6.2 continua disponível separadamente; não rode outros afinadores na mesma coleta.
 
 > ### 🚀 Vai consultar a documentação da ECU em outro PC/Mac?

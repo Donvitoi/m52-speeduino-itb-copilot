@@ -8,6 +8,7 @@ from collections import Counter, deque
 from dataclasses import dataclass
 from statistics import median
 
+from .resolution import Distribution, Resolution, preserves_edge
 from .sources import REQUIRED, Tune
 
 # Limits on proposals, not engine operating recommendations.
@@ -176,6 +177,7 @@ class Report:
     spark_issues: tuple
     before: float | None
     after: float | None
+    distribution: Distribution
     finalized: bool = False
 
     @property
@@ -207,7 +209,7 @@ class Report:
         return (sum(c.state == "Na meta" for c in pool), sum(c.new != c.base for c in pool), len(pool))
 
 
-def _solve(groups):
+def _solve(groups, edges):
     """Robust relative VE least squares on a sparse grid, with gradient penalty.
 
     Fit corrections, *not* the underlying VE shape. Each input equation estimates
@@ -232,7 +234,7 @@ def _solve(groups):
                         normal[k][j] += gain * w * u
         for k in x:
             for j in neighbors(k):
-                if j in x:
+                if j in x and (min(j, k), max(j, k)) not in edges:
                     normal[k][k] += 0.14
                     normal[k][j] -= 0.14
         for _ in range(32):
@@ -247,7 +249,7 @@ def _solve(groups):
     return x
 
 
-def _check_surface(cells, held):
+def _check_surface(cells, held, edges):
     # Re-test the actual integer table after each rejection: a change at a
     # neighbor can invalidate an earlier decision, including a cell already OK.
     while True:
@@ -273,7 +275,13 @@ def _check_surface(cells, held):
             for j in neighbors(k):
                 other = cells[j]
                 gap = abs(c.new - other.new)
-                if gap > max(7, abs(c.base - other.base) + 2) or abs(c.delta - other.delta) > 4.01:
+                if (min(j, k), max(j, k)) in edges and not preserves_edge(
+                    c.base - other.base, c.new - other.new
+                ):
+                    reject[k] = (
+                        "A correção apagaria ou inverteria uma borda ITB. Confira os dois lados."
+                    )
+                elif gap > max(7, abs(c.base - other.base) + 2) or abs(c.delta - other.delta) > 4.01:
                     reject[k] = "Criaria um degrau entre vizinhos. Revise o contorno da VE."
         if not reject:
             return
@@ -287,6 +295,7 @@ class Session:
 
     def __init__(self, tune: Tune, demo=False):
         self.tune, self.demo = tune, demo
+        self.resolution = Resolution(tune)
         self.total = self.accepted = 0
         self.peak_clt = None
         self.reasons = Counter()
@@ -317,6 +326,7 @@ class Session:
             raise ValueError(f"Log {version} e mapa {self.tune.version} não combinam.")
         if not version:
             self._warn("Versão ausente no log. Apenas diagnóstico; prefira MLG do projeto.")
+        self.resolution.restart()
         self.logs.append(name)
         self._serial += 1
         self._last_near.clear()
@@ -455,6 +465,7 @@ class Session:
             self._departed.clear()
             self._until = now + 0.65
         prev = self._last
+        self.resolution.observe(s, prev, dt)
         self._t, self._last, self.latest = now, s, s
         if (
             self.tune.rpm[0] <= rpm <= self.tune.rpm[-1]
@@ -517,8 +528,6 @@ class Session:
             return self._reject("VE divergente", 0.35)
         self._consecutive_mismatch = 0
         k, peak = max(shape, key=lambda p: p[1])
-        if peak < 0.55:
-            return self._reject("Entre células")
         error = s["AFR"] / ev["AFR Target"] * ev["Gego"] / 100 - 1
         if (
             reserved
@@ -533,12 +542,15 @@ class Session:
                 self._warn(
                     "Desvio grande de AFR em área reservada. Revise sonda e alimentação no dinamômetro."
                 )
-            if region(self.tune, k) == "Reservado":
+            if peak >= 0.55 and region(self.tune, k) == "Reservado":
                 self._reserved[k].append(abs(s["AFR"] - ev["AFR Target"]))
             self._active = None
             return self._reject("Reservado / diagnóstico")
         if abs(error) > 0.12 or abs(s["AFR"] - ev["AFR Target"]) > 1.1:
             return self._reject("Erro excessivo: diagnosticar", 0.65)
+        self.resolution.qualify(s, ev, original * (1 + error) - interpolated)
+        if peak < 0.55:
+            return self._reject("Entre células")
         self.accepted += 1
         self.counts[k] += 1
         # Contribution to the *relative* change in interpolated VE.
@@ -622,7 +634,7 @@ class Session:
                 )
             else:
                 groups[k] = obs
-        for k, x in _solve(groups).items():
+        for k, x in _solve(groups, self.resolution.edges).items():
             cell = cells[k]
             limit = int(cell.base * STEP + 1e-9)
             cell.new = max(
@@ -638,7 +650,7 @@ class Session:
                     "Proposta",
                     "Ajuste conjunto. Melhora estimada na última visita; ainda não medida no motor.",
                 )
-        _check_surface(cells, held)
+        _check_surface(cells, held, self.resolution.edges)
         if self.warnings:
             for cell in cells:
                 cell.after = cell.before
@@ -670,4 +682,5 @@ class Session:
             tuple(spark),
             before,
             after,
+            self.resolution.snapshot(bool(self.warnings or spark)),
         )
