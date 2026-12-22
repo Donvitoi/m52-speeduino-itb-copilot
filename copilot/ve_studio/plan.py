@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .analysis import MIN_VISITS, REGIONS, Cell, Report
+from .coach import lam
 
 # The same guidance is used for the result page, the live view and the text export.
 GUIDANCE = {
@@ -25,7 +26,7 @@ GUIDANCE = {
     "Eixo incompatível": "Confira se a gravação e o MSQ usam a mesma carga: MAP em kPa ou ITB em %. Não misture os dois.",
     "Correção EGO saturada": "Confira calibração da wideband, pressão de combustível e vazamento no escape. Não aumente a autoridade do EGO para mascarar o erro.",
     "Erro excessivo: diagnosticar": "Desvio grande: confira escala da sonda, alvo, pressão e injetores antes de atribuir o erro à VE.",
-    "Sonda / alvo": "Compare AFR e alvo na mesma escala. Verifique a wideband aquecida e a calibração no TunerStudio.",
+    "Sonda / alvo": "Compare λ e alvo na mesma escala. Verifique a wideband aquecida e a calibração no TunerStudio.",
     "Enriquecimento / X-Tau": "Avalie transientes separadamente. Para a base, use trechos sem correção de aceleração ou filme.",
     "Entre células": "Abra Resolução e degraus. Os dados ajudam a avaliar a malha, mas não isolam um nó de VE.",
     "Reservado / diagnóstico": "A faixa fica fora do ajuste automático. Alta carga requer dinamômetro e monitoramento de detonação.",
@@ -249,7 +250,7 @@ def explanation(report):
     return "\n\n".join(lines)
 
 
-def save_plan(report, path):
+def save_plan(report, path, *, guide=None):
     if not report.finalized and not report.demo:
         raise ValueError("Conclua a análise antes de salvar o plano.")
     path = Path(path)
@@ -269,6 +270,8 @@ def save_plan(report, path):
         "",
         "PONTOS OBSERVADOS • comparação offline, não gravada na ECU",
     ]
+    if guide is not None:
+        lines[-1:-1] = [guide.summary(report), ""]
     blocked = bool(problems(report))
     for c in ranked(report):
         error = "não avaliado" if blocked else pct(c.error, True)
@@ -276,7 +279,7 @@ def save_plan(report, path):
             f"{location(c, report.tune)} | {c.zone} | VE {c.base} | {c.count} amostras aceitas | {c.visits} visitas | erro com EGO {error} | {finding(c, blocked)}"
         )
         if not blocked and c.afr is not None:
-            lines.append(f"  AFR mediano {c.afr:.2f} / alvo {c.target:.2f} | EGO {c.ego:.1f}%")
+            lines.append(f"  Mediana {lam(c.afr)} / alvo {lam(c.target)} | EGO {c.ego:.1f}%")
         if not blocked:
             lines.append("  " + action_for(c))
     with path.open("x", encoding="utf-8-sig") as stream:

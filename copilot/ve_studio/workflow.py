@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .coach import SCALE, lam
 from .plan import (
     action_for,
     explanation,
@@ -70,11 +71,11 @@ class Welcome(QWidget):
         root.setContentsMargins(60, 24, 60, 24)
         root.setSpacing(14)
         root.addStretch()
-        root.addWidget(text("M52   /   CO-PILOT     •     VE STUDIO", 14, MINT, 700))
-        root.addWidget(text("Qual ponto da VE merece atenção?", 31, TEXT, 700))
+        root.addWidget(text("M52   /   CO-PILOT     •     ITB", 14, MINT, 700))
+        root.addWidget(text("Do primeiro sensor à revisão do mapa.", 31, TEXT, 700))
         root.addWidget(
             text(
-                "Abra o mapa que estava na ECU durante a gravação. Depois escolha como analisar os dados.",
+                "Treine as seis fases sem conectar o carro ou abra o seu MSQ para acompanhar uma gravação.",
                 16,
                 MUTED,
             )
@@ -104,7 +105,9 @@ class Welcome(QWidget):
         root.addLayout(buttons)
         self.open = link("Abrir mapa MSQ", desk.choose_map, True)
         buttons.addWidget(self.open)
-        self.example = link("Ver exemplo simulado", desk.demo)
+        self.training = link("Treinar as 6 fases", desk.train)
+        buttons.addWidget(self.training)
+        self.example = link("Exemplo de proposta VE", desk.demo)
         buttons.addWidget(self.example)
         buttons.addStretch()
         root.addWidget(text("Atalho: arraste o MSQ e os logs juntos para esta janela.", 14, MINT))
@@ -275,7 +278,7 @@ class Result(QWidget):
         else:
             self.side_title.setText(location(c, self.report.tune))
             obs = (
-                f"AFR {c.afr:.2f}  /  alvo {c.target:.2f}  ·  EGO {c.ego:.1f}%".replace(".", ",")
+                f"{lam(c.afr)}  /  alvo {lam(c.target)}  ·  EGO {c.ego:.1f}%".replace(".", ",")
                 if c.afr is not None
                 else "Sem leitura estável suficiente."
             )
@@ -330,7 +333,7 @@ class Reading(QWidget):
         line = QHBoxLayout()
         root.addLayout(line)
         self.metrics = []
-        for name in ("TEMPO DO LOG", "RPM", "CARGA VE", "AFR / ALVO", "ÁGUA"):
+        for name in ("TEMPO DO LOG", "RPM", "CARGA VE", "λ / ALVO", "ÁGUA"):
             col = block(line, 1)
             col.addWidget(text(name, 12, MUTED, 700))
             value = text("—", 22, TEXT, 650)
@@ -382,7 +385,7 @@ class Reading(QWidget):
                 f"{sec:.1f} s",
                 f"{rpm:.0f}",
                 f"{load:g} {report.tune.unit}",
-                f"{afr:.1f} / {target:.1f}",
+                f"{afr / SCALE:.3f} / {target / SCALE:.3f}",
                 f"{clt:.0f} °C",
             )
         else:

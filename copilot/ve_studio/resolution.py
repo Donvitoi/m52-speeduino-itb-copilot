@@ -249,7 +249,7 @@ class Resolution:
         return candidates, thermal
 
     def snapshot(self, blocked):
-        signals, thermal = ({}, set()) if blocked else self._curvature()
+        signals, thermal = self._curvature()
         intervals = []
         for n, axis in enumerate(self.axes):
             stride = (1, 16)[n]
@@ -265,7 +265,13 @@ class Resolution:
                 coord = ("RPM", self.tune.unit)[n]
                 orth = (self.tune.unit, "RPM")[n]
                 point = residual = None
-                if blocked:
+                # Keep an actionable heat diagnosis even when every axis proposal is blocked.
+                if (n, i) in thermal:
+                    verdict, detail = (
+                        "Rever temperatura",
+                        "As passagens têm IAT ou CLT diferentes. Compare em condições térmicas semelhantes.",
+                    )
+                elif blocked:
                     verdict, detail = (
                         "Só diagnóstico",
                         "Há avisos na sessão. Não redistribua a malha por este log.",
@@ -285,11 +291,6 @@ class Resolution:
                             if point is not None
                             else "Rever os eixos em conjunto."
                         )
-                    )
-                elif (n, i) in thermal:
-                    verdict, detail = (
-                        "Rever temperatura",
-                        "As passagens têm IAT ou CLT diferentes. Compare em condições térmicas semelhantes.",
                     )
                 elif not seconds:
                     verdict, detail = (

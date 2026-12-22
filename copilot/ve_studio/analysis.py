@@ -8,6 +8,7 @@ from collections import Counter, deque
 from dataclasses import dataclass
 from statistics import median
 
+from .coach import SCALE, Evidence, Recorder
 from .live import EpisodeTracker
 from .resolution import Distribution, Resolution, preserves_edge
 from .sources import REQUIRED, Tune
@@ -196,6 +197,8 @@ class Report:
     episodes: tuple = ()
     virtual_changes: tuple = ()
     waiting_for_log: bool = False
+    guide: Evidence | None = None
+    matched_logs: bool = False
 
     @property
     def changed(self):
@@ -313,6 +316,7 @@ class Session:
     def __init__(self, tune: Tune, demo=False):
         self.tune, self.demo = tune, demo
         self.resolution = Resolution(tune)
+        self.coach = Recorder(tune)
         self.episodes = EpisodeTracker()
         self.signals = EpisodeTracker()
         self.total = self.accepted = 0
@@ -357,6 +361,7 @@ class Session:
             raise ValueError(f"Log {version} e mapa {self.tune.version} não combinam.")
         if not version:
             self._warn("Versão ausente no log. Apenas diagnóstico; prefira MLG do projeto.")
+        self.coach.start_log()
         self.episodes.split()
         self.signals.split()
         self.resolution.restart()
@@ -509,7 +514,7 @@ class Session:
         )
         if loaded and suspect:
             self._warn(
-                "Leitura de AFR suspeita sob carga. Confira sonda, alvo e alimentação em dinamômetro. Isso não confirma mistura pobre."
+                "Leitura de λ suspeita sob carga. Confira sonda, alvo e alimentação em dinamômetro. Isso não confirma mistura pobre."
             )
 
     def observe(self, s):
@@ -519,8 +524,16 @@ class Session:
             type(x) in (float, int) and math.isfinite(x) for x in s.values()
         ):
             self._last = None
+            self.coach.start_log()
             self._warn("Amostras ausentes ou não finitas. Sessão apenas para diagnóstico.")
             return self._reject("Dados inválidos", 0.65)
+        self.coach.observe(s)
+        if self.coach.invalid:
+            self._warn(self.coach.invalid)
+        if self.coach.vanos:
+            self._warn("Comando de VANOS fora da janela do projeto. Confira a atuação física.")
+        if self.coach.bad_tip:
+            self._warn("Excursão de λ no transiente. Investigue a resposta antes de ajustar a VE.")
         self._check_loaded_afr(s)
         source = self.logs[-1] if self.logs else "Sessão"
         if s["CLT"] >= 103:
@@ -534,15 +547,15 @@ class Session:
             and s["CLT"] >= 75
         ):
             if s["AFR"] >= 17.3:
-                self.signals.add(source, s, s, "AFR no limite de leitura (bruto)")
+                self.signals.add(source, s, s, "λ no limite de leitura (bruto)")
                 if self.signals.current():
                     self._warn(
-                        "AFR no limite de leitura com injeção ativa. Confira a wideband, o escape e a alimentação antes de ajustar."
+                        "λ no limite de leitura com injeção ativa. Confira a wideband, o escape e a alimentação antes de ajustar."
                     )
             elif s["AFR"] - s["AFR Target"] > 1.1:
-                self.signals.add(source, s, s, "AFR acima do alvo (bruto)")
+                self.signals.add(source, s, s, "λ acima do alvo (bruto)")
             elif s["AFR Target"] - s["AFR"] > 0.65 and s["FuelLoad"] >= 85:
-                self.signals.add(source, s, s, "AFR abaixo do alvo em alta carga (bruto)")
+                self.signals.add(source, s, s, "λ abaixo do alvo em alta carga (bruto)")
             else:
                 self.signals.split()
         else:
@@ -561,7 +574,7 @@ class Session:
         if s.get("Knock Active", 0) or s.get("Knock Retard", 0):
             self._warn("Registro de detonação ou atraso por knock. Investigue antes de retomar.")
         if s.get("Engine Prot. AFR", 0) or s.get("Engine Prot. Oil Pressure", 0):
-            self._warn("Proteção de AFR ou óleo acionada. Investigue antes de retomar.")
+            self._warn("Proteção de mistura ou óleo acionada. Investigue antes de retomar.")
         dt = now - self._t
         if now < 0 or dt <= 0:
             # Some legacy logs have duplicate timestamps and short clock slips.
@@ -644,6 +657,7 @@ class Session:
         self._consecutive_mismatch = 0
         k, peak = max(shape, key=lambda p: p[1])
         error = s["AFR"] / ev["AFR Target"] * ev["Gego"] / 100 - 1
+        self.coach.aligned(s, ev, k, peak)
         if (
             reserved
             or ev["RPM"] > 4500
@@ -655,7 +669,7 @@ class Session:
             # Raw AFR deviation is diagnostic only; no fitted delta at high load.
             if reserved and ev["TPS"] >= 15 and s["AFR"] - ev["AFR Target"] > 1.1:
                 self._warn(
-                    "Desvio grande de AFR em área reservada. Revise sonda e alimentação no dinamômetro."
+                    "Desvio grande de λ em área reservada. Revise sonda e alimentação no dinamômetro."
                 )
             if peak >= 0.55 and region(self.tune, k) == "Reservado":
                 self._reserved[k].append(abs(s["AFR"] - ev["AFR Target"]))
@@ -729,7 +743,7 @@ class Session:
                 )
                 if len(self._reserved[k]) >= MIN_FRAMES:
                     cell.afr_error = median(self._reserved[k])
-                    cell.reason += f" Desvio absoluto mediano: {cell.afr_error:.2f} AFR ({len(self._reserved[k])} amostras recentes)."
+                    cell.reason += f" Desvio absoluto mediano: {cell.afr_error / SCALE:.3f} λ ({len(self._reserved[k])} amostras recentes)."
                 continue
             if obs:
                 held[k] = obs[-1]
@@ -759,7 +773,7 @@ class Session:
             elif max(abs(o.error) for o in obs) <= DEADBAND and max(o.afr_error for o in obs) <= 0.35:
                 cell.state, cell.reason = (
                     "Na meta",
-                    "Erro corrigido ≤ 1,2% e erro de AFR ≤ 0,35 nas passagens válidas.",
+                    "Erro corrigido ≤ 1,2% e desvio de até 0,024 λ nas passagens válidas.",
                 )
             elif min(o.error for o in obs) * max(o.error for o in obs) <= 0:
                 cell.state, cell.reason = (
@@ -819,5 +833,6 @@ class Session:
             if self.latest
             else (),
             last_filter=self.last_filter,
+            guide=self.coach.snapshot(),
             episodes=self.signals.snapshot() + self.episodes.snapshot(),
         )
