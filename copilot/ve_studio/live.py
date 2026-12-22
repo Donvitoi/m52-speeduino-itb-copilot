@@ -6,6 +6,8 @@ from collections import deque
 from dataclasses import dataclass
 from statistics import median
 
+from .coach import lam
+
 
 @dataclass(frozen=True)
 class Episode:
@@ -23,7 +25,7 @@ class Episode:
     def describe(self, unit):
         return (
             f"{self.source}  ·  {self.start:.2f}–{self.end:.2f} s  ·  {self.label}  ·  "
-            f"{self.rpm:.0f} RPM / {self.load:g} {unit}  ·  AFR {self.afr:.2f} vs {self.target:.2f}  ·  EGO {self.ego:.0f}%"
+            f"{self.rpm:.0f} RPM / {self.load:g} {unit}  ·  {lam(self.afr)} vs {lam(self.target)}  ·  EGO {self.ego:.0f}%"
         )
 
 

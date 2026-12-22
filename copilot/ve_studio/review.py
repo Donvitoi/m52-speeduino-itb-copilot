@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 
 from .analysis import STEP, Report, region
+from .coach import SCALE
 from .resolution import LOAD_STEP, MAP_STEP, RPM_STEP, barriers, preserves_edge
 from .sources import Tune
 
@@ -132,7 +133,7 @@ def export_csv(report: Report, destination):
                 "Segundos",
                 "Erro corrigido %",
                 "Amplitude pp",
-                "Erro absoluto AFR",
+                "Erro absoluto λ",
                 "Reserva antes %",
                 "Reserva estimada %",
                 "Motivo",
@@ -158,7 +159,13 @@ def export_csv(report: Report, destination):
                     round(c.seconds, 2),
                     *(
                         round(v, 3) if v is not None else ""
-                        for v in (c.error, c.spread, c.afr_error, c.before, c.after)
+                        for v in (
+                            c.error,
+                            c.spread,
+                            c.afr_error / SCALE if c.afr_error is not None else None,
+                            c.before,
+                            c.after,
+                        )
                     ),
                     c.reason,
                     " / ".join(report.warnings),

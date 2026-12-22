@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 from .analysis import REGIONS, Session
 from .axis_view import AxisDialog
 from .demo import demo_tune, demonstration
+from .guide_view import Guide
 from .plan import problems, ranked, save_plan
 from .review import candidate, export_csv
 from .runner import Job
@@ -269,7 +270,7 @@ class ReaderThread(QThread):
 class Studio(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("M52 Co-Pilot   /   VE Studio    •    Plano de acerto")
+        self.setWindowTitle("M52 Co-Pilot   /   Acerto guiado")
         self.paths = ()
         self.setAcceptDrops(True)
         available = self.screen().availableGeometry()
@@ -289,14 +290,14 @@ class Studio(QMainWindow):
         page = QWidget()
         self.shell.addWidget(page)
         root = QVBoxLayout(page)
-        root.setContentsMargins(18, 12, 18, 12)
-        root.setSpacing(7)
+        root.setContentsMargins(16, 8, 16, 8)
+        root.setSpacing(4)
         bar = row(root, 10)
         bar.addWidget(label("///", 25, ORANGE, 900))
         bar.addWidget(label("M52 CO-PILOT", 18, INK, 750))
-        bar.addWidget(label("VE STUDIO", 14, GREY, 600))
+        bar.addWidget(label("/  ITB", 14, GREY, 600))
         bar.addStretch()
-        self.example = button(bar, "Exemplo", self.demo)
+        self.example = button(bar, "Treinar", self.train)
         self.open_map = button(bar, "1   Abrir mapa MSQ", self.choose_map)
         self.logs = button(bar, "2   Analisar logs", lambda: self.choose_logs(False))
         self.logs.setToolTip(
@@ -318,7 +319,11 @@ class Studio(QMainWindow):
         strip.addWidget(self.badge)
         strip.addWidget(self.context, 1)
         strip.addWidget(label("SEM ACESSO À ECU", 11, MINT, 700))
-        stats = row(root, 22)
+        self.stats = QWidget()
+        root.addWidget(self.stats)
+        stats = QHBoxLayout(self.stats)
+        stats.setContentsMargins(0, 0, 0, 0)
+        stats.setSpacing(22)
         self.metrics = []
         for title in [
             "AMOSTRAS ACEITAS",
@@ -334,9 +339,10 @@ class Studio(QMainWindow):
             col.addWidget(number)
             self.metrics.append(number)
         nav = row(root)
+        self.guide_btn = button(nav, "Roteiro", lambda: self.go(3))
         self.plan_btn = button(nav, "Plano de acerto", lambda: self.go(0))
         self.map_btn = button(nav, "Mapa e detalhes", lambda: self.go(1))
-        for btn in (self.plan_btn, self.map_btn):
+        for btn in (self.plan_btn, self.map_btn, self.guide_btn):
             btn.setCheckable(True)
         self.notice = label("", 13, ORANGE, 500, True)
         nav.addWidget(self.notice, 1)
@@ -350,6 +356,8 @@ class Studio(QMainWindow):
         map_page = QWidget()
         self.pages.addWidget(map_page)
         self.pages.addWidget(self.reading)
+        self.guide = Guide(self)
+        self.pages.addWidget(self.guide)
         body = QHBoxLayout(map_page)
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(12)
@@ -455,7 +463,15 @@ class Studio(QMainWindow):
         if self.job_thread and index == 0:
             index = 2
         self.pages.setCurrentIndex(index)
-        self.plan_btn.setChecked(index != 1)
+        self.guide_btn.setChecked(index == 3)
+        self.stats.setVisible(index != 3)
+        if index != 3:
+            self.guide.radio.stop()
+            if self.guide.timer.isActive():
+                self.guide.toggle_play()
+        else:
+            self.guide.redraw()
+        self.plan_btn.setChecked(index in (0, 2))
         self.map_btn.setChecked(index == 1)
         self.copy.setVisible(index == 1 and self.copy.isEnabled())
         self.centralWidget().verticalScrollBar().setValue(0)
@@ -472,7 +488,7 @@ class Studio(QMainWindow):
         path = self.destination("Plano-VE", "txt")
         if path:
             try:
-                save_plan(self.report, path)
+                save_plan(self.report, path, guide=None if self.report.demo else self.guide.journey)
                 self.notice.setText("Plano salvo: " + path.name)
             except (OSError, ValueError) as exc:
                 QMessageBox.warning(self, "Não foi possível salvar o plano.", str(exc))
@@ -578,19 +594,20 @@ class Studio(QMainWindow):
             w.setText(v)
         if active:
             follow = self.job_thread.job.follow
-            if report.total != self._last_count:
-                self._last_count, self._last_update = report.total, monotonic()
+            tick = report.guide.liveness
+            if tick != self._last_count:
+                self._last_count, self._last_update = tick, monotonic()
             if follow and report.at_tail and report.total:
                 if self._tail_count is None:
-                    self._tail_count = report.total
-                self._advancing = report.total > self._tail_count
+                    self._tail_count = tick
+                self._advancing = tick > self._tail_count
             age = int(monotonic() - self._last_update)
             self.reading.refresh(report, follow, age, self._advancing)
             if self.stop.isEnabled():
                 self.stop.setText(
                     "Cancelar espera"
                     if report.waiting_for_log
-                    else ("Encerrar e ver plano" if follow else "Cancelar")
+                    else ("Encerrar leitura" if follow else "Cancelar")
                 )
             self.notice.setText(
                 ("Somente diagnóstico   /   " + problems(report)[0])
@@ -639,7 +656,7 @@ class Studio(QMainWindow):
             + "\nSem medida de torque e detonação não se determina o avanço ideal."
         )
         self.open_map.setEnabled(not active)
-        self.example.setEnabled(not active and not demo)
+        self.example.setEnabled(not active and not self.guide.exercise)
         self.logs.setEnabled(not active and not demo)
         self.follow.setEnabled(not active and not demo)
         self.stop.setVisible(active)
@@ -651,7 +668,7 @@ class Studio(QMainWindow):
         self.follow.setVisible(not demo and not active)
         self.arm.setVisible(not demo and not active)
         self.logs.setVisible(not demo and not active)
-        self.example.setVisible(not demo and not active)
+        self.example.setVisible(not self.guide.exercise and not active)
         self.open_map.setVisible(not active)
         self.axes_btn.setVisible(not active)
         if not active:
@@ -680,13 +697,28 @@ class Studio(QMainWindow):
         self.refresh_caption()
         self.inspect()
         self.matrix.update()
+        self.guide.refresh(
+            report,
+            active,
+            active and follow,
+            active and follow and self._advancing and report.at_tail and age < 4,
+        )
+        if self.guide.exercise:
+            for w in (self.save_text, self.export, self.copy, self.axes_btn):
+                w.hide()
+                w.setEnabled(False)
+            self.notice.setText("Treino acelerado • sem ECU e sem exportação")
 
     def reset_view(self):
         self.area.setCurrentIndex(0)
         self.layer.setCurrentIndex(0)
         self.tab(0)
 
+    def train(self):
+        self.guide.train()
+
     def demo(self):
+        self.guide.detach()
         self.paths = ()
         self.shell.setCurrentIndex(1)
         s = Session(demo_tune(), demo=True)
@@ -717,11 +749,12 @@ class Studio(QMainWindow):
             return False
         self.paths = ()
         self.shell.setCurrentIndex(1)
+        self.guide.real()
         self.render(fresh)
         self.reset_view()
         self.pick(0)
         self.tab(1)
-        self.go(0)
+        self.go(3)
         return True
 
     def dragEnterEvent(self, event):
@@ -808,6 +841,7 @@ class Studio(QMainWindow):
             QMessageBox.warning(self, "Sessão não iniciada", str(exc))
 
     def start_job(self, job, *, preserve=False):
+        self.guide.real()
         self._prior = (
             (self.paths, self.report) if preserve and self.report and self.report.finalized else None
         )
@@ -817,11 +851,11 @@ class Studio(QMainWindow):
         self.shell.setCurrentIndex(1)
         self.job_thread = ReaderThread(job)
         self.reset_view()
-        self.go(2)
+        self.go(3 if job.follow else 2)
         self.render(job.session.fit())
         self.tab(1)
         self.stop.setEnabled(True)
-        self.stop.setText("Encerrar e ver plano" if job.follow else "Cancelar")
+        self.stop.setText("Encerrar leitura" if job.follow else "Cancelar")
         self.job_thread.frame.connect(self.progress_frame)
         self.job_thread.finished.connect(self.finished)
         self.job_thread.start()
@@ -857,7 +891,7 @@ class Studio(QMainWindow):
             return
         self.paths = worker.job.paths if worker.result else ()
         self.render(worker.result or Session(self.tune).fit())
-        self.go(0)
+        self.go(3 if worker.job.follow and worker.result else 0)
         if worker.error:
             self.results.title.setText("Não foi possível analisar estes arquivos")
             self.results.message.setText(worker.error)
@@ -877,6 +911,7 @@ class Studio(QMainWindow):
         worker.deleteLater()
 
     def closeEvent(self, event):
+        self.guide.detach()
         if self.job_thread:
             self.job_thread.job.cancel.set()
             self.job_thread.job.stop.set()

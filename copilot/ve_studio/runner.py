@@ -26,6 +26,7 @@ class Job:
         self.current_file = ""
         self.virtual = VirtualVE(tune)
         self.folder = None
+        self.matched_logs = True
 
     @classmethod
     def next_recording(cls, tune, directory):
@@ -62,6 +63,8 @@ class Job:
         return False
 
     def _compare_snapshot(self, reader):
+        if reader.snapshot_issue or reader.snapshot is None:
+            self.matched_logs = False
         if reader.snapshot_issue:
             self.session._warn(reader.snapshot_issue)
         elif reader.snapshot is not None:
@@ -71,6 +74,7 @@ class Job:
                 k for k in selected.keys() | recorded.keys() if selected.get(k) != recorded.get(k)
             )
             if delta or self.session.tune.version != reader.snapshot.version:
+                self.matched_logs = False
                 changes = ", ".join(delta[:5]) or "versão"
                 self.session._warn(
                     f"{reader.path.name}: o MSQ incorporado diverge em {changes}. Analise este arquivo separadamente com o MSQ da coleta."
@@ -182,5 +186,5 @@ class Job:
                 reader.close()
         if self.cancel.is_set():
             return None
-        result = replace(self.session.fit(), finalized=True)
+        result = replace(self.session.fit(), finalized=True, matched_logs=self.matched_logs)
         return self._project(result) if self.follow else result

@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from itertools import pairwise
 from pathlib import Path
 
+from .coach import SCALE
+
 
 def _version(text):
     hit = re.search(r"speeduino[ +:]+(2025\.01\.\d+)", text, re.IGNORECASE)
@@ -112,6 +114,10 @@ class Tune:
         ):
             raise ValueError("Esperada veTable 16 × 16.")
         warnings = []
+        if numbers("stoich", 1, 5, 25)[0] != SCALE:
+            warnings.append(
+                "Escala de referência diferente da escala M52. Confira stoich e a sonda; não reconfigure o combustível para mudar a unidade."
+            )
         if version != "2025.01.7":
             warnings.append("Firmware antigo: apenas diagnóstico. Não misture com dados M52 v3.")
         if text("engineProtectType") != "Fuel Only" or text("hardCutType") != "Full":
@@ -204,6 +210,8 @@ REQUIRED = (
     "M52 X Tau Corr",
 )
 OPTIONAL = (
+    "Lambda",
+    "Lambda Target",
     "VVT1 Duty",
     "TPS DOT",
     "MAP DOT",
@@ -279,6 +287,8 @@ class LogReader:
             else:
                 self._text_header()
             missing = set(REQUIRED) - self.columns.keys()
+            if {"Lambda", "Lambda Target"} <= self.columns.keys():
+                missing -= {"AFR", "AFR Target"}
             if missing:
                 raise ValueError("Faltam canais no log: " + ", ".join(sorted(missing)))
             self._previous_size = os.fstat(self.file.fileno()).st_size
@@ -444,6 +454,14 @@ class LogReader:
                     row = {name: _number(values[i]) for name, i in self.columns.items()}
                 except ValueError as exc:
                     raise ValueError(f"Valor inválido no registro {self.count + 1}.") from exc
+            # Normalize lambda-only logs once. Detect inconsistent simultaneous channels.
+            for key, native in [("AFR", "Lambda"), ("AFR Target", "Lambda Target")]:
+                if native in row:
+                    if key in row and abs(row[key] / SCALE - row[native]) > 0.005:
+                        raise ValueError(
+                            "Escalas de λ incompatíveis. Confira stoich e a configuração do projeto."
+                        )
+                    row.setdefault(key, row[native] * SCALE)
             # Session.observe quarantines non-finite rows, invalidates the
             # entire export, and still allows a diagnostic replay.
             # The session rejects timestamps out of order and resets its delay window.
