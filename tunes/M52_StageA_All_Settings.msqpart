@@ -11,7 +11,7 @@
   <constant name="fanWhenCranking">"No"</constant>
 </page>
 <page number="3" size="128">
-  <constant name="resetControl">"Prevent When Running"</constant>
+  <constant name="resetControl">"Serial Command"</constant>
   <constant digits="0" name="SoftRevLim" units="rpm">6600.0</constant>
   <constant digits="0" name="SoftLimRetard" units="deg">6.0</constant>
   <constant digits="1" name="SoftLimMax" units="s">1.0</constant>
@@ -75,13 +75,13 @@
 7000.0
   </constant>
   <constant cols="1" digits="1" name="itbSwitchTps" rows="6" units="%">
-8.0
-10.0
-13.0
-16.5
-20.0
-27.0
-  </constant>
+ 8.5
+11.0
+14.5
+18.0
+20.5
+23.0
+</constant>
   <constant cols="1" digits="0" name="itbSwitchLoad" rows="6" units="%Load">
 50.0
 50.0

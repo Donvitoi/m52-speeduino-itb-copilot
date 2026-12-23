@@ -5,7 +5,7 @@ scripts/validate_msq_tunes.py
 Automated safety & consistency validator for Speeduino M52B28 ITB (202501.7 M52 v3)
 TunerStudio tune files (.msq, .msqpart) and VE Analyze Live preset (.json).
 
-Implements rules R01..R18 from docs/specs/c3_tunes_msq_chaos_tests.md (stdlib only).
+Implements rules R01..R18 from docs/specs/c3_tunes_msq_chaos_tests.md plus R19 (VE lean hole) and R20 (AFR = lambda). Stdlib only.
 """
 
 from __future__ import annotations
@@ -15,7 +15,6 @@ import json
 import math
 import re
 import sys
-import tempfile
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -77,6 +76,15 @@ def _parse_float_list(raw: str) -> Optional[List[float]]:
             return None
         out.append(v)
     return out
+
+
+def _interp(x: float, xs: List[float], ys: List[float]) -> float:
+    if x <= xs[0]:
+        return ys[0]
+    for i in range(1, len(xs)):
+        if x <= xs[i]:
+            return ys[i - 1] + (ys[i] - ys[i - 1]) * (x - xs[i - 1]) / max(1e-9, xs[i] - xs[i - 1])
+    return ys[-1]
 
 
 def _is_strictly_increasing(vals: List[float]) -> bool:
@@ -417,10 +425,10 @@ def validate_msq_file(path: Path | str, profile: str = "auto") -> ValidationResu
         if etemp is not None and etemp < 65.0:
             err("R10", f"egoTemp={etemp} < 65.0")
 
-    # R11: Reset Control (DTR)
+    # R11: Reset Control (DTR). "Prevent When Running" drives the control pin LOW at boot (utilities.cpp) and resets a wired board forever.
     rc = get_str("resetControl", "R11")
-    if rc is not None and rc != "Prevent When Running":
-        err("R11", f"resetControl={rc!r}, expected 'Prevent When Running'")
+    if rc is not None and rc != "Serial Command":
+        err("R11", f"resetControl={rc!r}, expected 'Serial Command'")
 
     # R12: Page 15 ABI, Flags & Monotonicity
     for k, exp in (
@@ -468,6 +476,12 @@ def validate_msq_file(path: Path | str, profile: str = "auto") -> ValidationResu
             err("R12", f"itbSwitchTps must be strictly increasing: {itb_tps}")
         if itb_band is not None and itb_tps[0] < itb_band + 2.0:
             err("R12", f"itbSwitchTps[0]={itb_tps[0]} < itbBlendBand+2.0 ({itb_band + 2.0})")
+        # The firmware compares the pedal AFTER the Non-Linear TPS curve. Undo the curve: with ITBs the switch is never below 6 % of pedal.
+        nl_raw = get_arr("nlTpsRawBins", 8, "R12")
+        if get_str("m52NlTpsEnable", "R12") == "Enabled" and nl_raw is not None and nl_out is not None:
+            pedal = [_interp(v, nl_out, nl_raw) for v in itb_tps]
+            if min(pedal[1:]) < 6.0:
+                err("R12", f"itbSwitchTps={itb_tps} is only {[round(v, 1) for v in pedal]} % of real pedal: write it through nlTpsOutVals")
     itb_baro = get_num("itbBaroSwitchPct", "R12")
     if itb_baro is not None and not (50.0 <= itb_baro <= 100.0):
         err("R12", f"itbBaroSwitchPct={itb_baro} out of [50..100]")
@@ -505,6 +519,26 @@ def validate_msq_file(path: Path | str, profile: str = "auto") -> ValidationResu
                                     "R14",
                                     f"VE low-RPM spike [{r},{c}] ({rpm_bins[c]:.0f} RPM): {ve[r][c]} > avg({nbr_avg:.1f})+25",
                                 )
+
+                # R19: more manifold pressure can never need clearly less fuel. A drop is a lean hole the wideband cannot measure (it pins at its limit).
+                if fuel_loads is not None:
+                    for r in range(15):
+                        if not 30.0 <= fuel_loads[r] <= (50.0 if eff_profile == "stage_b" else 80.0):
+                            continue
+                        for c in range(16):
+                            if 1100.0 <= rpm_bins[c] <= 4500.0 and ve[r + 1][c] * fuel_loads[r + 1] < 0.93 * ve[r][c] * fuel_loads[r]:
+                                err(
+                                    "R19",
+                                    f"VE lean hole at {rpm_bins[c]:.0f} RPM: {ve[r][c]:.0f} at load {fuel_loads[r]:.0f} falls to {ve[r + 1][c]:.0f} at {fuel_loads[r + 1]:.0f}",
+                                )
+
+        # R20: lambdaTable and afrTable are two views of the same ECU bytes
+        afr_flat = get_arr("afrTable", 256, "R20")
+        lam_flat = get_arr("lambdaTable", 256, "R20")
+        if afr_flat is not None and lam_flat is not None:
+            off = [i for i in range(256) if abs(afr_flat[i] / 14.7 - lam_flat[i]) > 0.011]
+            if off:
+                err("R20", f"lambdaTable and afrTable disagree in {len(off)} cell(s), first at row {off[0] // 16} col {off[0] % 16}")
 
         # R15: Ignition table (advTable1)
         adv_flat = get_arr("advTable1", 256, "R15")
@@ -657,34 +691,19 @@ def validate_all_dist(root: Path | str = ROOT) -> Tuple[bool, List[ValidationRes
         ),
     ]
 
-    # Round-trip patch_current_tune_msq.py over both real historical CurrentTune.msq files
+    # The shipped pair must be reproducible: patching dist Stage A gives dist Stage A back, and converting it gives dist Stage B.
     from scripts.patch_current_tune_msq import apply_common_v3
 
-    rt_inputs = [
-        ("v6_rt", r / "logs_and_tunes" / "M52-202501-6-FW" / "CurrentTune.msq"),
-        ("v3_rt", r / "logs_and_tunes" / "M52-202501-7-M52v3" / "CurrentTune.msq"),
-    ]
-    with tempfile.TemporaryDirectory(prefix="m52_msq_rt_") as td:
-        tdp = Path(td)
-        for tag, src in rt_inputs:
-            if not src.exists():
-                results.append(ValidationResult(path=str(src), profile="stage_a", errors=[f"[R01] Missing round-trip input: {src}"]))
-                continue
-            raw_txt = src.read_text(encoding="latin-1")
-            for stage_b, prof, fname in (
-                (False, "stage_a", "M52_StageA_ReadyToRun.msq"),
-                (True, "stage_b", "M52_StageB_ITB_Blended.msq"),
-            ):
-                label = f"<roundtrip:{tag}>/{fname}"
-                try:
-                    patched = apply_common_v3(raw_txt, stage_b=stage_b)
-                    out_p = tdp / f"{tag}_{fname}"
-                    out_p.write_text(patched, encoding="latin-1")
-                    vr = validate_msq_file(out_p, profile=prof)
-                    vr.path = label
-                    results.append(vr)
-                except Exception as exc:
-                    results.append(ValidationResult(path=label, profile=prof, errors=[f"[R01] Patcher exception: {exc}"]))
+    source = r / "dist" / "M52_StageA_ReadyToRun.msq"
+    for stage_b, prof, fname in ((False, "stage_a", source.name), (True, "stage_b", "M52_StageB_ITB_Blended.msq")):
+        errors = []
+        try:
+            made = apply_common_v3(source.read_text(encoding="latin-1"), stage_b=stage_b)
+            if made != (r / "dist" / fname).read_text(encoding="latin-1"):
+                errors.append("[R01] dist file differs from what scripts/patch_current_tune_msq.py generates from dist Stage A")
+        except Exception as exc:
+            errors.append(f"[R01] Patcher exception: {exc}")
+        results.append(ValidationResult(path=f"<roundtrip>/{fname}", profile=prof, errors=errors))
 
     all_ok = all(item.ok for item in results)
     return all_ok, results
