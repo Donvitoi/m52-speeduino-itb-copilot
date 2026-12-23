@@ -1,8 +1,8 @@
-# M52B28 ITB Speeduino (ATmega2560) + Virtual Tuner Co-Pilot — Agent Protocol
+# M52B28 ITB Speeduino (ATmega2560) + M52 Co-Pilot — Agent Protocol
 
 Este repositório contém:
 - **Firmware embarcado** (`speeduino-m52-adv/` + fonte espelho `firmware/m52_advanced.{h,cpp}`): Speeduino `202501.7` M52 v3 para **Pazi88 MS41 rev 1.3 (ATmega2560, 16 MHz, 8 KB SRAM, 4 KB EEPROM)**, Wasted COP `6+3`, escape **com catalisador**.
-- **M52 Co-Pilot** (`tunerstudio/plugin/`, entregue como `tunerstudio/M52-CoPilot.jar`): plugin do TunerStudio que acerta a VE ao vivo em RAM, com Undo e Burn estritamente manual. `copilot/` é o painel web aposentado: só simulador e testes de protocolo.
+- **M52 Co-Pilot** (`tunerstudio/plugin/`, entregue como `tunerstudio/M52-CoPilot.jar`): plugin nativo do TunerStudio que acerta a VE ao vivo em RAM, com Undo e Burn estritamente manual. O painel web aposentado vive arquivado em `archive/legacy_web_copilot/copilot/` apenas para testes de ABI/protocolo dos Hard Gates 2–3.
 - **Hard Gates automatizados** (`scripts/gates/gate1..4_*.py`) e **esteira multiagente `/swarm` + `swarmctl`** (`scripts/swarm/dag_spec.json`).
 
 ## 1. Fluxo Multiagente Obrigatório (Zero Auto-Aprovação)
@@ -31,10 +31,10 @@ python3 scripts/gates/gate4_simavr_cycles.py
 
 ## 3. Regras Invioláveis do Motor e Segurança
 
-Consulte `.agents/rules/avr-constraints.md` (sempre ativo) e `AGENT_CONTINUATION_HANDOFF.md`:
+Consulte `.agents/rules/avr-constraints.md` (sempre ativo) e `archive/handoffs/AGENT_CONTINUATION_HANDOFF.md`:
 - **Catalisador:** `engineProtectType = "Fuel Only"` (nunca `"Spark Only"`), Soft `6650 RPM`, Hard `6800 RPM` com histerese `120 RPM`.
 - **Hardware Pazi88 6+3:** preservar `INJ_CHANNELS=6`, `IGN_CHANNELS=3`, inicialização de `pinCoil1..6` em `IGN_MODE_WASTEDCOP`, `-DM52_DISABLE_SERIAL3=1` e `-O2`.
-- **ABI Page 15 (94 B, offsets `106..199`) e LiveData (`134 B`, canais `130..133`):** `firmware/m52_advanced.h`, `speeduino-m52-adv/speeduino/globals.h`, `dist/speeduino_m52_adv.ini`, `speeduino-m52-adv/reference/speeduino_m52_adv.ini` e `copilot/m52_multitable_optimizer.py` devem permanecer 100% sincronizados.
+- **ABI Page 15 (94 B, offsets `106..199`) e LiveData (`134 B`, canais `130..133`):** `firmware/m52_advanced.h`, `speeduino-m52-adv/speeduino/globals.h`, `dist/speeduino_m52_adv.ini`, `speeduino-m52-adv/reference/speeduino_m52_adv.ini` e `archive/legacy_web_copilot/copilot/m52_multitable_optimizer.py` devem permanecer 100% sincronizados.
 - **Co-Pilot:** `auto_burn = False` sempre; nunca abrir porta serial física sem pedido explícito do usuário; manter travas VE `±8%` e Ignição `<= 28°` em carga `>= 85%`.
 - **Zero Trust:** nunca commitar `.env.colab`, chaves privadas, tokens ou segredos (`scripts/git_stage_commit.py` valida padrões de segredo).
 - **Critério de entrega:** apenas código aprovado nos 4 Hard Gates + Red Team segue para teste em bancada; nunca sugerir teste direto no veículo sem validação em bancada.
