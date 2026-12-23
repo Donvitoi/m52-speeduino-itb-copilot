@@ -72,6 +72,7 @@ final class Tuner {
     /** The next records must prove again that the ECU runs {@link #current}. */
     private void recheck(double t, double wait) {
         match.clear();
+        doubt.clear();
         verified = false;
         settle = t + wait;
     }
@@ -108,7 +109,7 @@ final class Tuner {
         boolean used = learner.offer(f, dutyLimit);
         // Steady driving with the sensor pinned lean: a hole in the map that filters based on "valid AFR" never show.
         railTime = used && f.afr / stoich >= Learner.RAIL ? railTime + (last == null ? 0 : Math.min(.2, f.t - last.t)) : 0;
-        if (railTime > 1) {
+        if (railTime > 1 && pinned < 20 && stuck < 1) {
             event(f.t, Level.WARN, String.format(BR, "Buraco pobre no mapa: sonda no limite a %d RPM / %d %s.", Math.round(f.rpm / 100) * 100, Math.round(f.load), itb ? "%" : "kPa"));
             railTime = -4;
         }
@@ -186,6 +187,7 @@ final class Tuner {
         else if (f.volt < 11.5 || f.volt > 15.8) h = String.format(BR, "Tensão em %.1f V", f.volt);
         else if (!f.sync) h = "Sem sincronismo";
         else if (stuck > 1) h = "Sonda parada: a leitura não varia";
+        else if (pinned >= 20) h = "Sonda no limite pobre há mais de 20 s";
         else if (f.t < holdUntil) h = "Retomando após interrupção";
         else if (!verified) h = f.t < settle || match.size() < 10 ? "Conferindo a tabela" : "A VE da ECU não confere com a do TunerStudio";
         else if (!proven) h = "Conferindo a tabela: varie um pouco o giro";

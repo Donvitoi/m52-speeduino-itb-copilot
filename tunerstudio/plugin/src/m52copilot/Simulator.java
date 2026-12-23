@@ -34,7 +34,7 @@ final class Simulator implements Ecu {
         tune.put("dutyLim", 80.0);
         String[] options = {"m52ItbLoadEnable", "Disabled", "m52NlTpsEnable", "Disabled", "m52ItbIgnVvtEnable", "Disabled", "m52XTauEnable", "Disabled",
             "m52ChargeTempEnable", "Enabled", "m52EgoDelayEnable", "Enabled", "m52TpsFailEnable", "Enabled", "m52RevHystEnable", "Enabled",
-            "engineProtectType", "Fuel Only", "hardCutType", "Full", "egoAlgorithm", "PID", "fanEnable", "On/Off", "resetControl", "Prevent When Running",
+            "engineProtectType", "Fuel Only", "hardCutType", "Full", "egoAlgorithm", "PID", "fanEnable", "On/Off", "resetControl", "Serial Command",
             "dfcoEnabled", "On", "vvtEnabled", "On", "knock_mode", "Off", "multiplyMAP", "Baro"};
         for (int i = 0; i < options.length; i += 2) tune.put(options[i], options[i + 1]);
         double[] numbers = {0, 6600, 6800, 50, 120, 8, 1000, 70, 55};

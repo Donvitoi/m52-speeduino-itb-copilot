@@ -25,9 +25,9 @@ Toque em **Treinar**. Um carro virtual obedece às instruções da tela e você 
 
 1. Salve o tune atual em arquivo (**File → Save Tune As**). Se ainda não usa a VE nova, carregue `dist/M52_StageA_ReadyToRun.msq` com o motor desligado e faça Burn.
 2. Conecte o TunerStudio **antes** de dar partida. Abrir a porta USB pode reiniciar a ECU.
-3. Ligue o motor e abra o Co-Pilot. Em **Base MAP**, espere **Tabela da ECU conferida** ficar verde; se ele pedir, varie um pouco o giro. Nos seus logs isso levaria de 3 a 13 segundos. Se não ficar verde em um minuto, toque em **Copiar resumo** e me mande o texto.
-4. Com o motor quente, em marcha lenta, toque em **Ligar acerto** e deixe um minuto.
-5. Abra a VE Table do TunerStudio e veja se as células de lenta mudaram poucos por cento. Toque em **Desfazer** e veja se voltaram.
+3. Ligue o motor e abra o Co-Pilot. Em **Base MAP**, espere **Tabela da ECU conferida** ficar verde; se ele pedir *"varie um pouco o giro"*, dê uma leve acelerada até perto de 2.000 RPM e solte. Em movimento nos seus logs isso leva de 3 a 13 segundos; em lenta fixa pode levar até um minuto. Se não ficar verde, toque em **Copiar resumo** e me mande o texto.
+4. Com o motor quente (água abaixo de 100 °C — acima disso o aprendizado pausa sozinho), em marcha lenta, toque em **Ligar acerto** e deixe um minuto. Se a lenta já estiver no alvo, a célula fica verde e nada precisa mudar.
+5. Abra a VE Table do TunerStudio e veja se as células de lenta mudaram poucos por cento (caso houvesse erro). Toque em **Desfazer** e veja se voltaram.
 
 Deu certo? Pode andar.
 
@@ -54,7 +54,7 @@ Deu certo? Pode andar.
 3. **Montar ITB** converte o seu Stage A medido em Stage B, com a virada na unidade certa. O botão aparece depois que o motor já funcionou uma vez com o Co-Pilot aberto; aplique com o motor desligado, vendo a lista de mudanças antes.
 4. **VE ao vivo** é o acerto em si. Pode ficar ligado desde a fase 1.
 5. **Malha fechada** ajusta e confere a correção da sonda.
-6. **Transientes** mede quatro pisadas rápidas e propõe um passo por vez no enriquecimento de aceleração, até a mistura não ficar mais de 0,15 s pobre. Confere também o corte e o ponto; no ponto ele só avisa.
+6. **Transientes** mede quatro pisadas rápidas e propõe um passo por vez no enriquecimento de aceleração, até a mistura não ficar mais de 0,15 s pobre. Pisadas em que a mistura já estava fora do alvo antes de acelerar ou depois de assentar são descartadas para não mascarar erro de VE. Confere também o corte e o ponto; no ponto ele só avisa.
 
 A ignição e o VANOS ficam em MAP de propósito: o avanço segue o enchimento do cilindro, que segue o MAP, inclusive com a altitude. Passar para % ITB não traz ganho neste carro.
 
@@ -66,7 +66,7 @@ A ordem que ele sugere: fase 1, depois a **VE ainda em kPa** (a virada é medida
 - Para acrescentar combustível basta meio segundo de medida boa. Para retirar, 2 segundos em duas passagens ou 4 seguidos.
 - Em carga alta, na rua, só acrescenta. Retirar exige o **modo pista**.
 - Não grava nada se a VE que a ECU usa não bater com a tabela do TunerStudio.
-- Para com água a 100 °C, tensão estranha, perda de sincronismo ou dados interrompidos. Desliga se a ECU reiniciar, se outra ferramenta mexer na VE, se a leitura da sonda parar de variar por 3 segundos ou se ela ficar 20 segundos no limite pobre.
+- Para com água a 100 °C, tensão estranha, perda de sincronismo ou dados interrompidos. Desliga se a ECU reiniciar, se outra ferramenta mexer na VE, se a leitura da sonda parar de variar por 3 segundos ou se ela ficar 20 segundos no limite pobre (e mantém as gravações bloqueadas até a leitura voltar para a faixa).
 - Não aprende nada durante aquecimento, pós-partida, aceleração, corte ou troca do VANOS.
 - Ajustes de configuração (fases 1, 2, 3, 5 e 6) só com o motor parado e a chave ligada. Ou entram todos, ou nenhum. **Desfazer** devolve o que havia antes.
 - **Nunca faz Burn.** Quando gostar do mapa, salve o tune e faça Burn parado. O próprio TunerStudio pode gravar sozinho ao fechar janelas, conforme as opções dele; para descartar, use **Desfazer** antes de fechar.

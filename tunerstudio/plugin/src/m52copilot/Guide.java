@@ -85,8 +85,8 @@ final class Guide {
     private double koeo, idleGood, egoGood, lastT = -1, idleSpark = 99, idleTime, cappedRpm;
     private final ArrayDeque<double[]> aims = new ArrayDeque<>();       // time and target, back to what the sensor sees now
     private final ArrayDeque<double[]> stabs = new ArrayDeque<>();      // last quick openings: lean peak, seconds lean, seconds rich, seconds lean late
-    private double stabEnd, stabStart, stabFrom, stabRise, stabMap, stabTop, stabPeak, stabLean, stabRich, stabLate, lastFoot, lastMap, cutAt = -99;
-    private int cuts;
+    private double stabWas, calm, stabTail, stabTailTime, stabEnd, stabStart, stabFrom, stabRise, stabMap, stabTop, stabPeak, stabLean, stabRich, stabLate, lastFoot, lastMap, cutAt = -99;
+    private int cuts, stabOffVe;
     private boolean cutting;
     private String transientTune = "";
     private double[] table = {8, 115, 125, 158};        // last TPS based enrichment seen in use, to come back from X-Tau
@@ -133,12 +133,16 @@ final class Guide {
     /** Quick pedal openings that really fill the manifold, engine hot: how long the mixture stays lean or rich in the following 1.2 s. */
     private void stab(Frame f, double dt) {
         // The gas at the sensor was burnt a moment ago, for the target of that moment. Against today's target every opening would look lean.
-        if (dt == 0) aims.clear();
+        if (dt == 0) {
+            aims.clear();
+            calm = 0;
+        }
         aims.addLast(new double[] {f.t, f.target / q.stoich});
         double[] aim = aims.peekFirst();
         while (aims.size() > 1 && aims.peekFirst()[0] <= f.t - Learner.lag(f.rpm)) aim = aims.removeFirst();
         aims.addFirst(aim);
-        double off = f.afr / q.stoich - aim[1];
+        double off = f.afr / q.stoich - aim[1], prior = calm;
+        calm += (off - calm) * Math.min(1, dt / .2);
         double foot = q.knee.pedal.linear(f.tps), was = lastFoot, before = lastMap, rate = dt > 0 ? (foot - was) / dt : 0;
         lastFoot = foot;
         lastMap = f.map;
@@ -150,11 +154,12 @@ final class Guide {
             if (rate < 25 || !f.running() || f.clt < 75 || f.t - cutAt < 1) return;         // right after a cut the sensor still reads air
             stabStart = f.t;
             stabEnd = f.t + 1.2;
+            stabWas = prior;
             stabFrom = was;
             stabRise = foot - was;
             stabMap = before;
             stabTop = f.map;
-            stabPeak = stabLean = stabRich = stabLate = 0;
+            stabPeak = stabLean = stabRich = stabLate = stabTail = stabTailTime = 0;
         } else if (cut || !f.running() || dt >= .3) stabEnd = 0;           // lifted again, or data lost: says nothing
         else {
             stabPeak = Math.max(stabPeak, off);
@@ -163,9 +168,17 @@ final class Guide {
             if (off > .10) stabLean += dt;
             if (off > .10 && f.t - stabStart > .35) stabLate += dt;
             if (off < -.12) stabRich += dt;
+            if (f.t - stabStart > .85) {
+                stabTail += off * dt;
+                stabTailTime += dt;
+            }
             if (f.t < stabEnd) return;
             stabEnd = 0;
             if (stabRise < 5 || stabTop - stabMap < 12) return;         // with MAP already near Baro there is no film to fill
+            if (Math.abs(stabWas) > .06 || stabTailTime > 0 && Math.abs(stabTail) > .05 * stabTailTime) {
+                stabOffVe++;                                            // off target before the pedal moved or after the film settled: VE error, not AE
+                return;
+            }
             stabs.addLast(new double[] {stabPeak, stabLean, stabRich, stabLate});
             if (stabs.size() > 6) stabs.removeFirst();
         }
@@ -522,7 +535,10 @@ final class Guide {
         for (double v : rates) sum += v;
         if (sum > 0) table = rates.clone();
         String now = xtau + " " + time + " " + join(rates) + " " + join(puddle);
-        if (!now.equals(transientTune)) stabs.clear();         // measured with other settings
+        if (!transientTune.isEmpty() && !now.equals(transientTune)) {
+            stabs.clear();         // measured with other settings
+            stabOffVe = 0;
+        }
         transientTune = now;
         boolean none = !xtau && sum == 0, both = xtau && sum > 0;
         Goal how = new Goal(none || both ? State.WARN : State.OK, "Enriquecimento de aceleração", none ? "X-Tau desligado E tabela zerada" : both ? "X-Tau + tabela TPS somando" : xtau ? "X-Tau" : "tabela TPS · " + num(time) + " ms", none ? "Sem nenhum dos dois o motor empobrece a cada pisada. Ligue um deles." : "Use um método só. X-Tau calcula o filme de etanol no duto com valores de partida, não medidos neste motor: teste, compare as pisadas e fique com o melhor.");
@@ -536,8 +552,12 @@ final class Guide {
         int n = stabs.size();
         double peak = middle(0), lean = middle(1), rich = middle(2);
         boolean short_ = lean > .15, over = !short_ && rich > .3;       // the owner's logs: .2 s with the present 40 ms, .5 s with none
-        Goal stab = new Goal(n < 4 ? State.TODO : short_ || over ? State.WARN : State.OK, "Pisadas rápidas", n == 0 ? "nenhuma medida ainda" : String.format(Tuner.BR, "%s · %.2f s pobre (pico %+.2f λ) · %.2f s rica", n == 1 ? "1 medida" : n + " medidas", lean, peak, rich),
-            n < 4 ? "Motor quente, 2ª ou 3ª, perto de 2.000 RPM: abra de 5 para 25% num golpe só e segure um segundo. Preciso de quatro." : short_ ? "Falta combustível na abertura: a meta é até 0,15 s pobre. Eu aumento um passo, você repete as quatro pisadas e eu meço de novo." : over ? "Sobra combustível na abertura. Eu tiro um passo e você repete as pisadas." : "Abre sem buraco. Se ainda sentir tranco, o caminho é a curva do pedal, não o combustível.").done(n / 4.0);
+        String stabVal = n > 0 ? String.format(Tuner.BR, "%s · %.2f s pobre (pico %+.2f λ) · %.2f s rica", n == 1 ? "1 medida" : n + " medidas", lean, peak, rich)
+            : stabOffVe > 0 ? stabOffVe + " descartada(s): VE fora do alvo" : "nenhuma medida ainda";
+        String stabHint = n < 4 ? (stabOffVe > 0 ? "A mistura estava fora do alvo antes ou depois da pisada (erro na VE). Acerte a VE nessa faixa primeiro e repita quatro pisadas rápidas de 5 para 25% perto de 2.000 RPM."
+            : "Motor quente, 2ª ou 3ª, perto de 2.000 RPM: abra de 5 para 25% num golpe só e segure um segundo. Preciso de quatro.")
+            : short_ ? "Falta combustível na abertura: a meta é até 0,15 s pobre. Eu aumento um passo, você repete as quatro pisadas e eu meço de novo." : over ? "Sobra combustível na abertura. Eu tiro um passo e você repete as pisadas." : "Abre sem buraco. Se ainda sentir tranco, o caminho é a curva do pedal, não o combustível.";
+        Goal stab = new Goal(n < 4 ? State.TODO : short_ || over ? State.WARN : State.OK, "Pisadas rápidas", stabVal, stabHint).done(n / 4.0);
         if (n >= 4 && (short_ || over) && !both && !none) {
             if (xtau && puddle.length > 0) {
                 double[] next = puddle.clone();
@@ -552,7 +572,7 @@ final class Guide {
                     } else if (middle(3) > .05 && time < 250) want(stab, "aeTime", Math.min(250, time + 50));      // it starts well and ends too soon
                     else {
                         if (rich > .25 && time > 60) want(stab, "aeTime", Math.max(60, time - 30));               // it starts lean and ends rich: shorter and stronger
-                        for (int i = 0; i < 4; i++) next[i] = Math.min(250, Math.rint(next[i] * (lean > .22 ? 1.5 : 1.25) + 3));
+                        for (int i = 0; i < 4; i++) next[i] = Math.min(i == 0 ? Math.max(30, rates[0]) : 250, Math.rint(next[i] * (lean > .22 ? 1.5 : 1.25) + 3));
                     }
                 } else for (int i = 0; i < 4; i++) next[i] = Math.rint(next[i] * .85);
                 want(stab, "taeRates", next);

@@ -484,6 +484,17 @@ public final class HostTest {
             }
             int still = ecu.orient(idle), moving = ecu.orient(road), again = ecu.orient(road);
             check("orientação " + layout + ": lenta ambígua não prova nada, andando prova", still == 0 && moving == (layout == 0 ? 1 : 2) && again == 1 && ecu.layout == layout, still + " " + moving + " " + again);
+            if (layout == 0) {
+                List<Frame> noisy = new ArrayList<>();
+                for (int k = 0; k < 40; k++) {
+                    Frame f = new Frame();
+                    f.rpm = road.get(k).rpm;
+                    f.load = road.get(k).load;
+                    f.ve1 = k < 24 ? road.get(k).ve1 : 3;       // 60% match: below 85% threshold
+                    noisy.add(f);
+                }
+                check("orientação exige 85% e 25 pontos", ecu.orient(noisy) == 0 && ecu.points() >= 25, ecu.orient(noisy) + " / " + ecu.points());
+            }
             edt(p::close);
             h.run = false;
         }
