@@ -2,7 +2,7 @@
 
 Este repositório contém:
 - **Firmware embarcado** (`speeduino-m52-adv/` + fonte espelho `firmware/m52_advanced.{h,cpp}`): Speeduino `202501.7` M52 v3 para **Pazi88 MS41 rev 1.3 (ATmega2560, 16 MHz, 8 KB SRAM, 4 KB EEPROM)**, Wasted COP `6+3`, escape **com catalisador**.
-- **Co-Pilot v5** (`copilot/`): app web local de acerto ao vivo com protocolo CRC32 `202501.7`, edição em RAM, Undo e Burn estritamente manual.
+- **M52 Co-Pilot** (`tunerstudio/plugin/`, entregue como `tunerstudio/M52-CoPilot.jar`): plugin do TunerStudio que acerta a VE ao vivo em RAM, com Undo e Burn estritamente manual. `copilot/` é o painel web aposentado: só simulador e testes de protocolo.
 - **Hard Gates automatizados** (`scripts/gates/gate1..4_*.py`) e **esteira multiagente `/swarm` + `swarmctl`** (`scripts/swarm/dag_spec.json`).
 
 ## 1. Fluxo Multiagente Obrigatório (Zero Auto-Aprovação)

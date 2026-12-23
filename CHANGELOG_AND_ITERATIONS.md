@@ -2,6 +2,17 @@
 
 Registro cronológico de todas as fases, decisões técnicas, auditorias, testes reais no carro e correções aplicadas ao longo do desenvolvimento.
 
+
+---
+
+## 22/12/2026 — Co-Pilot dentro do TunerStudio e revisão geral
+
+- **Novo:** plugin [`tunerstudio/M52-CoPilot.jar`](tunerstudio/M52-CoPilot.jar), com acerto da VE ao vivo, roteiro de seis fases, treino e leitura de logs. Substitui o painel web e o VE Studio. Na fase 6 ele mede as pisadas rápidas e propõe um passo por vez no enriquecimento de aceleração.
+- **Achado nos logs:** com `aeTime` em 40 ms, 21 de 36 aberturas de pedal em 22/12 ficaram mais de 0,15 s pobres, já descontado o atraso da sonda.
+- **Mapas:** VE v2 do Stage A medida nos logs de 21–22/12, sem o vale pobre em 60–66 kPa que vinha do mapa de novembro. Stage B refeito a partir dela.
+- **Corrigido:** `itbSwitchTps` do Stage B estava em pedal linear com a curva Non-Linear TPS ligada (a borboleta virava em 2–3% de pedal e a mistura ficava 40–80% rica); `lambdaTable` não acompanhava `afrTable`; `resetControl` voltou para `Serial Command`; o filtro do VEAL descartava leituras no limite pobre da sonda.
+- **Validador:** regras novas para unidade da virada (R12), vale pobre (R19) e AFR = lambda (R20).
+
 ---
 
 ## Fase 0 — Infraestrutura Base & Ponte Zero Trust Mac ↔ Colab GPU

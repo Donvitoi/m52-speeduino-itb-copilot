@@ -1,6 +1,6 @@
 # Guia Simples — Atualização da ECU na Mesa, Primeira Partida e Acerto (M52B28 ITB)
 
-Guia direto ao ponto, sem jargões técnicos, para **baixar o projeto em qualquer notebook (Windows, Mac ou Linux)**, atualizar a ECU **Pazi88 MS41 rev 1.3** para **`Speeduino 2025.01.7 M52 v3`** com segurança total e usar o **M52 Virtual Tuner Co-Pilot v6.2** no carro.
+Guia direto ao ponto, sem jargões técnicos, para **baixar o projeto em qualquer notebook (Windows, Mac ou Linux)**, atualizar a ECU **Pazi88 MS41 rev 1.3** para **`Speeduino 2025.01.7 M52 v3`** e dar a primeira partida com segurança. O acerto do mapa está em **[CO_PILOT.md](CO_PILOT.md)**.
 
 > **Nota:** Todas as validações automáticas de firmware, memória (`700 B` livres de SRAM), silício (`simavr`), segurança do catalisador (`Fuel Only 6650/6800 RPM`) e testes do Co-Pilot já foram executadas e aprovadas antes da publicação desta versão. Você **não** precisa rodar nenhum comando de teste no terminal.  
 > *(Para a referência técnica completa de engenharia, consulte [KOEO_ZERO_STIM_CHECKLIST.md](KOEO_ZERO_STIM_CHECKLIST.md).)*
@@ -28,7 +28,7 @@ Guarde uma cópia de backup do seu projeto/mapa atual do TunerStudio antes de co
 | **`dist/speeduino_m52_202501.7_pazi88.hex`** | Firmware novo validado para gravar na ECU via SpeedyLoader (`SHA-256: d3cfbf5e...`) |
 | **`dist/speeduino_m52_adv.ini`** | Definição nova do projeto no TunerStudio (libera os canais e a Page 15 M52) |
 | **`dist/M52_StageA_ReadyToRun.msq`** | **Mapa inicial seguro (Stage A)** — carregue este primeiro para a primeira partida |
-| **`dist/M52_StageB_ITB_Blended.msq`** | **Mapa ITB completo (Stage B)** — use **somente depois** que lenta e temperatura estiverem 100% no Stage A |
+| **`dist/M52_StageB_ITB_Blended.msq`** | **Mapa ITB (Stage B)** — só depois do Stage A pronto. O Co-Pilot também monta este mapa a partir do seu |
 
 ---
 
@@ -108,52 +108,9 @@ Ainda **sem bobinas** e **sem o fusível `#18` da bomba**:
 
 ---
 
-### PASSO 7 — Quando passar do Stage A para o Stage B (ITB Blended)
-- Rode primeiro tranquilo com o **Stage A** até a marcha lenta estar estável e a temperatura travada abaixo de **`96 °C`**.
-- Depois, salve um log no TunerStudio e carregue **`dist/M52_StageB_ITB_Blended.msq`** (que ativa o modo ITB Blended e a curva Non-Linear TPS).
-- Mantenha **`X-Tau` desligado** até o mapa de VE base ficar bem acertado (`<= 0,35 AFR` de erro médio); só então ligue e calibre o X-Tau na Etapa 5 do Co-Pilot.
+### PASSO 7 — Acertar o mapa
+Daqui em diante o acerto é feito dentro do TunerStudio com o **M52 Co-Pilot**: ele corrige a VE do Stage A enquanto você dirige, mede a virada das borboletas e monta o Stage B quando você quiser. Passo a passo em **[CO_PILOT.md](CO_PILOT.md)**.
 
----
-
-## Parte 3 — Como instalar e usar o Co-Pilot v6.2 em outro PC ou Mac
-
-O Co-Pilot precisa apenas de **Python 3.10+** instalado no notebook (em Windows, marque *"Add Python to PATH"* durante a instalação do Python).
-
-### Abrir no Windows
-1. Abra a pasta do repositório extraído.
-2. Dê **duplo clique em `start_copilot.bat`**.
-3. Na primeira execução ele cria o ambiente `.venv` e baixa as dependências automaticamente; em seguida abre o navegador em **`http://127.0.0.1:8080`**.
-
-### Abrir no macOS (ou Linux)
-1. Abra a pasta do repositório.
-2. Dê **duplo clique em `start_copilot.command`** (no Linux, rode `./start_copilot.command` no terminal).
-   - *Dica no macOS na 1ª vez:* se o macOS bloquear por segurança, clique com botão direito → **Abrir** (ou rode `chmod +x start_copilot.command && ./start_copilot.command`).
-3. Na primeira vez ele cria o `.venv` e instala os pacotes automaticamente; depois abre **`http://127.0.0.1:8080`**.
-
----
-
-## Parte 4 — Como fazer o acerto passo a passo no Co-Pilot v6.2
-
-1. **Testar em casa antes de ir pro carro (opcional):**
-   - No seletor de porta no topo direito, escolha **`sim://m52-guided`** e clique em **Conectar ECU** para testar o painel, os 4 temas (`GT7`, `Forza`, `F1 Wall`, `Touge`) e o fluxo de etapas sem precisar do carro ligado.
-2. **No carro (sempre fecha o TunerStudio antes de conectar o Co-Pilot na porta USB, ou use o Modo 1 Proxy):**
-   - Selecione a porta serial USB da ECU (`COMx` no Windows ou `/dev/cu.usbserial-...` no Mac) e clique em **Conectar ECU**.
-   - Ao conectar na ECU real, o Co-Pilot entra sempre em **Modo Monitor (Auto-Tuner OFF)** — ele **não altera nada sozinho**.
-3. **Ativar o Auto-Tuner e escolher quais mapas acertar:**
-   - Clique em **Auto-Tuner: OFF → ON** na barra superior (ou abra **Controles & Mapas ▾** para escolher um preset específico, como *Só VE*, *Só Ignição*, *Só VANOS* ou *Só X-Tau*).
-   - O áudio inicia no modo calmo **`Tons Suaves`** (sem voz falando o tempo todo; se quiser locução por voz em português, clique em `Rádio` dentro de *Controles & Mapas*).
-4. **Seguir as 7 etapas na ordem correta (metodologia profissional):**
-   - **Etapa 0 (KOEO):** confirma sensores com motor desligado.
-   - **Etapa 1 (Aquecimento WUE):** aguarda o motor aquecer até `75 °C` em malha aberta.
-   - **Etapa 2 (Marcha Lenta em Malha Aberta):** acerta **100%** das células de lenta com EGO desligado.
-   - **Etapa 3 (Mapa VE + ITB Switchpoint em Malha Aberta):** varre **≥ 80%** da região de cruzeiro/carga parcial com EGO desligado.
-   - **Etapa 4 (Malha Fechada Wideband / PID EGO):** só agora ativa o EGO e valida o atraso da sonda (`egoDelay`) sem oscilação (*hunting*).
-   - **Etapa 5 (Transientes X-Tau & DFCO):** pisadas rápidas, alívios e desaceleração com corte de combustível limpo.
-   - **Etapa 6 (VANOS, Ignição & Alta Carga/WOT):** puxadas progressivas checando janela do VANOS (`1500–4800 RPM`), zero knock e teto de ignição `<= 28°` em carga `>= 85%`.
-   - **Etapa 7 (Auditoria Global & Burn Manual):** revisão final antes de gravar permanentemente.
-5. **Sem correria — você confirma cada avanço:**
-   - Quando terminar a cobertura da região, o painel mostra o **Auditor de Coerência do Mapa** (nota `0–100`, suavidade 2D, anomalias e recomendações).
-   - Só avança para a próxima etapa quando você revisar e clicar em **`Confirmar Coerência & Próxima Etapa →`**.
-6. **Gravar na memória permanente (BURN Manual):**
-   - Durante o acerto, todas as mudanças ficam apenas na **RAM** (se desligar a chave sem dar Burn, tudo volta ao que estava salvo).
-   - Quando estiver 100% satisfeito com o resultado, clique em **`BURN Manual`** no topo direito (exige motor em marcha lenta ou parado, `freeRAM >= 250 B` e confirmação na janela).
+- Primeiro deixe a lenta estável e a água abaixo de **`96 °C`** no Stage A.
+- Se já tem um `M52_StageB_ITB_Blended.msq` baixado antes de 22/12/2026, **apague-o**. A curva de virada dele estava na unidade errada e enriquecia 40–80% em pedal leve.
+- Mantenha **`X-Tau` desligado** até a VE ficar pronta.

@@ -17,7 +17,7 @@ Pacote de desenvolvimento **v3** pré-configurado para a sua BMW E36 328i (`M52B
    - **TPS Plausibility Failsafe** calibrado para o TPS BMW invertido (`tpsMin = 240`, `tpsMax = 45` → janela válida `[20..250]`, fallback automático para Speed Density por Baro).
    - **Charge Temp Blending** pré-calibrado para neutralizar o *heat soak* do IAT no cofre (`40% CLT` na lenta → `0%` em WOT).
 3. **Curvas Pré-Preenchidas (Page 15, offsets `106..199`, 94 bytes — 56 bytes livres):**
-   - **Non-Linear TPS**, **ITB Blended Load** (com **Opção B**: chave separada Bit 6 `m52ItbIgnVvtEnable` para Ignição + VANOS) e **Wall-Wetting X-Tau** já populados e prontos para ligar em 1 clique por etapa.
+   - **Non-Linear TPS**, **ITB Blended Load** (com **Opção B**: chave separada Bit 6 `m52ItbIgnVvtEnable` para Ignição + VANOS) e **Wall-Wetting X-Tau** já preenchidos. **Não ligue a carga ITB na ignição e no VANOS com os eixos atuais em kPa**: na mesma carga o ponto sobe até 9°. E não há ganho em converter os eixos: o avanço em MAP já acompanha o enchimento e a altitude. X-Tau e a tabela de aceleração não devem ficar ligados juntos.
 4. **Preset VEAL (`tunerstudio/veal_m52_preset.json`):**
    - Filtros customizados, tabela *Lambda Delay* para 6 cilindros e travas de resistência/autoridade com limite de `6650 RPM` (abaixo do Soft Limit).
 
@@ -43,4 +43,4 @@ Pacote de desenvolvimento **v3** pré-configurado para a sua BMW E36 328i (`M52B
 
 1. **No Mac (via Antigravity):** compila a base `202501.7` com os 6 hooks, audita os 6 drivers de bobina (`pinCoil1..6` em `Wasted COP`), gera o `.hex` + `speeduino_m52_adv.ini` em `dist/` e roda `python3 scripts/patch_current_tune_msq.py CurrentTune.msq dist/` para gerar seus mapas completos `M52_StageA_ReadyToRun.msq` e `M52_StageB_ITB_Blended.msq`.
 2. **Teste rápido de 10 s do Baro dedicado (`MPXH6115A6U` na U5, pino `A5`):** chave ligada, motor desligado → mude `useExtBaro = Yes` → se `Barometer` cravar em ~`92 kPa` em SP e se mantiver em `92 kPa` após a partida, mantenha ativado!
-3. **Teste do Co-Piloto (`start_copilot.command`):** rode em **Modo 2 (Standalone Super-AutoTune em RAM, padrão)** ou **Modo 1 (Proxy TCP `127.0.0.1:2000` com TunerStudio/VEAL)**.
+3. **Acerto:** use o plugin do TunerStudio, em [CO_PILOT.md](CO_PILOT.md).

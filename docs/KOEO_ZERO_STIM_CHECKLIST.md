@@ -64,7 +64,7 @@ Protocolo operacional sequencial para gravar **`Speeduino 2025.01.7 M52 v3`** (`
 3. Abrir o TunerStudio MS com a definição `dist/speeduino_m52_adv.ini`:
    - Confirmar `signature = "speeduino 202501"` e `Speeduino 2025.01.7` com **0 avisos** de constante/assinatura.
    - Carregar `dist/M52_StageA_ReadyToRun.msq` e executar **Burn manual** inicial (motor desligado).
-   - Conferir `dfcoMinCLT >= 55 °C` (`55.0 °C`), `CTPSEnabled = "Off"`, `egoCount = 8`, `resetControl = "Prevent When Running"` e confirmar controle físico da ventoinha (`fanEnable = "Off"` com standby pré-endurecido `fanSP = 93 °C`, `fanHyster = 4 °C`, `fanWhenOff = "No"` — **não** habilitar `fanEnable = "On/Off"` sem confirmar fisicamente se há relé de eletroventilador em `pinFan = 47` além da ventoinha viscosa/cebolão).
+   - Conferir `dfcoMinCLT >= 55 °C` (`55.0 °C`), `CTPSEnabled = "Off"`, `egoCount = 8`, `resetControl = "Serial Command"` e confirmar controle físico da ventoinha (`fanEnable = "Off"` com standby pré-endurecido `fanSP = 93 °C`, `fanHyster = 4 °C`, `fanWhenOff = "No"` — **não** habilitar `fanEnable = "On/Off"` sem confirmar fisicamente se há relé de eletroventilador em `pinFan = 47` além da ventoinha viscosa/cebolão).
 4. **Power-Cycle de retenção EEPROM:** desligar a chave (OFF) por **10 segundos** → voltar para KOEO → reconectar TunerStudio e confirmar que Page 15 permanece intacta (`0` diferenças).
    - **PASSA:** assinatura `2025.01.7` OK, `0` erros e Page 15 retida após power-cycle.
    - **ABORTA:** mismatch de assinatura, perda da Page 15 ou erro de comunicação.
@@ -78,17 +78,17 @@ Verifique todos os 10 pontos com a chave em **KOEO** e bomba (`#18`) + bobinas a
 | # | Verificação | Critério PASSA | Critério ABORTA |
 | :---: | :--- | :--- | :--- |
 | **1** | Versão, ABI & RAM | `Speeduino 2025.01.7`, `ochBlockSize = 134`, `freeRAM >= 650 B` (piso `250 B`), `m52StatusFlags != 0` | Versão `2025.01.6`, `ochBlockSize != 134`, `freeRAM < 250 B` ou flags `0` |
-| **2** | Proteção de reset DTR | `resetControl = "Prevent When Running"` configurado (permite flash em `RPM == 0`; `reset_prevent_active == True` quando `RPM > 0`) | `resetControl = "Serial Command"` ou `"Basic"` |
+| **2** | Proteção de reset DTR | `resetControl = "Serial Command"`. Com o fio `D43` → `RESET` instalado, desconecte e reconecte o TunerStudio: `SecL` não pode voltar a zero | `resetControl = "Prevent When Running"` (com o fio, a placa reinicia sem parar) ou `SecL` zerando ao reconectar |
 | **3** | Tensão da bateria | `12.0–12.8 V` (estável) | `< 11.8 V` (recarregar bateria) |
 | **4** | `CLT`, `IAT` & Charge Temp | Coerentes com ambiente (`15–35 °C` a frio, nunca `-40 °C`); `M52 Charge Temp` entre `IAT` e `CLT` | `-40 °C`, `> 50 °C` a frio ou desvio `> 10 °C` entre `CLT`/`IAT` |
 | **5** | `MAP` vs `Baro` externo | `MAP ≈ Baro` (`\|MAP - Baro\| <= 5 kPa`), **`Baro 91/92`** kPa (`91–92 kPa` em SP); `useExtBaro = Yes` (`A5` / U5) | Diferença `> 5 kPa` ou leitura fora de `85–102 kPa` |
 | **6** | Sweep TPS invertido | **`TPS 240/45`**: `0%` (`tps_adc ≈ 240`) → `100%` (`tps_adc ≈ 45`) → `0%`, suave, sem `TPS_FAILSAFE` | Leitura travada, invertida incorretamente ou `TPS_FAILSAFE` ativo |
 | **7** | Repouso dos 6 drivers de bobina | Tensão/estado inativo nos 6 pinos (`pinCoil1..6`, polaridade `Going Low` validada na W8), sem sinal contínuo de carga | Qualquer driver energizando bobina continuamente em KOEO |
 | **8** | Saídas paradas | `PW = 0.0 ms`, `RPM = 0`, injetores silenciosos | Pulso de `PW > 0` ou ruído de injetor parado |
-| **9** | Co-Pilot v6 (conexão manual) | Conectado manualmente com `auto_burn = False`, `page15_writable = True`, **Setor 0 (KOEO/Sensores) = VERDE** | `auto_burn != False`, `page15_writable = False` ou alerta crítico no Setor 0 |
+| **9** | M52 Co-Pilot no TunerStudio | Abre em Tools, mostra os canais e, com o motor funcionando, **Tabela da ECU conferida**; acerto desligado até você ligar | Canal ausente ou tabela que não confere |
 | **10** | Travas de catalisador & ignição | `engineProtectType = "Fuel Only"`, `hardCutType = "Full"`, Soft `6650 RPM`, Hard `6800 RPM`, Hyst `120 RPM`, `advTable1 <= 28°` em carga `>= 85%` | Qualquer valor `"Spark Only"`, `"Rolling"`, `"Both"`, limite acima ou `advTable1 > 28°` @ `>= 85%` |
 
-*(Nota opcional em KOEO: conferir que o Custom Filter do VEAL em `dist/veal_m52_preset.json` — `TPSdot`, `MAPdot`, `DFCOOn`, `coolant`, `afr`, `rpm >= 6650` — carrega sem erro de expressão.)*
+*(Nota opcional em KOEO: conferir que o Custom Filter do VEAL em `dist/veal_m52_preset.json` — `TPSdot`, `MAPdot`, `DFCOOn`, `coolant`, `dutyCycle`, `rpm >= 6650` — carrega sem erro de expressão.)*
 
 ---
 
@@ -111,7 +111,7 @@ Com **bobinas COP desconectadas** e **fusível `#18` removido**, iniciar gravaç
    - Girar chave para **OFF** → recolocar o **fusível `#18` (15 A)** da bomba de combustível.
    - Ligar **KOEO** (prime de `~2 s`) e inspecionar visualmente e pelo olfato **zero vazamentos de etanol** na flauta, regulador e bicos.
    - **PASSA:** estanque. · **ABORTA:** qualquer vazamento ⇒ **CHAVE OFF IMEDIATO!**
-3. **Primeira partida (Stage A) com Co-Pilot gravando (`Setor 1 — WUE & Aquecimento`):**
+3. **Primeira partida (Stage A) com datalog do TunerStudio gravando:**
    - Dar partida e confirmar imediatamente:
      - Luz de pressão de óleo apagada em `< 2 s`.
      - 6 cilindros disparando em pares (`1-6 / 2-5 / 3-4`), marcha lenta sem falhas metálicas ou cheiro forte de combustível cru.
@@ -129,7 +129,7 @@ Com **bobinas COP desconectadas** e **fusível `#18` removido**, iniciar gravaç
 ## FASE 6 — Critério de Saída para Rua & Progressão Stage A → Stage B
 
 1. **Critério de saída (Stage A):** só circular na rua após:
-   - **Setores `0`, `1` e `2`** do Co-Pilot em **VERDE**.
+   - Fase **Base MAP** do Co-Pilot completa.
    - **`CLT <= 96 °C`** estável em marcha lenta prolongada (sem tendência de subida).
    - Zero vazamentos, `syncLossCounter = 0`, `freeRAM >= 500 B`, `auto_burn = False`.
 2. **Progressão para Stage B (`ITB Blended`):**
