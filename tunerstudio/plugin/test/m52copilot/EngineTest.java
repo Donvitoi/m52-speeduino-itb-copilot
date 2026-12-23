@@ -553,6 +553,24 @@ public final class EngineTest {
             if (Math.abs(w / start - 1) > .08 + 1e-9 || w != Math.rint(w) || start > 25 && Math.abs(w - start) < 1) bad++;
         }
         check("limite de 8% em números inteiros", bad == 0, bad);
+        // Noisy evidence (high sd) must neither add nor remove fuel.
+        q = new Tuner(sim(1));
+        for (int way : new int[] {1, -1}) {
+            q.learner.x[k] = .06 * way;
+            q.learner.p[k][k] = .05 * .05;
+            q.learner.seconds[k] = 10;
+            q.learner.visits[k] = 5;
+            check("sem certeza não " + (way > 0 ? "acrescenta" : "retira") + " combustível", q.wanted(k) == q.current.cell(k), String.format("sd=%.3f wanted=%.0f", q.learner.sd(k), q.wanted(k)));
+        }
+        // proven requires VE1 verification even when orientation itself returns 1.
+        q = new Tuner(sim(1));
+        for (i = 0; i < 12; i++) {
+            Frame f = steady(q, i, 2200, 46, 1);
+            f.ve1 = 3;
+            q.offer(f);
+        }
+        q.offer(steady(q, 12, 2400, 50, 1));
+        check("proven exige VE1 conferida", !q.verified && !q.proven, q.verified + " / " + q.proven);
     }
 
     /** A sensor that stops moving inside its range, and one stuck at the lean end. */
@@ -576,6 +594,20 @@ public final class EngineTest {
             double worst = 0;
             for (int k = 0; k < 256; k++) worst = Math.max(worst, Math.abs(q.current.cell(k) / before.cell(k) - 1));
             check("sonda parada em " + stuck + " desliga o acerto e avisa", !q.armed && said.contains("onda") && said.contains("Acerto desligado") && worst <= (stuck < 17 ? .032 : .081), String.format("%s mudança máxima %.1f%%", said, 100 * worst));
+            // While still stuck/pinned, hold stays active and re-arming writes nothing; STOP is not buried by rail warnings.
+            int w0 = q.writes;
+            String holdNow = q.hold;
+            int stopIdx = -1;
+            for (int i = q.events.size() - 1; i >= 0; i--) if (q.events.get(i).level == Tuner.Level.STOP) { stopIdx = i; break; }
+            boolean buried = false;
+            for (int i = stopIdx + 1; i < q.events.size(); i++) if (q.events.get(i).text.contains("Buraco pobre")) buried = true;
+            q.arm(s.t);
+            for (int i = 0; i < 600; i++) {
+                Frame f = s.next(.066);
+                f.afr = stuck;
+                q.offer(f);
+            }
+            check("sonda travada em " + stuck + " segura religação sem gravar", !holdNow.isEmpty() && q.writes == w0 && stopIdx >= 0 && !buried, holdNow + " / +" + (q.writes - w0));
         }
     }
 
@@ -699,13 +731,84 @@ public final class EngineTest {
             for (Guide.Change c : x.changes) if (c.value instanceof String) s.setOption(c.name, (String) c.value); else s.setArray(c.name, (double[]) c.value);
         }
         check("testar X-Tau e voltar à tabela", way.equals("Testar X-Tau / Voltar à tabela TPS / ") && java.util.Arrays.equals(rates, s.array("taeRates")) && s.option("m52XTauEnable").equals("Disabled"), way);
-        check("pisada pobre é corrigida em poucos passos", goal.state == Guide.State.OK && rounds >= 1 && rounds <= 5 && first > .15 && last <= .15 && rates[1] < 250, path + "Accel Time " + s.scalar("aeTime") + " " + java.util.Arrays.toString(s.array("taeRates")));
+        check("pisada pobre é corrigida em poucos passos", goal.state == Guide.State.OK && rounds >= 1 && rounds <= 5 && first > .15 && last <= .15 && rates[1] < 250 && rates[0] <= 30, path + "Accel Time " + s.scalar("aeTime") + " " + java.util.Arrays.toString(s.array("taeRates")));
+        // Dirty VE (12% lean) must be discarded as VE error, never triggering AE enrichment.
+        double[][] leanV = Grid.copy(g.v);
+        for (int j = 0; j < 16; j++) for (int i = 0; i < 16; i++) leanV[j][i] = Math.rint(leanV[j][i] * .88);
+        Simulator dirty = new Simulator(g.with(leanV), g, 6);
+        dirty.tune.put("aeTime", 40.0);
+        dirty.pedalRate = 200;
+        Tuner qd = new Tuner(dirty);
+        Guide zd = new Guide(qd);
+        for (int i = 0; i < 700; i++) {
+            dirty.goTo(2000, dirty.t % 8 < 4 ? 36 : 90);
+            Frame f = dirty.next(.066);
+            qd.offer(f);
+            zd.offer(f);
+        }
+        Guide.Goal gd = null;
+        for (Guide.Goal x : zd.build(qd.knee.results()).get(5)) if (x.title.equals("Pisadas rápidas")) gd = x;
+        check("pisada com VE errada é descartada e explicada", zd.stabs() == 0 && gd.action.isEmpty() && gd.value.contains("descartada"), gd.value);
+        // Opening right after fuel cut (< 1 s) must be ignored.
+        Simulator sc = new Simulator(g, g, 7);
+        Tuner qc = new Tuner(sc);
+        Guide zc = new Guide(qc);
+        double tc = 0;
+        for (int i = 0; i < 60; i++, tc += .066) {
+            Frame f = steady(qc, i, 2000, 36, 1);
+            f.t = tc;
+            f.tps = i < 20 ? 0 : i < 26 ? 5 : 25;
+            f.map = i < 20 ? 25 : i < 26 ? 36 : 88;
+            f.dfco = i < 20;
+            f.pw = i < 20 ? 0 : 3;
+            if (i >= 26 && i < 38) f.afr = 17.2;
+            qc.offer(f);
+            zc.offer(f);
+        }
+        check("pisada logo após corte não conta", zc.stabs() == 0, zc.stabs());
+        // Synthetic clean stabs check caps (aeTime <= 250, taeRates[0] <= 30, [1..3] <= 250), rich reduction, and X-Tau direction + 60% cap.
+        checkTransientStep(g, "Disabled", 230, new double[] {28, 230, 240, 245}, new double[] {55, 55, 55, 55, 55}, true, true, "teto de duração em 250 ms", (c) -> c.name.equals("aeTime") && ((Double) c.value) == 250.0);
+        checkTransientStep(g, "Disabled", 250, new double[] {28, 230, 240, 245}, new double[] {55, 55, 55, 55, 55}, true, false, "tetos da tabela TPS (30% lento, 250% rápido)", (c) -> c.name.equals("taeRates") && ((double[]) c.value)[0] <= 30 && ((double[]) c.value)[1] == 250 && ((double[]) c.value)[3] == 250);
+        checkTransientStep(g, "Disabled", 150, new double[] {20, 120, 180, 220}, new double[] {55, 55, 55, 55, 55}, false, false, "excesso reduz a tabela TPS", (c) -> c.name.equals("taeRates") && ((double[]) c.value)[1] < 120 && ((double[]) c.value)[3] < 220);
+        checkTransientStep(g, "Enabled", 100, new double[] {0, 0, 0, 0}, new double[] {55, 55, 55, 55, 55}, true, false, "X-Tau pobre sobe até teto de 60%", (c) -> c.name.equals("xtauPuddleFrac") && ((double[]) c.value)[0] == 60.0);
+        checkTransientStep(g, "Enabled", 100, new double[] {0, 0, 0, 0}, new double[] {50, 50, 50, 50, 50}, false, false, "X-Tau rico reduz fração", (c) -> c.name.equals("xtauPuddleFrac") && ((double[]) c.value)[0] < 50.0);
+    }
+
+    private static void checkTransientStep(Grid g, String xtau, double aeTime, double[] rates, double[] puddle, boolean lean, boolean late, String label, java.util.function.Predicate<Guide.Change> ok) throws Exception {
+        Simulator s = new Simulator(g, g, 8);
+        s.tune.put("m52XTauEnable", xtau);
+        s.tune.put("aeTime", aeTime);
+        s.tune.put("taeRates", rates.clone());
+        s.tune.put("xtauPuddleFrac", puddle.clone());
+        Tuner q = new Tuner(s);
+        Guide z = new Guide(q);
+        z.build(q.knee.results());
+        double t = 0;
+        for (int stab = 0; stab < 5; stab++) {
+            for (int i = 0; i < 45; i++, t += .066) {
+                Frame f = steady(q, i, 2000, i < 15 ? 36 : 88, 1);
+                f.t = t;
+                f.tps = i < 15 ? 5 : 25;
+                f.map = i < 15 ? 36 : 88;
+                double dt = (i - 15) * .066;
+                if (lean) f.afr = late ? (dt >= .36 && dt < .75 ? 17.0 : 14.7) : (dt >= .05 && dt < .32 ? 17.0 : 14.7);
+                else f.afr = dt >= .05 && dt < .55 ? 11.8 : 14.7;
+                q.offer(f);
+                z.offer(f);
+            }
+        }
+        Guide.Goal goal = null;
+        for (Guide.Goal x : z.build(q.knee.results()).get(5)) if (x.title.equals("Pisadas rápidas")) goal = x;
+        boolean matched = false;
+        if (goal != null) for (Guide.Change c : goal.changes) if (ok.test(c)) matched = true;
+        check(label, matched, goal == null ? "null" : goal.value + " -> " + goal.action + " " + goal.changes.size());
     }
 
     /** Practice shows the last phase too: the virtual driver stabs the pedal and the step on offer helps. */
     private static void practice() throws Exception {
         Grid g = Simulator.practiceMap();
-        Simulator s = new Simulator(g, Simulator.hidden(g, 7), 7);
+        Simulator s = new Simulator(g, g, 7);
+        s.tune.put("aeTime", 40.0);
         Session q = new Session(Session.Kind.PRACTICE, s);
         q.speed = 40;
         q.focus = 5;
