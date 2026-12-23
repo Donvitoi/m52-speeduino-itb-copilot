@@ -27,8 +27,10 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+LEGACY_COPILOT = ROOT / "archive" / "legacy_web_copilot"
+for p in (ROOT, LEGACY_COPILOT):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
 
 # MLG v2 field data types -> (struct format, byte size)
 MLG_TYPE_FMT = {

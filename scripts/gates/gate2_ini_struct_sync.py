@@ -20,8 +20,10 @@ from pathlib import Path
 from typing import Dict, List, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+LEGACY_COPILOT = ROOT / "archive" / "legacy_web_copilot"
+for p in (ROOT, LEGACY_COPILOT):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
 
 M52_H = ROOT / "firmware" / "m52_advanced.h"
 GLOBALS_H = ROOT / "speeduino-m52-adv" / "speeduino" / "globals.h"

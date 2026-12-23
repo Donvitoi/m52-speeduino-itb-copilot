@@ -1,0 +1,69 @@
+package m52copilot;
+
+/** Turns the state of the session into one instruction that can be read at a glance. */
+final class Coach {
+    static final int CALM = 0, GO = 1, WARN = 2, STOP = 3;
+    final int tone, cell;           // cell = table cell the instruction is about, or -1
+    final String head, sub;
+    final double part;              // how complete that cell is, 0..1
+
+    private Coach(int tone, String head, String sub, int cell, double part) {
+        this.tone = tone;
+        this.head = head;
+        this.sub = sub;
+        this.cell = cell;
+        this.part = part;
+    }
+
+    private static Coach say(int tone, String head, String sub) { return new Coach(tone, head, sub, -1, 0); }
+
+    static String rpm(double r) { return String.format(Tuner.BR, "%,d", Math.round(r)); }
+
+    static String unit(boolean itb) { return itb ? "%" : " kPa"; }
+
+    static String point(Session.View v, int k) {
+        return rpm(v.rpm[k % v.rpm.length]) + " RPM · " + Math.round(v.load[k / v.rpm.length]) + unit(v.itb);
+    }
+
+    static int nearest(double[] axis, double x) {
+        int b = 0;
+        for (int i = 1; i < axis.length; i++) if (Math.abs(axis[i] - x) < Math.abs(axis[b] - x)) b = i;
+        return b;
+    }
+
+    static double part(Session.View v, int k) { return v.settled[k] ? 1 : Math.min(.95, v.seconds[k] * .6 + Math.max(0, 1 - v.sd[k] / Learner.PRIOR) * .4); }
+
+    static Coach of(Session.View v, int phase) {
+        Frame f = v.frame;
+        if (v.kind == Session.Kind.LOG) {
+            if (!v.finished) return new Coach(CALM, "Lendo o log", Math.round(v.played * 100) + "%", -1, v.played);
+            return say(GO, v.pending + " células com sugestão", "Azul pede mais combustível, rosa pede menos. Use no acerto ao vivo ou exporte a tabela.");
+        }
+        if (!v.connected || f == null) return say(CALM, "Sem dados da ECU", "Conecte pelo TunerStudio. Sem o carro por perto, toque em Treinar ou Abrir log.");
+        if (f.clt >= 103) return say(STOP, "Pare e desligue o motor", "Água a " + Math.round(f.clt) + " °C.");
+        if (!f.running()) return say(CALM, "Motor parado", "Hora de conferir sensores e aplicar ajustes. Dê partida para eu começar a medir.");
+        if (f.clt >= 100) return say(STOP, "Deixe esfriar", "Água a " + Math.round(f.clt) + " °C. Parei de aprender até baixar.");
+        if (!v.proven && v.verified) return say(CALM, "Conferindo a tabela", "A VE bate. Varie um pouco giro e carga para eu ter certeza de que leio a tabela do jeito certo.");
+        if (!v.verified) return say(WARN, v.hold.isEmpty() ? "Conferindo a tabela" : v.hold, "Só gravo quando a VE que a ECU usa bate com a do TunerStudio.");
+        if (!v.hold.isEmpty()) return say(WARN, v.hold, "Volto sozinho quando normalizar.");
+        if (f.clt < 75) return say(CALM, "Aquecendo: " + Math.round(f.clt) + " °C", "Começo a medir a VE a 75 °C. Dirija leve.");
+        if (!v.armed && (phase == 0 || phase == 3) && v.kind == Session.Kind.LIVE) return say(GO, "Pronto para acertar", "Toque em Ligar acerto. Por enquanto eu só meço: nada muda na ECU.");
+        if (phase == 1 && !v.itb) for (int i = 0; i < 5; i++) {
+            SwitchFinder.Result r = v.knee[i];
+            if (r.solid() || i == 0 || i == 4) continue;
+            return new Coach(GO, "Perto de " + rpm(r.rpm) + " RPM", String.format(Tuner.BR, "Passe devagar por %s, ida e volta. Agora: %.1f%%.", Guide.sweep(r, i), v.pedal.linear(f.tps)), -1, Math.min(1, Math.min(r.below, 3) / 6.0 + Math.min(r.above, 3) / 6.0));
+        }
+        if (phase == 5 && v.stabs < 4) return new Coach(GO, "Quatro pisadas rápidas", "Em 2ª ou 3ª, perto de 2.000 RPM, com espaço livre: abra de 5 para 25% num golpe e segure um segundo.", -1, v.stabs / 4.0);
+        if (phase == 5) for (Guide.Goal g : v.goals.get(5)) if (g.title.equals("Pisadas rápidas"))
+            return g.action.isEmpty() ? say(GO, "Aceleração medida", g.state == Guide.State.OK ? "A mistura acompanha o pedal. Nada a corrigir aqui." : "Veja Pisadas rápidas ao lado.") : say(WARN, "Um passo pronto para aplicar", "Pare, desligue o motor e toque em " + g.action + ".");
+        int c = v.rpm.length, here = nearest(v.load, f.load) * c + nearest(v.rpm, f.rpm);
+        if (v.learning && !v.settled[here]) return new Coach(GO, "Segure assim", point(v, here) + String.format(Tuner.BR, " · λ %.2f para %.2f", f.afr / v.stoich, f.target / v.stoich), here, part(v, here));
+        if (v.next < 0 && v.limit > 0) return say(WARN, v.limit + " células pedem mais de 8%", "Quando puder parar, confira o mapa e toque em Aceitar base. Eu continuo dali.");
+        if (v.next < 0) return say(GO, "Dirija normalmente", "O que estava ao alcance ficou pronto. Varie giro e carga para eu achar o que falta.");
+        double r = v.rpm[v.next % c], l = v.load[v.next / c], dr = r - f.rpm, dl = l - f.load;
+        if (r < 1000 && l < 48) return new Coach(CALM, "Marcha lenta", f.tps < 1.5 ? "Deixe estabilizar sem tocar no pedal." + (v.reason.isEmpty() ? "" : " " + v.reason + ".") : "Quando parar, solte o pedal e deixe em lenta.", v.next, part(v, v.next));
+        boolean okR = Math.abs(dr) <= Math.max(90, r * .06), okL = Math.abs(dl) <= 2.5;
+        String way = okR && okL ? "Está no ponto: segure firme" : (v.settled[here] ? "Aqui está pronto. " : "") + (okR ? "Giro certo" : dr > 0 ? "Suba o giro" : "Baixe o giro") + (okL ? ", carga certa" : dl > 0 ? ", um pouco mais de pedal" : ", um pouco menos de pedal");
+        return new Coach(CALM, point(v, v.next), way + "." + (v.reason.isEmpty() ? "" : " Agora: " + v.reason.toLowerCase(Tuner.BR) + "."), v.next, part(v, v.next));
+    }
+}

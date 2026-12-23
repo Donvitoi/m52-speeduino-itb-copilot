@@ -624,6 +624,10 @@ class CopilotController:
         await self.broadcast()
 
     async def connect(self, port: str, scenario: str = "drive_cycle") -> None:
+        # Retired as a tuning tool: replaying the owner's logs showed it writing the wrong VE row (stale itbLoad), moving the load axis and
+        # re-applying what Undo removed. It stays only as the simulator behind the protocol tests.
+        if not port.startswith(("sim://", "fake://")):
+            raise HTTPException(status_code=409, detail="Este painel não acerta mais o carro. Use o plugin M52 Co-Pilot dentro do TunerStudio (Tools → M52 Co-Pilot).")
         eff_scenario = scenario
         if port == "sim://m52-guided" and scenario == "drive_cycle":
             eff_scenario = "guided_autotune"

@@ -15,8 +15,11 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
+LEGACY_COPILOT_ROOT = ROOT_DIR / "archive" / "legacy_web_copilot"
+LEGACY_COPILOT_DIR = LEGACY_COPILOT_ROOT / "copilot"
+for _p in (ROOT_DIR, LEGACY_COPILOT_ROOT):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 from copilot.m52_copilot_engine import M52TunerCoPilot, TelemetrySample
 from copilot.m52_multitable_optimizer import M52Page15Config
@@ -1143,10 +1146,10 @@ def test_w11_burn_gate_matrix() -> None:
     # reaches it only through its two manual-burn handlers.
     import re
 
-    proto_src = (ROOT_DIR / "copilot" / "speeduino_protocol.py").read_text(encoding="utf-8")
-    web_src = (ROOT_DIR / "copilot" / "web_app.py").read_text(encoding="utf-8")
+    proto_src = (LEGACY_COPILOT_DIR / "speeduino_protocol.py").read_text(encoding="utf-8")
+    web_src = (LEGACY_COPILOT_DIR / "web_app.py").read_text(encoding="utf-8")
     assert len(re.findall(r'send_command\(\s*b"b"', proto_src)) == 1
-    for other in sorted((ROOT_DIR / "copilot").glob("*.py")):
+    for other in sorted(LEGACY_COPILOT_DIR.glob("*.py")):
         if other.name != "speeduino_protocol.py":
             src = other.read_text(encoding="utf-8")
             assert 'b"b"' not in src and "b'b'" not in src, f"raw burn frame built in {other.name}"
@@ -4443,7 +4446,7 @@ def test_c1_r3_regression_fixes() -> None:
 # ---------------------------------------------------------------------------
 
 def _c2_static_texts():
-    static_dir = ROOT_DIR / "copilot" / "static"
+    static_dir = LEGACY_COPILOT_DIR / "static"
     return {
         "index.html": (static_dir / "index.html").read_text(encoding="utf-8"),
         "cockpit.css": (static_dir / "cockpit.css").read_text(encoding="utf-8"),
@@ -4811,7 +4814,7 @@ def test_c2_t3_design_tokens_and_four_themes() -> None:
 def test_c2_t4_security_xss_burn_and_zero_trust() -> None:
     import re
     texts = _c2_static_texts()
-    spec_text = (ROOT_DIR / "docs" / "specs" / "c2_cockpit_hmi_60fps_audio.md").read_text(encoding="utf-8")
+    spec_text = (ROOT_DIR / "archive" / "specs" / "c2_cockpit_hmi_60fps_audio.md").read_text(encoding="utf-8")
     suite_text = Path(__file__).read_text(encoding="utf-8")
     scan_targets = dict(texts)
     scan_targets["c2_spec.md"] = spec_text
@@ -4891,7 +4894,7 @@ def test_c2_t5_js_syntax_and_runtime_smoke() -> None:
     import subprocess
     import tempfile
 
-    static_dir = ROOT_DIR / "copilot" / "static"
+    static_dir = LEGACY_COPILOT_DIR / "static"
     js_files = [
         static_dir / "telemetry_motion.js",
         static_dir / "race_engineer_audio.js",
@@ -6212,7 +6215,7 @@ def test_v61_guided_sim_autotuner_scope_and_roi() -> None:
     # 3) SpiderMonkey (gjs) runtime check: Auto-Tuner OFF suppresses coaching speech while P0 safety still fires
     gjs = shutil.which("gjs")
     if gjs:
-        audio_js = str((ROOT_DIR / "copilot" / "static" / "race_engineer_audio.js").resolve())
+        audio_js = str((LEGACY_COPILOT_DIR / "static" / "race_engineer_audio.js").resolve())
         script = f"""
 const GLib = imports.gi.GLib;
 function read(p){{ return new TextDecoder().decode(GLib.file_get_contents(p)[1]); }}

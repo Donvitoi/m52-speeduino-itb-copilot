@@ -1,0 +1,533 @@
+package m52copilot;
+
+import com.efiAnalytics.plugin.ecu.ControllerAccess;
+import com.efiAnalytics.plugin.ecu.ControllerException;
+import com.efiAnalytics.plugin.ecu.ControllerParameter;
+import com.efiAnalytics.plugin.ecu.ControllerParameterChangeListener;
+import com.efiAnalytics.plugin.ecu.MathException;
+import com.efiAnalytics.plugin.ecu.OutputChannel;
+import com.efiAnalytics.plugin.ecu.OutputChannelClient;
+import com.efiAnalytics.plugin.ecu.servers.ControllerParameterServer;
+import com.efiAnalytics.plugin.ecu.servers.OnlineExecution;
+import com.efiAnalytics.plugin.ecu.servers.OutputChannelServer;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import javax.swing.SwingUtilities;
+
+/**
+ * Loads the real plugin class into a stand-in for TunerStudio built on the published plugin interface, with the virtual engine behind it.
+ * It proves the wiring (channels, table orientation, threads, read-back, undo, close and reopen). It is not TunerStudio itself.
+ */
+public final class HostTest {
+    private static int failures, checks;
+
+    private static void check(String what, boolean ok, Object detail) {
+        checks++;
+        if (!ok) failures++;
+        System.out.println((ok ? "ok    " : "FALHA ") + what + "  [" + detail + "]");
+    }
+
+    /** What TunerStudio does for a plugin: a parameter store in user units and a thread that publishes one value per channel. */
+    private static final class Host implements ControllerParameterServer, OutputChannelServer {
+        final Simulator engine;
+        final Map<String, List<OutputChannelClient>> clients = new LinkedHashMap<>();
+        final List<String> channels = new ArrayList<>();
+        int layout, burns, updates, offThread;
+        volatile boolean run = true, silent, still, refuse, changesOnly, online = true, math = true;
+        volatile int refuseAfter = -1;          // refuses one write after this many
+        volatile long now = 1;
+        String drop = "", deaf = "";            // a channel or parameter that does not exist; a parameter that ignores writes
+        private final double[] sent = new double[40];
+
+        Host(long seed) {
+            Grid g = Simulator.practiceMap();
+            engine = new Simulator(g, Simulator.hidden(g, seed), seed);
+            for (String[] c : Frame.CHANNELS) channels.add(c[0].equals("coolant") || c[0].equals("iat") ? c[0] + "Raw" : c[0]);
+            channels.add("coolant");
+            channels.add("boost");
+            Arrays.fill(sent, Double.NaN);
+            TsEcu.clock = () -> now;
+            Thread t = new Thread(this::publish, "comm");
+            t.setDaemon(true);
+            t.start();
+        }
+
+        private void publish() {
+            while (run) {
+                try {
+                    Thread.sleep(4);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                now += 66_000_000L;
+                if (silent) continue;
+                Frame f;
+                synchronized (engine) { f = engine.next(.066); }
+                if (still) {
+                    f.rpm = 0;
+                    f.map = 92;
+                    f.tps = 0;
+                    f.load = 92;
+                    f.pw = 0;
+                }
+                double[] v = {f.rpm, f.map, f.baro, f.tps, f.load, f.afr, f.target, f.ego, f.ve1, f.pw, f.ae, f.wue, f.clt + 40, f.iat + 40, f.volt, f.duty, f.advance, f.vvt, f.secl, f.syncLoss, f.engine, f.flags, f.dfco ? 1 : 0, f.sync ? 1 : 0, f.hard ? 1 : 0, f.clt * 1.8 + 32, 0};
+                for (int i = 0; i < channels.size(); i++) {
+                    if (changesOnly && v[i] == sent[i]) continue;
+                    sent[i] = v[i];
+                    List<OutputChannelClient> to;
+                    synchronized (clients) { to = new ArrayList<>(clients.getOrDefault(channels.get(i), Collections.emptyList())); }
+                    for (OutputChannelClient c : to) c.setCurrentOutputChannelValue(channels.get(i), v[i]);
+                    now += 20_000L;
+                }
+            }
+        }
+
+        private double[][] turned(double[][] a) {
+            if (layout == 0) return Grid.copy(a);
+            double[][] t = new double[a[0].length][a.length];
+            for (int i = 0; i < a.length; i++) for (int j = 0; j < a[0].length; j++) t[j][i] = a[i][j];
+            return t;
+        }
+
+        @Override public String[] getParameterNames(String ecu) {
+            List<String> n = new ArrayList<>(engine.tune.keySet());
+            n.remove(drop);
+            return n.toArray(new String[0]);
+        }
+
+        @Override public ControllerParameter getControllerParameter(String ecu, String name) throws ControllerException {
+            Object v;
+            synchronized (engine) { v = engine.tune.get(name); }
+            if (v == null) throw new ControllerException("Unknown parameter " + name);
+            ControllerParameter p = new ControllerParameter();
+            if (v instanceof double[][]) p.setArrayValues(turned((double[][]) v));
+            else if (v instanceof double[]) {
+                double[] a = (double[]) v;
+                double[][] t = new double[a.length][1];
+                for (int i = 0; i < a.length; i++) t[i][0] = a[i];
+                p.setArrayValues(t);
+            } else if (v instanceof Double) p.setScalarValue((Double) v);
+            else {
+                p.setStringValue("\"" + v + "\"");
+                p.setOptionDescriptions(new ArrayList<>(Arrays.asList("\"Disabled\"", "\"Enabled\"", "\"Off\"", "\"PID\"", "\"" + v + "\"")));
+            }
+            return p;
+        }
+
+        private void seen(String name) throws ControllerException {
+            updates++;
+            if (!SwingUtilities.isEventDispatchThread()) offThread++;
+            if (refuse || refuseAfter == 0) {
+                refuseAfter = -1;
+                throw new ControllerException("Controller offline");
+            }
+            if (refuseAfter > 0) refuseAfter--;
+            if (engine.tune.get(name) == null) throw new ControllerException("Unknown parameter " + name);
+        }
+
+        @Override public void updateParameter(String ecu, String name, double v) throws ControllerException {
+            seen(name);
+            if (!name.equals(deaf)) synchronized (engine) { engine.tune.put(name, v); }
+        }
+
+        @Override public void updateParameter(String ecu, String name, double[][] v) throws ControllerException {
+            seen(name);
+            synchronized (engine) {
+                Object old = engine.tune.get(name);
+                if (old instanceof double[][]) engine.tune.put(name, turned(v));
+                else {
+                    double[] a = new double[v.length];
+                    if (v[0].length != 1) throw new ControllerException("Array size mismatch");
+                    for (int i = 0; i < a.length; i++) a[i] = v[i][0];
+                    engine.tune.put(name, a);
+                }
+            }
+        }
+
+        @Override public void updateParameter(String ecu, String name, String v) throws ControllerException {
+            seen(name);
+            if (!v.startsWith("\"")) throw new ControllerException("Invalid option " + v);
+            synchronized (engine) { engine.tune.put(name, v.replace("\"", "")); }
+        }
+
+        @Override public void burnData(String ecu) { burns++; }
+
+        @Override public void subscribe(String ecu, String name, ControllerParameterChangeListener l) { }
+
+        @Override public void unsubscribe(ControllerParameterChangeListener l) { }
+
+        @Override public String[] getOutputChannels(String ecu) {
+            List<String> n = new ArrayList<>(channels);
+            n.remove(drop);
+            return n.toArray(new String[0]);
+        }
+
+        @Override public OutputChannel getOutputChannel(String ecu, String name) { return new OutputChannel(); }
+
+        @Override public void subscribe(String ecu, String name, OutputChannelClient c) throws ControllerException {
+            if (!channels.contains(name) || name.equals(drop)) throw new ControllerException("Unknown channel " + name);
+            synchronized (clients) { clients.computeIfAbsent(name, k -> new ArrayList<>()).add(c); }
+        }
+
+        @Override public void unsubscribe(OutputChannelClient c) { synchronized (clients) { for (List<OutputChannelClient> l : clients.values()) l.remove(c); } }
+
+        @Override public void unsubscribeConfiguration(String ecu) { synchronized (clients) { clients.clear(); } }
+
+        int listeners() {
+            int n = 0;
+            synchronized (clients) { for (List<OutputChannelClient> l : clients.values()) n += l.size(); }
+            return n;
+        }
+
+        /** Copy of every setting, for comparing. */
+        Map<String, String> all() {
+            Map<String, String> m = new LinkedHashMap<>();
+            synchronized (engine) { for (Map.Entry<String, Object> e : engine.tune.entrySet()) m.put(e.getKey(), Arrays.deepToString(new Object[] {e.getValue()})); }
+            return m;
+        }
+
+        double[][] ve() { synchronized (engine) { return Grid.copy((double[][]) engine.tune.get("veTable")); } }
+    }
+
+    private interface Test { boolean ok(); }
+
+    private static boolean wait(double seconds, Test t) throws Exception {
+        long end = System.nanoTime() + (long) (seconds * 1e9);
+        while (System.nanoTime() < end) {
+            if (t.ok()) return true;
+            Thread.sleep(20);
+        }
+        return t.ok();
+    }
+
+    private static void edt(Runnable r) throws Exception { SwingUtilities.invokeAndWait(r); }
+
+    private static Cockpit screen(CoPilotPlugin p) { return (Cockpit) p.getPluginPanel(); }
+
+    private static void draw(CoPilotPlugin p) throws Exception {
+        edt(() -> {
+            Cockpit c = screen(p);
+            c.setSize(1180, 740);
+            BufferedImage b = new BufferedImage(1180, 740, BufferedImage.TYPE_INT_RGB);
+            Graphics2D g = b.createGraphics();
+            c.paint(g);
+            g.dispose();
+        });
+    }
+
+    /** Presses a control the way a click would, on Swing's thread, after painting the current state. */
+    private static boolean press(CoPilotPlugin p, String id) throws Exception {
+        draw(p);
+        boolean[] ok = new boolean[1];
+        edt(() -> ok[0] = screen(p).press(id));
+        return ok[0];
+    }
+
+    /** Presses the first setting button of the phase on screen. */
+    private static boolean action(CoPilotPlugin p) throws Exception {
+        draw(p);
+        for (String id : new ArrayList<>(screen(p).hits.keySet())) if (id.startsWith("acao")) return press(p, id);
+        return false;
+    }
+
+    private static CoPilotPlugin open(Host h) throws Exception {
+        CoPilotPlugin p = new CoPilotPlugin();
+        ControllerAccess.initialize(h, h);
+        ControllerAccess a = ControllerAccess.getInstance();
+        a.setConfigurationNameProvider(() -> new String[] {"M52"});
+        a.setBurnExecutor(c -> h.burns++);
+        a.setMathExpressionEvaluator((c, e) -> {
+            if (!h.math) throw new MathException("sem avaliador");
+            return h.sent[h.channels.indexOf(e)];
+        });
+        a.setOnlineExecutor(new OnlineExecution() {
+            @Override public void goOffline() { }
+
+            @Override public void goOnline() { }
+
+            @Override public boolean isOnline() { return h.online; }
+        });
+        edt(() -> p.initialize(a));
+        return p;
+    }
+
+    private static Session.View view(CoPilotPlugin p) { return screen(p).session().view; }
+
+    private static void fullCycle() throws Exception {
+        Host h = new Host(5);
+        CoPilotPlugin p = open(h);
+        check("aparece só para Speeduino", p.displayPlugin("speeduino 202501") && !p.displayPlugin("MS3 Format 0566.05 "), p.getDisplayName());
+        check("confere a tabela por VE1", wait(5, () -> view(p).proven), view(p).hold);
+        check("temperatura em °C mesmo com projeto em °F", Math.abs(view(p).frame.clt - 84) < 6, view(p).frame.clt);
+        double[][] start = h.ve();
+        check("não escreve antes de ligar", h.updates == 0, h.updates);
+        press(p, "acerto");
+        check("ligar pede confirmação", !view(p).armed && press(p, "sim"), "confirmado");
+        check("grava na RAM do TunerStudio", wait(12, () -> view(p).writes >= 4 && !Arrays.deepEquals(start, h.ve())), view(p).writes);
+        check("escreve na thread do Swing", h.offThread == 0 && h.updates > 0, h.updates + " escritas");
+        double[][] now = h.ve();
+        boolean inside = true;
+        for (int j = 0; j < 16; j++) for (int i = 0; i < 16; i++) inside &= Math.abs(now[j][i] / start[j][i] - 1) <= .08 + 1e-9;
+        check("dentro de ±8%", inside, "tabela do host");
+        check("aplicar ajuste com motor girando é bloqueado", press(p, "etapa4") && action(p) && !press(p, "sim"), h.engine.tune.get("egoLimit"));
+        press(p, "nao");
+        List<Guide.Change> change = view(p).goals.get(4).get(0).changes;
+        screen(p).session().apply("Teste", change);
+        check("mesmo sem a tela, não aplica com motor girando", !change.isEmpty() && wait(3, () -> view(p).events.get(view(p).events.size() - 1).text.contains("desligue o motor")) && h.engine.tune.get("egoLimit").equals(0.0), h.engine.tune.get("egoLimit"));
+        // Window closed and opened again during the same project.
+        edt(p::close);
+        check("fechar cancela as assinaturas", h.listeners() == 0, h.listeners());
+        Thread.sleep(400);
+        int before = view(p).writes;
+        double seconds = Arrays.stream(view(p).seconds).sum();
+        double[][] closed = h.ve();
+        Thread.sleep(500);
+        check("fechado não escreve", Arrays.deepEquals(closed, h.ve()), "tabela parada");
+        ControllerAccess a = ControllerAccess.getInstance();
+        edt(() -> p.initialize(a));
+        edt(() -> p.initialize(a));
+        check("abrir duas vezes não duplica assinaturas", h.listeners() == Frame.CHANNELS.length, h.listeners());
+        check("reabrir mantém o que aprendeu e fica desligado", wait(4, () -> view(p).connected && !view(p).armed && Arrays.stream(view(p).seconds).sum() >= seconds) && view(p).writes == before, view(p).writes);
+        press(p, "desfazer");
+        press(p, "sim");
+        check("desfazer devolve a tabela original", wait(4, () -> Arrays.deepEquals(start, h.ve())), "igual");
+        // Engine stopped: settings may be applied, and are read back.
+        h.still = true;
+        wait(3, () -> !view(p).turning());
+        press(p, "etapa4");
+        action(p);
+        check("ajuste com motor parado é aplicado", press(p, "sim") && wait(4, () -> h.engine.tune.get("egoLimit").equals(10.0)), h.engine.tune.get("egoLimit"));
+        wait(4, () -> view(p).revert);
+        press(p, "desfazer");
+        check("reverter ajustes", press(p, "sim") && wait(4, () -> h.engine.tune.get("egoLimit").equals(0.0)), h.engine.tune.get("egoLimit"));
+        press(p, "etapa2");
+        action(p);
+        check("Stage B montado com motor parado", press(p, "sim") && wait(6, () -> "Enabled".equals(h.engine.tune.get("m52ItbLoadEnable"))), Arrays.toString((double[]) h.engine.tune.get("itbSwitchTps")));
+        check("nunca faz Burn", h.burns == 0, h.burns);
+        edt(p::close);
+        h.run = false;
+    }
+
+    private static void oddHosts() throws Exception {
+        Host h = new Host(6);
+        h.layout = 1;
+        CoPilotPlugin p = open(h);
+        check("descobre tabela transposta sozinho", wait(8, () -> view(p).verified), view(p).hold);
+        double[][] start = h.ve();
+        press(p, "acerto");
+        press(p, "sim");
+        wait(12, () -> view(p).writes >= 3);
+        double[][] now = h.ve();
+        boolean inside = true;
+        for (int j = 0; j < 16; j++) for (int i = 0; i < 16; i++) inside &= Math.abs(now[j][i] / start[j][i] - 1) <= .08 + 1e-9;
+        check("escreve na orientação certa", inside && view(p).writes >= 3, view(p).writes);
+        h.refuse = true;
+        check("falha de escrita desliga e avisa", wait(12, () -> !view(p).armed), view(p).events.get(view(p).events.size() - 1).text);
+        h.refuse = false;
+        h.silent = true;
+        check("cabo solto aparece como sem dados", wait(5, () -> !view(p).connected && !view(p).live), view(p).hold);
+        h.silent = false;
+        wait(4, () -> view(p).verified);
+        press(p, "acerto");
+        press(p, "sim");
+        wait(3, () -> view(p).armed);
+        synchronized (h.engine) { h.engine.rebootNext = true; }
+        check("reinício da ECU desliga o acerto", wait(5, () -> !view(p).armed && view(p).reboots == 1), view(p).reboots);
+        edt(p::close);
+        h.run = false;
+
+        Host m = new Host(8);
+        m.drop = "VE1";
+        CoPilotPlugin q = open(m);
+        draw(q);
+        check("canal obrigatório ausente vira mensagem", screen(q).session() == null && m.listeners() == 0, "sem exceção");
+        edt(q::close);
+        m.run = false;
+        Host n = new Host(9);
+        n.drop = "m52StatusFlags";
+        CoPilotPlugin r = open(n);
+        check("canal opcional ausente não impede", wait(5, () -> view(r).verified), view(r).hold);
+        edt(r::close);
+        n.run = false;
+    }
+
+    private static String last(CoPilotPlugin p) {
+        List<Tuner.Event> e = view(p).events;
+        return e.isEmpty() ? "" : e.get(e.size() - 1).text;
+    }
+
+    /** Opens Stage B on screen and confirms it. */
+    private static boolean stageB(CoPilotPlugin p) throws Exception {
+        press(p, "etapa2");
+        List<Guide.Goal> g = view(p).goals.get(2);
+        for (int i = 0; i < g.size(); i++) if (g.get(i).title.startsWith("Montar")) return press(p, "acao" + i) && press(p, "sim");
+        return false;
+    }
+
+    /** Settings: all of them or none, never on a turning engine, never before the table is known to be the right way round. */
+    private static void settings() throws Exception {
+        Host h = new Host(11);
+        synchronized (h.engine) { h.engine.tune.put("m52ItbIgnVvtEnable", "Enabled"); }
+        h.still = true;
+        CoPilotPlugin p = open(h);
+        wait(3, () -> view(p).connected);
+        boolean offered = stageB(p);
+        List<Guide.Change> b = new ArrayList<>();
+        for (Guide.Goal g : view(p).goals.get(2)) if (g.title.startsWith("Montar")) b = g.changes;
+        Map<String, String> before = h.all();
+        List<Guide.Change> stage = b;
+        screen(p).session().apply("Teste", stage);
+        check("Stage B antes de conferir a tabela é recusado", !offered && stage.size() > 8 && wait(3, () -> last(p).contains("ligue o motor uma vez")) && h.all().equals(before), offered + " " + last(p));
+        h.still = false;
+        wait(6, () -> view(p).proven);
+        h.silent = true;                        // the stream dies with the engine turning
+        wait(4, () -> !view(p).connected);
+        boolean pressed = stageB(p);
+        screen(p).session().apply("Teste", stage);
+        check("sem dados não quer dizer motor parado", !pressed && wait(3, () -> last(p).contains("desligue o motor")) && h.all().equals(before), last(p));
+        press(p, "nao");
+        h.silent = false;
+        h.still = true;
+        wait(4, () -> view(p).connected && !view(p).turning());
+        for (int after = 0; after < 14; after += 5) {
+            h.refuseAfter = after;
+            int n = h.updates;
+            stageB(p);
+            boolean refused = wait(4, () -> h.refuseAfter < 0);
+            Thread.sleep(600);
+            check("recusa na " + (after + 1) + "ª gravação desfaz tudo", refused && h.updates > n + after && h.all().equals(before) && last(p).contains("Nada ficou alterado"), last(p));
+        }
+        h.deaf = "taeThresh";
+        int n = view(p).events.size();
+        stageB(p);
+        check("ajuste que não pega desfaz tudo", wait(6, () -> view(p).events.size() > n) && h.all().equals(before) && last(p).contains("taeThresh"), last(p));
+        h.deaf = "";
+        stageB(p);
+        wait(6, () -> last(p).contains("ajuste(s) na RAM"));
+        Map<String, Object> t = h.engine.tune;
+        check("Stage B completo", "Enabled".equals(t.get("m52ItbLoadEnable")) && "Disabled".equals(t.get("m52ItbIgnVvtEnable")) && "Enabled".equals(t.get("m52NlTpsEnable")) && t.get("dfcoTPSThresh").equals(2.5) && t.get("taeMinChange").equals(2.0) && t.get("taeThresh").equals(65.0) && ((double[]) t.get("taeBins"))[1] == 550 && t.get("egoMAPMax").equals(78.0), last(p));
+        h.silent = true;
+        check("conexão que cai logo depois é avisada", wait(6, () -> last(p).contains("reconecte")), last(p));
+        h.silent = false;
+        wait(4, () -> view(p).connected && view(p).revert && !view(p).turning());
+        press(p, "desfazer");
+        check("reverter devolve o Stage A inteiro", press(p, "sim") && wait(6, () -> h.all().equals(before)), last(p));
+        edt(p::close);
+        h.run = false;
+        // The window closes while the settings are being written.
+        int whole = 0, none = 0, torn = 0;
+        for (int i = 0; i < 12; i++) {
+            Host c = new Host(30 + i);
+            CoPilotPlugin w = open(c);
+            wait(6, () -> view(w).proven);
+            c.still = true;
+            wait(4, () -> !view(w).turning() && view(w).goals.get(2).stream().anyMatch(g -> g.action.startsWith("Montar")));
+            Map<String, String> was = c.all();
+            stageB(w);
+            Thread.sleep(i * 6);
+            edt(w::close);
+            Thread.sleep(1500);
+            Map<String, String> now = c.all();
+            int moved = 0;
+            for (String name : was.keySet()) if (!was.get(name).equals(now.get(name))) moved++;
+            if (moved == 0) none++;
+            else if (moved >= 13) whole++;
+            else torn++;
+            c.run = false;
+        }
+        // One setting does not stick and the window closes before that is noticed: the rest still has to go back.
+        Host k = new Host(50);
+        CoPilotPlugin q = open(k);
+        wait(6, () -> view(q).proven);
+        k.still = true;
+        wait(4, () -> !view(q).turning() && view(q).goals.get(2).stream().anyMatch(g -> g.action.startsWith("Montar")));
+        Map<String, String> old = k.all();
+        k.deaf = "taeThresh";
+        int n0 = k.updates;
+        stageB(q);
+        boolean begun = wait(3, () -> k.updates > n0 + 10);
+        edt(q::close);
+        check("fechar antes de desfazer ainda desfaz", begun && wait(6, () -> k.all().equals(old)), k.updates - n0);
+        k.run = false;
+        check("fechar no meio nunca deixa pela metade", torn == 0 && whole > 0 && none > 0, whole + " completos, " + none + " intactos, " + torn + " pela metade");
+    }
+
+    /** At idle two orientations may hold the same number. That proves nothing, and nothing may be written on it. */
+    private static void orientation() throws Exception {
+        for (int layout = 0; layout < 2; layout++) {
+            Host h = new Host(14);
+            h.layout = layout;
+            h.silent = true;
+            double[][] v = h.ve();
+            for (int j = 0; j < 6; j++) for (int i = 0; i < 6; i++) v[j][i] = 80 + i + j;
+            synchronized (h.engine) { h.engine.tune.put("veTable", v); }
+            CoPilotPlugin p = open(h);
+            TsEcu ecu = new TsEcu(ControllerAccess.getInstance());
+            Grid g = h.engine.table();
+            List<Frame> idle = new ArrayList<>(), road = new ArrayList<>();
+            for (int k = 0; k < 40; k++) {
+                Frame a = new Frame(), b = new Frame();
+                a.rpm = 900 + k % 3 * 10;
+                a.load = 30;
+                a.ve1 = g.q8(a.rpm, a.load);
+                b.rpm = 1200 + 90 * k;
+                b.load = 30 + k * 7 % 60;
+                b.ve1 = g.q8(b.rpm, b.load);
+                idle.add(a);
+                road.add(b);
+            }
+            int still = ecu.orient(idle), moving = ecu.orient(road), again = ecu.orient(road);
+            check("orientação " + layout + ": lenta ambígua não prova nada, andando prova", still == 0 && moving == (layout == 0 ? 1 : 2) && again == 1 && ecu.layout == layout, still + " " + moving + " " + again);
+            if (layout == 0) {
+                List<Frame> noisy = new ArrayList<>();
+                for (int k = 0; k < 40; k++) {
+                    Frame f = new Frame();
+                    f.rpm = road.get(k).rpm;
+                    f.load = road.get(k).load;
+                    f.ve1 = k < 24 ? road.get(k).ve1 : 3;       // 60% match: below 85% threshold
+                    noisy.add(f);
+                }
+                check("orientação exige 85% e 25 pontos", ecu.orient(noisy) == 0 && ecu.points() >= 25, ecu.orient(noisy) + " / " + ecu.points());
+            }
+            edt(p::close);
+            h.run = false;
+        }
+    }
+
+    /** Ways in which another application, or another version, may publish its data. */
+    private static void odderHosts() throws Exception {
+        Host h = new Host(12);
+        h.changesOnly = true;
+        Thread.sleep(300);              // the constant channels went out before anybody listened
+        CoPilotPlugin p = open(h);
+        check("funciona mesmo se só mudanças forem publicadas", wait(8, () -> view(p).verified) && view(p).frame.baro == 92 && view(p).frame.ego == 100, view(p).hold);
+        h.online = false;
+        check("log em reprodução é reconhecido", wait(4, () -> view(p).replay) && press(p, "acerto") && !view(p).armed, view(p).replay);
+        edt(p::close);
+        h.run = false;
+        Host k = new Host(13);
+        k.changesOnly = true;
+        k.math = false;
+        Thread.sleep(300);
+        CoPilotPlugin q = open(k);
+        check("canal que nunca chega é dito pelo nome", wait(6, () -> view(q).hold.contains("baro")), view(q).hold);
+        edt(q::close);
+        k.run = false;
+    }
+
+    public static void main(String[] a) throws Exception {
+        fullCycle();
+        oddHosts();
+        settings();
+        orientation();
+        odderHosts();
+        System.out.println(checks + " verificações, " + failures + " falhas");
+        System.exit(failures > 0 ? 1 : 0);
+    }
+}
