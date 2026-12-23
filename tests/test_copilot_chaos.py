@@ -34,8 +34,10 @@ import serial
 from fastapi.testclient import TestClient
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
+LEGACY_COPILOT_ROOT = ROOT_DIR / "archive" / "legacy_web_copilot"
+for _p in (ROOT_DIR, LEGACY_COPILOT_ROOT):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 from copilot import m52_ai_tuner_brain as brain_mod
 from copilot import speeduino_protocol as proto_mod
@@ -64,7 +66,7 @@ from copilot.speeduino_protocol import (
 )
 from copilot.web_app import app, controller
 from scripts.gates.gate3_sil_replay import parse_mlg_v2
-from scripts.patch_current_tune_msq import apply_common_v3
+from scripts.patch_current_tune_msq import _extract_constant, _sanitize_ve_table, apply_common_v3
 from scripts.validate_msq_tunes import (
     validate_all_dist,
     validate_msq_file,
@@ -316,12 +318,12 @@ class _PatchedSerialEnv:
 def test_c3_t1_validate_all_dist_and_json() -> None:
     ok, results = validate_all_dist(ROOT_DIR)
     assert ok, f"validate_all_dist failed: {[(r.path, r.errors) for r in results if not r.ok]}"
-    assert len(results) == 8, f"Expected 8 targets (4 dist + 4 round-trip), got {len(results)}"
+    assert len(results) == 6, f"Expected 6 targets (4 dist + 2 round-trip), got {len(results)}"
     assert (ROOT_DIR / "dist" / "veal_m52_preset.json").read_bytes() == (
         ROOT_DIR / "tunerstudio" / "veal_m52_preset.json"
     ).read_bytes()
-    stage_res = [r for r in results if r.profile in ("stage_a", "stage_b")]
-    assert len(stage_res) == 6
+    stage_res = [r for r in results if r.profile in ("stage_a", "stage_b") and "<roundtrip>" not in r.path]
+    assert len(stage_res) == 2
     for sr in stage_res:
         assert any("FAN_DISABLED_CLT_AUDIT" in w for w in sr.warnings), (
             f"Missing FAN_DISABLED_CLT_AUDIT warning on {sr.path}"
@@ -335,8 +337,8 @@ def test_c3_t1_validate_all_dist_and_json() -> None:
     )
     assert proc.returncode == 0, f"CLI --json failed: {proc.stderr}\n{proc.stdout}"
     parsed = json.loads(proc.stdout)
-    assert parsed["ok"] is True and len(parsed["targets"]) == 8
-    print("[PASS] C3-T1: validate_msq_tunes.py (8/8 dist+roundtrip PASS, --json OK, FAN_DISABLED_CLT_AUDIT present)")
+    assert parsed["ok"] is True and len(parsed["targets"]) == 6
+    print("[PASS] C3-T1: validate_msq_tunes.py (6/6 dist+roundtrip PASS, --json OK, FAN_DISABLED_CLT_AUDIT present)")
 
 
 def test_c3_t2_negative_control_historical_tunes() -> None:
@@ -351,7 +353,7 @@ def test_c3_t2_negative_control_historical_tunes() -> None:
     v3 = json.loads(pv3.stdout)["targets"][0]
     errs_v3 = "\n".join(v3["errors"])
     warns_v3 = "\n".join(v3["warnings"])
-    for needle in ("R01", "firmwareInfo", "UNALLOCATED_TOP_11", "R05", "R07", "R09", "fanSP", "fanWhenOff", "R11", "R13", "R14"):
+    for needle in ("R01", "firmwareInfo", "UNALLOCATED_TOP_11", "R05", "R07", "R09", "fanSP", "fanWhenOff", "R13", "R14"):
         assert needle in errs_v3, f"v3 audit missed {needle}: {errs_v3}"
     assert "226.0" in errs_v3 and "222.0" in errs_v3
     assert "FAN_DISABLED_CLT_AUDIT" in warns_v3
@@ -367,7 +369,7 @@ def test_c3_t2_negative_control_historical_tunes() -> None:
     v6 = json.loads(pv6.stdout)["targets"][0]
     errs_v6 = "\n".join(v6["errors"])
     assert "R02" in errs_v6 and "Spark Only" in errs_v6 and "7000.0" in errs_v6
-    print("[PASS] C3-T2: Negative controls on historical v3 & v6 CurrentTune.msq (R01/R02/R05/R07/R09/R11/R13/R14)")
+    print("[PASS] C3-T2: Negative controls on historical v3 & v6 CurrentTune.msq (R01/R02/R05/R07/R09/R13/R14)")
 
 
 def _replace_const(xml: str, name: str, body: str) -> str:
@@ -424,7 +426,7 @@ def test_c3_t3_validator_negative_mutations_r01_r18() -> None:
         ("R09_fan_invalid", base_a, "stage_a", _replace_const(base_a, "fanEnable", '"INVALID"')),
         ("R10_egocount_6", base_a, "stage_a", _replace_const(base_a, "egoCount", "6.0")),
         ("R10_lambda_mismatch", base_a, "stage_a", _replace_const(base_a, "ego_min_lambda", "0.800")),
-        ("R11_reset_serial", base_a, "stage_a", _replace_const(base_a, "resetControl", '"Serial Command"')),
+        ("R11_reset_low_at_boot", base_a, "stage_a", _replace_const(base_a, "resetControl", '"Prevent When Running"')),
         ("R12_itbrpm_noninc", base_a, "stage_a", _replace_const(base_a, "itbRpmBins", "\n800.0 2500.0 1500.0 4000.0 5500.0 7000.0\n")),
         ("R12_itbload_95", base_a, "stage_a", _replace_const(base_a, "itbSwitchLoad", "\n50.0 50.0 50.0 50.0 50.0 95.0\n")),
         ("R12_itbtps_3_5", base_a, "stage_a", _replace_const(base_a, "itbSwitchTps", "\n3.5 10.0 13.0 16.5 20.0 27.0\n")),
@@ -433,6 +435,9 @@ def test_c3_t3_validator_negative_mutations_r01_r18() -> None:
         ("R14_ve_spike", base_a, "stage_a", mutate_ve_cell(base_a, 12, 3, 220.0)),
         ("R15_ign_29_wot", base_a, "stage_a", mutate_adv_cell(base_a, 13, 8, 29.0)),
         ("R16_vvt_idle_50", base_a, "stage_a", mutate_vvt_cell(base_a, 0, 0, 50.0)),
+        ("R12_switch_in_pedal_units", base_b, "stage_b", _replace_const(base_b, "itbSwitchTps", "\n8.5 11.0 14.5 18.0 20.5 23.0\n")),
+        ("R19_lean_hole", base_a, "stage_a", mutate_ve_cell(base_a, 9, 5, 70.0)),
+        ("R20_lambda_not_converted", base_b, "stage_b", _replace_const(base_b, "lambdaTable", _extract_constant(base_a, "lambdaTable"))),
         ("R17_stageb_mismatch", base_b, "stage_b", _replace_const(base_b, "loadBinsAFR", "\n" + " ".join(str(x) for x in [16,20,26,30,36,40,46,50,56,62,68,74,82,88,94,106]) + "\n")),
     ]
 
@@ -470,7 +475,7 @@ def test_c3_t3_validator_negative_mutations_r01_r18() -> None:
 def test_c3_t4_patcher_idempotency_and_missing_anchor() -> None:
     with tempfile.TemporaryDirectory(prefix="m52_idem_") as td:
         tdp = Path(td)
-        for label, src in (("v6", V6_HIST_MSQ), ("v3", V3_HIST_MSQ)):
+        for label, src in (("v6", V6_HIST_MSQ), ("dist", STAGE_A_MSQ)):
             raw = src.read_text(encoding="latin-1")
             for stage_b, prof in ((False, "stage_a"), (True, "stage_b")):
                 pass1 = apply_common_v3(raw, stage_b=stage_b)
@@ -478,17 +483,25 @@ def test_c3_t4_patcher_idempotency_and_missing_anchor() -> None:
                 assert pass1 == pass2, f"Patcher not idempotent on {label} stage_b={stage_b}"
                 fp = tdp / f"{label}_{prof}.msq"
                 fp.write_text(pass2, encoding="latin-1")
-                vr = validate_msq_file(fp, profile=prof)
-                assert vr.ok, f"Idempotent output {label}/{prof} failed validation: {vr.errors}"
+                errors = validate_msq_file(fp, profile=prof).errors
+                # The owner's November map really has the lean hole; the patcher must not hide it.
+                expected = "[R19]" if label == "v6" else None
+                assert all(expected and e.startswith(expected) for e in errors), f"{label}/{prof}: {errors}"
+                assert bool(errors) == (label == "v6"), f"{label}/{prof}: {errors}"
+        assert (tdp / "dist_stage_b.msq").read_bytes() == STAGE_B_MSQ.read_bytes(), "dist Stage B is not the conversion of dist Stage A"
 
-        # Verify v3 spike repair (222 -> 182, 226 -> 191) and no double resample on Stage B
-        v3_b = apply_common_v3(V3_HIST_MSQ.read_text(encoding="latin-1"), stage_b=True)
-        root = ET.fromstring(v3_b.encode("latin-1"))
-        cs = {el.attrib.get("name"): (el.text or "") for el in root.iter() if el.tag.endswith("constant")}
-        ve = [float(x) for x in cs["veTable"].split()]
-        assert ve[13 * 16 + 3] == 191.0, f"Expected spike 226->191, got {ve[13 * 16 + 3]}"
-        assert ve[14 * 16 + 3] == 182.0, f"Expected spike 222->182, got {ve[14 * 16 + 3]}"
-        assert ve[15 * 16 + 3] == 182.0, f"Expected cliff repair to 182, got {ve[15 * 16 + 3]}"
+    # A tune already in hybrid load, with its own switch curve, is refused instead of being relabelled as kPa.
+    hybrid = V3_HIST_MSQ.read_text(encoding="latin-1")
+    for stage_b in (False, True):
+        try:
+            apply_common_v3(hybrid, stage_b=stage_b)
+            raise AssertionError("Expected ValueError on a tune already in ITB load")
+        except ValueError as exc:
+            assert "carga ITB" in str(exc)
+
+    # Spike and top-row repair (222 -> 182, 226 -> 191)
+    ve = [float(x) for x in _extract_constant(_sanitize_ve_table(hybrid), "veTable").split()]
+    assert (ve[13 * 16 + 3], ve[14 * 16 + 3], ve[15 * 16 + 3]) == (191.0, 182.0, 182.0), ve[13 * 16 + 3:]
 
     # Missing Page 15 anchor must raise ValueError
     stripped = re.sub(r'<constant[^>]*\bname="m52NlTpsEnable".*?</constant>', "", STAGE_A_MSQ.read_text(encoding="latin-1"), flags=re.S)

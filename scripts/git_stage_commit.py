@@ -76,13 +76,13 @@ def _is_denied(rel_path: str) -> bool:
         return True
     if rel_path.endswith(DENY_SUFFIXES):
         return True
-    if "_authkey" in rel_path or rel_path.startswith(".env.") and rel_path != ".env.colab.example":
+    if "_authkey" in rel_path or Path(rel_path).name.startswith(".env.") and Path(rel_path).name != ".env.colab.example":
         return True
     return False
 
 
 def _scan_for_secrets(rel_path: str, abs_path: Path) -> None:
-    if rel_path == ".env.colab.example":
+    if Path(rel_path).name == ".env.colab.example":
         return
     try:
         data = abs_path.read_bytes()
