@@ -34,8 +34,10 @@ import serial
 from fastapi.testclient import TestClient
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
+LEGACY_COPILOT_ROOT = ROOT_DIR / "archive" / "legacy_web_copilot"
+for _p in (ROOT_DIR, LEGACY_COPILOT_ROOT):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 from copilot import m52_ai_tuner_brain as brain_mod
 from copilot import speeduino_protocol as proto_mod

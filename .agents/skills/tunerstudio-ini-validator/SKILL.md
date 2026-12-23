@@ -5,7 +5,7 @@ description: Valida integridade byte-a-byte e tipo-a-tipo entre structs C++ (glo
 
 # TunerStudio INI & Struct Validator (Hard Gate 2)
 
-Use esta skill sempre que alterar qualquer campo em `configPage*`, `m52_adv_config_t`, `logger.cpp`/`logger.h`, `speeduino_m52_adv.ini` ou `copilot/m52_multitable_optimizer.py`.
+Use esta skill sempre que alterar qualquer campo em `configPage*`, `m52_adv_config_t`, `logger.cpp`/`logger.h`, `speeduino_m52_adv.ini` ou `archive/legacy_web_copilot/copilot/m52_multitable_optimizer.py`.
 
 ## Execução
 

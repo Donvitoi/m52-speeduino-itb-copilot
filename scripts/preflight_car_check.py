@@ -765,7 +765,7 @@ def scan_bytes_for_secrets(data: bytes, rel_path: str = "<mem>") -> List[str]:
 
 
 def scan_file_for_secrets(path: Path, rel_path: str) -> List[str]:
-    if rel_path == ".env.colab.example":
+    if Path(rel_path).name == ".env.colab.example":
         return []
     try:
         data = path.read_bytes()
@@ -795,7 +795,7 @@ def check_zero_trust_secrets(root: Path = ROOT) -> Dict[str, Any]:
         if _is_forbidden_secret_file(rel):
             errors.append(f"Zero Trust block: arquivo proibido presente em '{rel}'")
             continue
-        if rel == ".env.colab.example" or rel.endswith(IGNORED_NONTRACKABLE_SUFFIXES):
+        if Path(rel).name == ".env.colab.example" or rel.endswith(IGNORED_NONTRACKABLE_SUFFIXES):
             continue
         scanned += 1
         errors.extend(scan_file_for_secrets(p, rel))

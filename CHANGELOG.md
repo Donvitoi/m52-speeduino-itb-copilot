@@ -1,17 +1,17 @@
-# Histórico Completo de Fases, Etapas e Iterações — M52 Speeduino v3 & Co-Pilot v5
+# Histórico de Versões e Iterações — M52 Co-Pilot & Speeduino M52 v3
 
-Registro cronológico de todas as fases, decisões técnicas, auditorias, testes reais no carro e correções aplicadas ao longo do desenvolvimento.
-
+Registro cronológico das fases, decisões técnicas, auditorias independentes, testes reais no carro e entregas.
 
 ---
 
-## 22/12/2026 — Co-Pilot dentro do TunerStudio e revisão geral
+## v4.0.0 (23/12/2026) — M52 Co-Pilot nativo no TunerStudio, VE Stage A v2 e reorganização do repositório
 
-- **Novo:** plugin [`tunerstudio/M52-CoPilot.jar`](tunerstudio/M52-CoPilot.jar), com acerto da VE ao vivo, roteiro de seis fases, treino e leitura de logs. Substitui o painel web e o VE Studio. Na fase 6 ele mede as pisadas rápidas e propõe um passo por vez no enriquecimento de aceleração.
-- **Achado nos logs:** com `aeTime` em 40 ms, 21 de 36 aberturas de pedal em 22/12 ficaram mais de 0,15 s pobres, já descontado o atraso da sonda.
-- **Mapas:** VE v2 do Stage A medida nos logs de 21–22/12, sem o vale pobre em 60–66 kPa que vinha do mapa de novembro. Stage B refeito a partir dela.
-- **Corrigido:** `itbSwitchTps` do Stage B estava em pedal linear com a curva Non-Linear TPS ligada (a borboleta virava em 2–3% de pedal e a mistura ficava 40–80% rica); `lambdaTable` não acompanhava `afrTable`; `resetControl` voltou para `Serial Command`; o filtro do VEAL descartava leituras no limite pobre da sonda.
-- **Validador:** regras novas para unidade da virada (R12), vale pobre (R19) e AFR = lambda (R20).
+- **Aplicação unificada (`tunerstudio/M52-CoPilot.jar`):** plugin nativo do TunerStudio com acerto de VE ao vivo em RAM (`±8%` por base, `0` Burn automático), roteiro guiado de 6 fases, treino em carro virtual e leitura de `.mlg`. Passou por duas rodadas independentes de auditoria de segurança (14 defeitos corrigidos, **GO condicional** ao primeiro teste parado no TunerStudio 3.3.01 / Mac).
+- **Reforços finais de segurança (`snap7`):** bloqueio de religação enquanto a sonda permanecer presa no limite pobre (`>= 20 s`), preservação do alerta `STOP`, descarte de pisadas na Fase 6 quando a VE já estiver fora do alvo antes ou depois da abertura, teto de `30%` em `taeRates[0]`, e limpeza da fila de orientação ao editar VE durante conferência.
+- **Mapas medidos nos logs de 21–22/12/2026:** VE **Stage A v2** fecha o vale pobre de 60–66 kPa (`+22%` a `+54%`) e redesenha o eixo Y (`16..90 kPa`, triplicando a resolução em `70..90 kPa`), derrubando o erro médio de `5,16% → 2,61%` e tempo `> 5%` pobre de `27,9% → 3,1%`. **Stage B** reconstruído com `itbSwitchTps` na unidade mapeada da curva NL-TPS.
+- **Reanálise de transientes (`aeTime = 40 ms`):** 18 das 21 pisadas pobres de 22/12 vinham do vale de VE em 60–66 kPa; nas 6 aberturas limpas (no alvo antes e depois), a mediana foi `0,13 s` (vs `0,33–0,40 s` sem AE em 21/12). Recomendação atualizada: acertar a VE primeiro com o Stage A v2 antes de ajustar AE na Fase 6.
+- **Organização profissional do repositório:** página inicial reescrita (`README.md`), documentação dedicada da VE ([`docs/VE_STAGE_A_V2.md`](docs/VE_STAGE_A_V2.md)) e da auditoria ([`docs/REVISAO_22DEZ_2026.md`](docs/REVISAO_22DEZ_2026.md)), tabelas avulsas em `tunes/`, e todo conteúdo obsoleto (antigo painel web `copilot/`, experimento `colab/`, guias antigos, specs v6.2, handoffs e sessões) movido para [`archive/`](archive/README.md) mantendo os 4 Hard Gates + 65 testes Python 100% verdes.
+- **Corrigido nos tunes/validadores:** `lambdaTable` sincronizada com `afrTable`, `resetControl` restaurado para `Serial Command`, filtro VEAL ajustado para não ocultar leituras no limite pobre, e novas regras R12/R19/R20 no validador de `.msq`.
 
 ---
 
