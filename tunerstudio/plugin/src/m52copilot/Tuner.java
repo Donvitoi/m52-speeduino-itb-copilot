@@ -44,6 +44,7 @@ final class Tuner {
     final SwitchFinder knee = new SwitchFinder();
     boolean armed, verified, itb, nlTps;
     boolean trackMode;                          // off: never asks for high load, and there it may add fuel but never remove it
+    volatile int regionFocus = -1;              // -1 = todas (auto), 0 = Lenta, 1 = Cruzeiro, 2 = Carga parcial, 3 = Carga alta
     String hold = "Aguardando dados";           // why writing is paused, empty when free to write
     Frame last;
     int writes, reboots, syncLosses, foreign;
@@ -440,6 +441,18 @@ final class Tuner {
         event(t, Level.WARN, why);
     }
 
+    static String regionLabel(int rf) {
+        return rf >= 0 && rf < Guide.REGIONS.length ? Guide.REGIONS[rf] : "Todas (Auto)";
+    }
+
+    /** Restricts RAM writes and guidance to one region (-1 = Auto/all); never suppresses lean high-load protection. */
+    void setRegionFocus(double t, int rf) {
+        int clamped = rf >= 0 && rf < Guide.REGIONS.length ? rf : -1;
+        if (clamped == regionFocus) return;
+        regionFocus = clamped;
+        logSink.accept(String.format(Locale.US, "[MODE] t=%.1fs faixa=%s", t, regionLabel(clamped)));
+    }
+
     /** Highest and lowest whole VE a cell may reach from this base; rounding never adds to the +-8 %. */
     private double top(int k) { return Math.floor(base.cell(k) * (1 + AUTHORITY) + 1e-9); }
 
@@ -473,12 +486,18 @@ final class Tuner {
             return;
         }
         double[][] v = Grid.copy(current.v);
-        int n = 0, c = base.cols();
+        int n = 0, c = base.cols(), rf = regionFocus;
         for (int k = 0; k < base.size(); k++) {
             double now = current.cell(k), d = wanted(k) - now, limit = Math.max(1, STEP * now);
             d = Math.max(-limit, Math.min(limit, d));
             double next = Math.max(1, Math.min(255, Math.rint(now + d)));
             if (Math.abs(d) < .6 || next == now) continue;
+            if (rf >= 0) {
+                double load = base.load[k / c];
+                int z = Guide.regionFor(base.rpm[k % c], load, ratio(load), itb);
+                boolean highLoadSafetyAdd = d > 0 && isHighLoadRow(load);
+                if (z != rf && !highLoadSafetyAdd) continue;
+            }
             v[k / c][k % c] = next;
             n++;
         }

@@ -24,7 +24,7 @@ final class Session {
         boolean[] settled;
         int[] region;
         boolean armed, live, verified, proven, learning, itb, connected, track, finished, revert;
-        int writes, pending, limit, edited, next = -1, spike = -1, reboots, phase, proveHave, proveNeed;
+        int writes, pending, limit, edited, next = -1, spike = -1, reboots, phase, regionFocus = -1, proveHave, proveNeed;
         double stoich, rate, minutes, steady, played;
         int stabs;
         boolean replay;
@@ -145,6 +145,23 @@ final class Session {
     }
 
     void feed(Frame f) { if (!asleep && frames.size() < 400) frames.add(f); }
+
+    /** Selects a specific VE calibration region (-1 = Auto/all) on the worker thread. */
+    void setRegionFocus(int rf) {
+        post("Faixa de calibração", () -> {
+            tuner.setRegionFocus(now(), rf);
+            guide.clearTarget();
+        });
+    }
+
+    /** Logs manual/auto stage selection to copilot_session.log without touching ECU state. */
+    void logStageMode(int manualPhase) {
+        if (stateStore == null) return;
+        String desc = manualPhase >= 0 && manualPhase < Guide.PHASES.length
+                ? "MANUAL(" + (manualPhase + 1) + ":" + Guide.PHASES[manualPhase] + ")"
+                : "AUTO";
+        stateStore.appendLog(String.format(java.util.Locale.US, "[MODE] t=%.1fs etapa=%s", now(), desc));
+    }
 
     /** Runs on the worker; failures become events instead of being lost. */
     void post(String what, Ecu.Step c) {
@@ -424,8 +441,9 @@ final class Session {
                         statLogged = true;
                         lastStatLog = t;
                         stateStore.appendLog(String.format(java.util.Locale.US,
-                                "[STAT] t=%.1fs armed=%s live=%s verified=%s proven=%s(%d/%d) obs=%d writes=%d clt=%.0f(max=%.0f) afr=%.2f hold=%s reason=%s",
+                                "[STAT] t=%.1fs armed=%s live=%s verified=%s proven=%s(%d/%d) faixa=%s obs=%d writes=%d clt=%.0f(max=%.0f) afr=%.2f hold=%s reason=%s",
                                 now(), tuner.armed, tuner.live(), tuner.verified, tuner.proven, tuner.proveHave(), tuner.proveNeed(),
+                                Tuner.regionLabel(tuner.regionFocus),
                                 tuner.learner.observations, tuner.writes, lf.clt, tuner.maxClt,
                                 lf.afr, tuner.hold.isEmpty() ? "OK" : tuner.hold,
                                 tuner.learner.reason.isEmpty() ? "LEARNING" : tuner.learner.reason));
@@ -530,6 +548,7 @@ final class Session {
         v.spike = q.spike();
         v.next = kind == Kind.LOG || !v.connected ? -1 : guide.next();
         v.phase = guide.suggested(goals);
+        v.regionFocus = q.regionFocus;
         v.stoich = q.stoich;
         v.rate = rate;
         v.steady = steady;

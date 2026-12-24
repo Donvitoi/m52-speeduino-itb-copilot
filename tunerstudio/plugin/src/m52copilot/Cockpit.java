@@ -237,7 +237,7 @@ final class Cockpit extends JComponent {
                 if (ready[k]) flash[k] = t;
             }
             if (voiceLevel == 2 && v.kind != Session.Kind.LOG) {
-                Coach c = Coach.of(v, v.phase);
+                Coach c = Coach.of(v, phase < 0 ? v.phase : phase);
                 if (!c.head.equals(spoken)) {
                     spoken = c.head;
                     spokenAt = t + 2500;
@@ -289,10 +289,10 @@ final class Cockpit extends JComponent {
             q.focus = p;
             header(g, q, v, m, m, w - 2 * m, 50 * s);
             double y = m + 58 * s, foot = 36 * s, side = Math.max(310 * s, Math.min(430 * s, w * .335));
-            rail(g, v, p, m, y, w - 2 * m, 40 * s);
+            rail(g, q, v, p, m, y, w - 2 * m, 40 * s);
             y += 50 * s;
             double body = h - y - foot - 2 * m;
-            map(g, v, p, m, y, w - 2 * m - side - 10 * s, body);
+            map(g, q, v, p, m, y, w - 2 * m - side - 10 * s, body);
             side(g, q, v, p, w - m - side, y, side, body);
             footer(g, q, v, m, h - m - foot, w - 2 * m, foot);
         }
@@ -363,10 +363,34 @@ final class Cockpit extends JComponent {
         hit("acerto", bx, y + 2 * s, bw, h - 6 * s, () -> toggle(q, v), "");
     }
 
-    private void rail(Graphics2D g, Session.View v, int p, double x, double y, double w, double h) {
-        double gap = 5 * s, step = (w + gap) / 6;
+    private void rail(Graphics2D g, Session q, Session.View v, int p, double x, double y, double w, double h) {
+        double gap = 5 * s, mw = 86 * s;
+        boolean manual = phase >= 0;
+        boolean mHot = over.equals("modo_etapa");
+        Color mFill = manual ? ink.panel : ink.accent;
+        Color mEdge = manual ? ink.warn : ink.accent;
+        ink.box(g, x, y, mw, h, 8, mHot ? Ink.mix(mFill, ink.text, .1) : mFill, mEdge, 1.6);
+        ink.put(g, manual ? "MANUAL" : "AUTO", x + mw / 2, y + 18 * s, mw - 10 * s, .5, ink.head(13), manual ? ink.warn : ink.onAccent);
+        ink.put(g, manual ? "voltar p/ auto" : "segue o guia", x + mw / 2, y + 32 * s, mw - 8 * s, .5, ink.text(10, false), manual ? ink.soft : ink.onAccent);
+        hit("modo_etapa", x, y, mw, h, () -> {
+            if (phase >= 0) {
+                phase = -1;
+                q.setRegionFocus(-1);
+                q.logStageMode(-1);
+                tell("Modo automático: seguindo a progressão e todas as faixas.");
+            } else {
+                phase = v.phase;
+                q.logStageMode(phase);
+                tell("Modo manual: escolha qualquer etapa independente na barra.");
+            }
+            scroll = 0;
+            open = "";
+        }, manual ? "Voltar para o modo Automático (etapas e faixas)" : "Fixar etapa atual em modo Manual (ou clique direto em qualquer etapa)");
+
+        double sx = x + mw + gap, sw = w - mw - gap;
+        double step = (sw + gap) / 6;
         for (int i = 0; i < 6; i++) {
-            double a = x + i * step, b = step - gap;
+            double a = sx + i * step, b = step - gap;
             int ok = 0, all = 0;
             boolean warn = false;
             for (Guide.Goal z : v.goals.get(i)) {
@@ -375,20 +399,27 @@ final class Cockpit extends JComponent {
                 warn |= z.state == Guide.State.WARN;
             }
             boolean on = i == p, end = all > 0 && ok == all;
+            boolean fwLock = i == 2 && !v.itb && !v.caps.linearTps();
             String id = "etapa" + i;
-            ink.box(g, a, y, b, h, 8, on ? ink.raised : over.equals(id) ? Ink.mix(ink.panel, ink.raised, .6) : ink.panel, on ? ink.accent : null, 1.6);
-            g.setColor(end ? ink.good : on ? ink.accent : ink.line);
-            g.fill(new Ellipse2D.Double(a + 9 * s, y + 9 * s, 22 * s, 22 * s));
-            if (end) check(g, a + 20 * s, y + 20 * s, 5.5 * s, ink.back);
-            else ink.put(g, String.valueOf(i + 1), a + 20 * s, y + 25 * s, 20 * s, .5, ink.head(13), on ? ink.onAccent : ink.text);
-            ink.put(g, Guide.PHASES[i], a + 38 * s, y + 18 * s, b - 44 * s, 0, ink.text(12.5, true), on || end ? ink.text : ink.soft);
-            ink.put(g, (all == 0 ? "" : ok + " de " + all) + (warn ? " · atenção" : i == v.phase && !end ? " · agora" : ""), a + 38 * s, y + 32 * s, b - 44 * s, 0, ink.text(10.5, false), warn ? ink.warn : i == v.phase ? ink.accent : ink.soft);
+            ink.box(g, a, y, b, h, 8, on ? ink.raised : over.equals(id) ? Ink.mix(ink.panel, ink.raised, .6) : ink.panel, on ? (manual ? ink.warn : ink.accent) : null, 1.6);
+            g.setColor(end ? ink.good : on ? (manual ? ink.warn : ink.accent) : ink.line);
+            g.fill(new Ellipse2D.Double(a + 8 * s, y + 9 * s, 22 * s, 22 * s));
+            if (end) check(g, a + 19 * s, y + 20 * s, 5.5 * s, ink.back);
+            else ink.put(g, String.valueOf(i + 1), a + 19 * s, y + 25 * s, 20 * s, .5, ink.head(13), on ? ink.onAccent : ink.text);
+            ink.put(g, Guide.PHASES[i], a + 36 * s, y + 18 * s, b - 40 * s, 0, ink.text(12.2, true), on || end ? ink.text : ink.soft);
+            String badge = fwLock ? " · FW v3.1"
+                    : warn ? " · atenção"
+                    : manual && on ? " · manual"
+                    : i == v.phase && !end ? (manual ? " · sugerida" : " · auto") : "";
+            Color subCol = fwLock || warn ? ink.warn : (manual && on) ? ink.warn : i == v.phase ? ink.accent : ink.soft;
+            ink.put(g, (all == 0 ? "" : ok + "/" + all) + badge, a + 36 * s, y + 32 * s, b - 40 * s, 0, ink.text(10.5, false), subCol);
             int n = i;
             hit(id, a, y, b, h, () -> {
                 phase = n;
                 scroll = 0;
                 open = "";
-            }, "");
+                q.logStageMode(n);
+            }, "Ir direto para " + Guide.PHASES[i] + " (modo Manual)");
         }
     }
 
@@ -415,7 +446,7 @@ final class Cockpit extends JComponent {
         return Ink.mix(ink.raised, e > 0 ? ink.lean : ink.rich, known * (.3 + Math.min(.6, (Math.abs(e) - .024) * 5)));
     }
 
-    private void map(Graphics2D g, Session.View v, int p, double x, double y, double w, double h) {
+    private void map(Graphics2D g, Session q, Session.View v, int p, double x, double y, double w, double h) {
         ink.box(g, x, y, w, h, 12, ink.panel, null, 0);
         int all = 0, ok = 0, c = v.rpm.length, n = v.load.length;
         for (int k = 0; k < v.now.length; k++) if (v.region[k] >= 0) {
@@ -434,18 +465,59 @@ final class Cockpit extends JComponent {
             int z = i;
             hit("ver" + i, bx, y + 9 * s, bw, 22 * s, () -> mode = z, "");
         }
-        double left = x + 40 * s, top = y + 40 * s, gw = w - 50 * s, gh = h - 86 * s, cw = gw / c, ch = gh / n;
+        boolean showFocusBar = v.kind != Session.Kind.LOG;
+        if (showFocusBar) {
+            double fy = y + 35 * s, fh = 21 * s;
+            double fx = x + 14 * s;
+            fx += ink.put(g, "Faixa-alvo:", fx, fy + 14.5 * s, 80 * s, 0, ink.text(11, true), ink.soft) + 8 * s;
+            String[] labels = {"Todas (Auto)", Guide.REGIONS[0], Guide.REGIONS[1], Guide.REGIONS[2], Guide.REGIONS[3]};
+            String[] ids = {"faixa_auto", "faixa0", "faixa1", "faixa2", "faixa3"};
+            int[] vals = {-1, 0, 1, 2, 3};
+            g.setFont(ink.text(11, true));
+            for (int i = 0; i < labels.length; i++) {
+                double fw = g.getFontMetrics().stringWidth(labels[i]) + 14 * s;
+                if (fx + fw > x + w - 10 * s) break;
+                boolean sel = v.regionFocus == vals[i];
+                boolean hot = over.equals(ids[i]);
+                Color fill = sel ? (vals[i] < 0 ? ink.accent : ink.raised) : hot ? Ink.mix(ink.panel, ink.raised, .6) : ink.panel;
+                Color edge = sel ? (vals[i] < 0 ? ink.accent : ink.warn) : ink.line;
+                ink.box(g, fx, fy, fw, fh, 6, fill, edge, sel ? 1.5 : 1.0);
+                ink.put(g, labels[i], fx + fw / 2, fy + 14.5 * s, fw - 4 * s, .5, ink.text(11, true), sel ? (vals[i] < 0 ? ink.onAccent : ink.warn) : ink.soft);
+                int rv = vals[i];
+                String lbl = labels[i];
+                hit(ids[i], fx, fy, fw, fh, () -> {
+                    q.setRegionFocus(rv);
+                    if (rv >= 1 && (phase == 0 || (phase < 0 && v.phase == 0))) {
+                        phase = 3;
+                        q.logStageMode(3);
+                        scroll = 0;
+                        open = "";
+                    }
+                    tell(rv < 0 ? "Faixa-alvo: Todas (automático)." : rv == 0 ? "Faixa-alvo fixada em Lenta." : "Faixa-alvo fixada em " + lbl + " (sem esperar a lenta).");
+                }, rv < 0 ? "Guiar e corrigir todas as faixas automaticamente" : "Focar guia e gravação em RAM em " + lbl + " (proteção de alta carga continua ativa)");
+                fx += fw + 5 * s;
+            }
+        }
+        double left = x + 40 * s, top = y + (showFocusBar ? 62 : 40) * s, gw = w - 50 * s, gh = h - (showFocusBar ? 108 : 86) * s, cw = gw / c, ch = gh / n;
         Font number = ink.text(Math.min(13.5, ch / s * .46), true), axis = ink.text(10.5, false);
         double max = 0;
         for (int k = 0; k < v.now.length; k++) {
             int i = k % c, j = k / c;
             double cx = left + i * cw, cy = top + (n - 1 - j) * ch;
-            g.setColor(shade(v, k));
+            boolean outOfFocus = v.regionFocus >= 0 && v.region[k] != v.regionFocus;
+            boolean inFocus = v.regionFocus >= 0 && v.region[k] == v.regionFocus;
+            Color cellCol = shade(v, k);
+            g.setColor(outOfFocus ? Ink.mix(cellCol, ink.panel, .48) : cellCol);
             g.fill(new Rectangle2D.Double(cx + .8 * s, cy + .8 * s, cw - 1.6 * s, ch - 1.6 * s));
+            if (inFocus) {
+                g.setColor(Ink.clear(ink.warn, .45));
+                g.setStroke(new BasicStroke((float) (1.1 * s)));
+                g.draw(new Rectangle2D.Double(cx + 1.2 * s, cy + 1.2 * s, cw - 2.4 * s, ch - 2.4 * s));
+            }
             double shown = v.kind == Session.Kind.LOG && mode == 2 ? v.wanted[k] / v.base[k] - 1 : mode == 0 ? 0 : mode == 1 ? v.need[k] : v.now[k] / v.base[k] - 1;
             boolean blank = mode == 1 && v.seconds[k] < .15 || mode == 2 && Math.abs(shown) < .002;
             String text = mode == 0 ? String.valueOf(Math.round(v.now[k])) : blank ? "·" : Math.abs(shown) < .005 ? "0" : String.format(Tuner.BR, "%+.0f", shown * 100);
-            ink.put(g, text, cx + cw / 2, cy + ch / 2 + number.getSize2D() * .36, cw, .5, number, v.region[k] < 0 && v.seconds[k] < .15 ? Ink.mix(ink.panel, ink.soft, .55) : ink.text);
+            ink.put(g, text, cx + cw / 2, cy + ch / 2 + number.getSize2D() * .36, cw, .5, number, (outOfFocus || (v.region[k] < 0 && v.seconds[k] < .15)) ? Ink.mix(ink.panel, ink.soft, .55) : ink.text);
             if (v.lean[k] > .5 && !v.settled[k]) {
                 g.setColor(ink.lean);
                 g.fill(new Rectangle2D.Double(cx + 1.5 * s, cy + 1.5 * s, 3 * s, ch - 3 * s));
@@ -787,7 +859,14 @@ final class Cockpit extends JComponent {
     }
 
     private void review(Session q, Guide.Goal goal) {
-        Sheet z = new Sheet(goal.action, goal.hint);
+        String body = goal.hint;
+        if ("Correção da sonda".equals(goal.title) && q.view != null && q.view.progress != null && q.view.progress.length > 1) {
+            int[] p1 = q.view.progress[1];
+            if (p1[2] > 0 && p1[0] < 0.6 * p1[2]) {
+                body = "AVISO DE DEPENDÊNCIA: Cruzeiro está com " + p1[0] + " de " + p1[2] + " células validadas nesta sessão. Recomendado acertar a VE antes do EGO PID (se a sua VE base já estiver próxima, você pode prosseguir).\n\n" + body;
+            }
+        }
+        Sheet z = new Sheet(goal.action, body);
         for (Guide.Change c : goal.changes) {
             int n = c.value instanceof double[] ? ((double[]) c.value).length : 1;
             z.rows.add(new String[] {c.label(), c.value instanceof double[][] ? "nova tabela" : n > 8 ? "novo eixo" : n > 4 ? "›  " + c.after : c.before + "  ›  " + c.after});

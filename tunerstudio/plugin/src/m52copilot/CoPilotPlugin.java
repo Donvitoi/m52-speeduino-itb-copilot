@@ -6,7 +6,7 @@ import javax.swing.JComponent;
 
 /** Entry point TunerStudio loads. Tools → M52 Co-Pilot. */
 public final class CoPilotPlugin implements ApplicationPlugin {
-    static final String VERSION = "2.1.0";
+    static final String VERSION = "2.2.0";
     private Cockpit screen;
     private TsEcu ecu;
     private Session live;
