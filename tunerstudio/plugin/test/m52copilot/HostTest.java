@@ -546,6 +546,23 @@ public final class HostTest {
         check("canal que nunca chega é dito pelo nome", wait(6, () -> view(q).hold.contains("baro")), view(q).hold);
         edt(q::close);
         k.run = false;
+
+        // v2.2: Auto/Manual stage selector & VE region focus pills
+        Host r = new Host(15);
+        CoPilotPlugin rp = open(r);
+        wait(5, () -> view(rp).verified);
+        boolean jumpCruise = press(rp, "faixa1") && wait(3, () -> view(rp).regionFocus == 1);
+        draw(rp);
+        boolean focusedVe = screen(rp).session().focus == 3;
+        boolean manualTrans = press(rp, "etapa5");
+        draw(rp);
+        boolean focusedTrans = screen(rp).session().focus == 5;
+        boolean backAuto = press(rp, "modo_etapa") && wait(3, () -> view(rp).regionFocus == -1);
+        check("v2.2: seletor Auto/Manual de etapas e faixa-alvo Cruzeiro funcionam na tela",
+                jumpCruise && focusedVe && manualTrans && focusedTrans && backAuto,
+                "cruise=" + jumpCruise + " ve=" + focusedVe + " trans=" + focusedTrans + " auto=" + backAuto);
+        edt(rp::close);
+        r.run = false;
     }
 
     public static void main(String[] a) throws Exception {

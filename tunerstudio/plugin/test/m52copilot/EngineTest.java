@@ -1114,6 +1114,74 @@ public final class EngineTest {
                         && cSens.head.contains("DESARMADO") && !cSens.head.contains("Conferindo")
                         && cPin.head.contains("DESARMADO") && cPin.head.contains("1,10") && cPin.sub.contains("8,6–17,3"),
                 cHot.head + " | " + cProv.head + " | " + cHyst.head + " | " + cSens.head + " | " + cPin.head);
+
+        // 14. v2.2: Region focus filters Guide.next() and Tuner.write() while keeping Learner active and high-load lean protection ON
+        Simulator sReg = sim(19);
+        Tuner tReg = new Tuner(sReg);
+        Guide gReg = new Guide(tReg);
+        int rfIdx = 0;
+        for (; rfIdx < 60; rfIdx++) tReg.offer(steady(tReg, rfIdx, 2000, 46, (rfIdx % 2 == 0) ? 0.99 : 1.01));
+        tReg.arm(rfIdx * .066);
+        tReg.setRegionFocus(rfIdx * .066, 1); // Cruzeiro only
+        // Offer lean idle (700 RPM, 30 kPa), lean cruise (2700 RPM, 46 kPa), and lean WOT (4500 RPM, 92 kPa) on exact bins
+        for (int i = 0; i < 40; i++, rfIdx++) {
+            Frame idl = steady(tReg, rfIdx, 700, 30, (i % 2 == 0) ? 1.055 : 1.070);
+            idl.tps = 0.5;
+            tReg.offer(idl);
+        }
+        int nextAtIdle = gReg.next();
+        boolean nextIsCruise = nextAtIdle >= 0 && gReg.region(nextAtIdle) == 1;
+        for (int i = 0; i < 40; i++, rfIdx++) tReg.offer(steady(tReg, rfIdx, 2700, 46, (i % 2 == 0) ? 1.055 : 1.070));
+        for (int i = 0; i < 40; i++, rfIdx++) {
+            Frame wot = steady(tReg, rfIdx, 4500, 92, (i % 2 == 0) ? 1.065 : 1.080);
+            wot.tps = 90;
+            tReg.offer(wot);
+        }
+        int kIdle = tReg.base.nearest(700, 30);
+        int kCruise = tReg.base.nearest(2700, 46);
+        int kWot = tReg.base.nearest(4500, 92);
+        boolean idleUntouched = tReg.current.cell(kIdle) == tReg.base.cell(kIdle);
+        boolean cruiseRaised = tReg.current.cell(kCruise) > tReg.base.cell(kCruise);
+        boolean wotProtected = tReg.current.cell(kWot) > tReg.base.cell(kWot);
+        // Switching back to Todas (Auto) must immediately apply the already-learned idle correction!
+        tReg.setRegionFocus(rfIdx * .066, -1);
+        for (int i = 0; i < 35; i++, rfIdx++) {
+            Frame idl = steady(tReg, rfIdx, 700, 30, (i % 2 == 0) ? 1.055 : 1.070);
+            idl.tps = 0.5;
+            tReg.offer(idl);
+        }
+        boolean idleAppliedAfterAuto = tReg.current.cell(kIdle) > tReg.base.cell(kIdle);
+        check("v2.2: Faixa-alvo Cruzeiro foca guia/RAM, poupa lenta, protege WOT pobre e preserva aprendizado",
+                nextIsCruise && idleUntouched && cruiseRaised && wotProtected && idleAppliedAfterAuto,
+                "nextReg=" + (nextAtIdle >= 0 ? gReg.region(nextAtIdle) : -1)
+                        + " idle=" + idleUntouched + "->" + idleAppliedAfterAuto
+                        + " cruise=" + cruiseRaised + " wot=" + wotProtected);
+
+        // 15. v2.2: Manual stage Coach cards (Stage B FW lock, high-load street guard, closed loop)
+        Session.View vMan = new Session.View();
+        vMan.kind = Session.Kind.LIVE;
+        vMan.connected = true;
+        vMan.verified = true;
+        vMan.proven = true;
+        vMan.armed = true;
+        vMan.caps = FirmwareCaps.V3_0_AVR;
+        vMan.frame = steady(tf, 20, 2200, 46, 1.0);
+        vMan.rpm = tf.base.rpm;
+        vMan.load = tf.base.load;
+        vMan.region = new int[tf.base.size()];
+        vMan.settled = new boolean[tf.base.size()];
+        vMan.seconds = new double[tf.base.size()];
+        vMan.sd = new double[tf.base.size()];
+        Coach cStgB = Coach.of(vMan, 2);
+        vMan.regionFocus = 3;
+        vMan.track = false;
+        Coach cHiStreet = Coach.of(vMan, 3);
+        Coach cClosed = Coach.of(vMan, 4);
+        check("v2.2: Coach manual mostra bloqueio Stage B (FW v3.0), proteção Carga alta rua e Malha fechada",
+                cStgB.head.contains("bloqueado") && cStgB.head.contains("M52v3.0")
+                        && cHiStreet.head.contains("Carga alta") && cHiStreet.sub.contains("Modo pista")
+                        && cClosed.head.contains("malha fechada"),
+                cStgB.head + " | " + cHiStreet.head + " | " + cClosed.head);
     }
 
     public static void main(String[] a) throws Exception {

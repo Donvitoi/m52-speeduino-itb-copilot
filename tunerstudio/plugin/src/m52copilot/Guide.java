@@ -433,11 +433,10 @@ final class Guide {
 
     static final String[] REGIONS = {"Lenta", "Cruzeiro", "Carga parcial", "Carga alta"};
 
-    int region(int k) {
-        double r = q.base.rpm[k % q.base.cols()], l = q.base.load[k / q.base.cols()], y = q.ratio(l);
-        if (r < 600 || r > 6500 || y > 1.03 || k < beyond.length && beyond[k] && q.learner.seconds[k] < .15) return -1;
+    static int regionFor(double r, double l, double y, boolean itb) {
+        if (r < 600 || r > 6500 || y > 1.03) return -1;
         if (r <= 1100) return y <= .5 && y >= .28 ? 0 : -1;
-        if (q.itb) {
+        if (itb) {
             // Stage B: <= 50% SD (0.20..0.58 cruise, 0.58..0.90 part), 50..66% Part-Load ITB (region 2), >= 70% WOT (region 3)
             if (l >= 70.0) return r < 1700 ? -1 : 3;
             if (l > 50.0) return r < 1700 ? -1 : 2;
@@ -446,6 +445,12 @@ final class Guide {
         }
         if (r < 1700 && y >= .7 || r > 4600 && y < .85) return -1;
         return y < .2 ? -1 : y < .58 ? 1 : y < .85 ? 2 : 3;
+    }
+
+    int region(int k) {
+        double r = q.base.rpm[k % q.base.cols()], l = q.base.load[k / q.base.cols()], y = q.ratio(l);
+        if (k < beyond.length && beyond[k] && q.learner.seconds[k] < .15) return -1;
+        return regionFor(r, l, y, q.itb);
     }
 
     private boolean askable(int k) {
@@ -470,16 +475,20 @@ final class Guide {
         return new int[] {ok, seen, all};
     }
 
+    void clearTarget() { target = -1; }
+
     int next() {
         Frame f = q.last;
         if (f == null || !f.running()) return target = -1;
         int n = q.base.size(), c = q.base.cols(), here = q.base.nearest(f.rpm, f.load), best = -1;
+        int rf = q.regionFocus;
         if (later.length != n) {
             later = new double[n];
             java.util.Arrays.fill(later, -1e9);
             beyond = new boolean[n];
             target = -1;
         }
+        if (target >= 0 && (rf >= 0 && region(target) != rf || !askable(target))) target = -1;
         if (target >= 0) {
             boolean shut = f.tps < 1.5 && (f.overrun() || q.base.load[target / c] < f.load - 1.5) && Math.abs(q.base.rpm[target % c] - f.rpm) < .1 * f.rpm + 60;
             boolean far = Math.hypot(target % c - here % c, target / c - here / c) > 4;
@@ -500,7 +509,9 @@ final class Guide {
         double top = 0;
         for (int k = 0; k < n; k++) {
             int z = region(k);
-            if (z < 0 || !askable(k) || later[k] > f.t || z == 0 && k != here || q.limited(k) || ready(k)) continue;
+            if (z < 0 || !askable(k) || later[k] > f.t || q.limited(k) || ready(k)) continue;
+            if (rf >= 0 && z != rf) continue;
+            if (z == 0 && k != here && (rf != 0 || region(here) == 0)) continue;
             double d = Math.hypot(k % c - here % c, (k / c - here / c) * .8);
             double score = (1 + 15 * Math.max(0, Math.abs(q.learner.error(k, q.current.cell(k))) - .02)) * (z == 3 ? .25 : z == 2 ? .8 : 1) / (1.2 + d);
             if (score > top) {
