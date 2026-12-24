@@ -12,16 +12,23 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import javax.swing.SwingUtilities;
 
 /**
- * TunerStudio seen as an {@link Ecu}. TunerStudio keeps the serial port; this class only uses its published plugin interface, never sends
- * Burn, and writes on Swing's thread, as TunerStudio's own dialogs do.
+ * TunerStudio seen as an {@link Ecu}. TunerStudio keeps the serial port; this class only uses its published plugin
+ * interface, never sends Burn, and marshals writes onto Swing's EDT using bounded {@code invokeLater} +
+ * {@link CompletableFuture#get(long, TimeUnit)} guarded by {@code openEpoch} so closing the window can never deadlock.
  */
 final class TsEcu implements Ecu, OutputChannelClient {
-    private static final int REQUIRED = 9;      // the first channels of Frame.CHANNELS; without them there is nothing to tune
+    private static final int REQUIRED = 9;
+    private static final long EDT_TIMEOUT_MS = 1500L;
     static LongSupplier clock = System::nanoTime;
 
     final String config;
@@ -31,6 +38,7 @@ final class TsEcu implements Ecu, OutputChannelClient {
     private final ControllerParameterServer params;
     private final OutputChannelServer channels;
     private final Set<String> names;
+    private final FirmwareCaps detectedCaps;
     private volatile Map<String, Integer> index = new HashMap<>();
     private final double[] value = new double[Frame.CHANNELS.length], offset = new double[value.length];
     private final boolean[] seen = new boolean[value.length], ever = new boolean[value.length];
@@ -38,8 +46,9 @@ final class TsEcu implements Ecu, OutputChannelClient {
     private long first, asked, since;
     private volatile long touched;
     private volatile boolean open, replay;
+    private volatile int openEpoch, writeEpoch;
     private volatile String trouble = "";
-    private boolean inside;                     // Swing's thread only: a step that started before the window closed may finish
+    private boolean inside;                     // EDT only: a step that started before close may finish
     private int got;
     private Consumer<Frame> sink = f -> { };
 
@@ -51,12 +60,33 @@ final class TsEcu implements Ecu, OutputChannelClient {
         params = access.getControllerParameterServer();
         channels = access.getOutputChannelServer();
         names = new HashSet<>(Arrays.asList(params.getParameterNames(config)));
-        for (String k : new String[] {"veTable", "rpmBins", "fuelLoadBins"}) if (!names.contains(k)) throw new IllegalStateException("O projeto não tem " + k + ". Use a definição speeduino_m52_adv.ini.");
+        for (String k : new String[] {"veTable", "rpmBins", "fuelLoadBins"}) {
+            if (!names.contains(k)) throw new IllegalStateException("O projeto não tem " + k + ". Use a definição speeduino_m52_adv.ini.");
+        }
+        detectedCaps = detectCaps();
     }
+
+    private FirmwareCaps detectCaps() {
+        try {
+            if (names.contains("m52FwTarget")) {
+                FirmwareCaps c = FirmwareCaps.parse(option("m52FwTarget"));
+                if (c.known()) return c;
+            }
+            Set<String> have = new HashSet<>(Arrays.asList(channels.getOutputChannels(config)));
+            if (have.contains("m52StatusFlags2")) return FirmwareCaps.V3_1_STM32;
+            if (names.contains("m52ItbLoadEnable")) return FirmwareCaps.V3_0_AVR;
+        } catch (Exception ignored) {
+        }
+        return FirmwareCaps.UNKNOWN;
+    }
+
+    @Override public FirmwareCaps caps() { return detectedCaps; }
 
     boolean same(ControllerAccess access) {
         String[] all = access.getEcuConfigurationNames();
-        return all != null && all.length > 0 && config.equals(all[0]) && access.getControllerParameterServer() == params && access.getOutputChannelServer() == channels;
+        return all != null && all.length > 0 && config.equals(all[0])
+                && access.getControllerParameterServer() == params
+                && access.getOutputChannelServer() == channels;
     }
 
     void connect(Consumer<Frame> to) throws Exception {
@@ -66,7 +96,7 @@ final class TsEcu implements Ecu, OutputChannelClient {
         Set<String> have = new HashSet<>(Arrays.asList(channels.getOutputChannels(config)));
         for (int i = 0; i < value.length; i++) {
             String n = Frame.CHANNELS[i][0];
-            if ((n.equals("coolant") || n.equals("iat")) && have.contains(n + "Raw")) {        // raw is always °C + 40, whatever unit the project shows
+            if ((n.equals("coolant") || n.equals("iat")) && have.contains(n + "Raw")) {
                 n += "Raw";
                 offset[i] = -40;
             }
@@ -77,8 +107,8 @@ final class TsEcu implements Ecu, OutputChannelClient {
             }
             found.put(n, i);
         }
-        channels.unsubscribe(this);         // initialize may come twice without a close in between
-        synchronized (value) {              // nothing of the previous visit may mix with new data
+        channels.unsubscribe(this);
+        synchronized (value) {
             got = 0;
             since = 0;
             Arrays.fill(seen, false);
@@ -86,16 +116,17 @@ final class TsEcu implements Ecu, OutputChannelClient {
             index = found;
         }
         for (String n : found.keySet()) channels.subscribe(config, n, this);
+        openEpoch++;
         open = true;
     }
 
     void disconnect() {
         open = false;
+        openEpoch++;
         channels.unsubscribe(this);
         sink = f -> { };
     }
 
-    /** TunerStudio delivers one record as a burst of single values; put the burst back together. */
     @Override public void setCurrentOutputChannelValue(String name, double v) {
         Integer i = index.get(name);
         if (i == null) return;
@@ -123,7 +154,6 @@ final class TsEcu implements Ecu, OutputChannelClient {
         }
     }
 
-    /** Once a second: ask for channels that never arrived, in case only changes are published, and whether a controller is connected at all. */
     private void ask(long t) {
         StringBuilder lacking = new StringBuilder();
         boolean flowing = online();
@@ -137,7 +167,7 @@ final class TsEcu implements Ecu, OutputChannelClient {
                     ever[i] = true;
                 }
             } catch (Exception | LinkageError x) {
-                // the message below names it
+                // named below if required
             }
             if (!ever[i] && i < REQUIRED) lacking.append(lacking.length() > 0 ? ", " : "").append(e.getKey());
         }
@@ -146,7 +176,7 @@ final class TsEcu implements Ecu, OutputChannelClient {
         if (flowing) try {
             offline = !access.isOnline();
         } catch (Exception | LinkageError x) {
-            // an application that cannot tell is taken as connected
+            // host without online status assumed connected
         }
         replay = offline;
     }
@@ -198,7 +228,6 @@ final class TsEcu implements Ecu, OutputChannelClient {
         return Grid.copy(r);
     }
 
-    /** Does this TunerStudio hand tables over as they are, transposed or upside down? The VE the ECU reports decides. */
     @Override public int orient(List<Frame> recent) throws Exception {
         double[][] a = raw("veTable");
         int best = -1, top = 0, second = 0;
@@ -212,7 +241,7 @@ final class TsEcu implements Ecu, OutputChannelClient {
                 best = m;
             } else second = Math.max(second, ok);
         }
-        if (best < 0 || top < .85 * recent.size() || top - second < .15 * recent.size()) return 0;       // the right one explains every record
+        if (best < 0 || top < .85 * recent.size() || top - second < .15 * recent.size()) return 0;
         if (best == layout) return 1;
         layout = best;
         return 2;
@@ -235,18 +264,24 @@ final class TsEcu implements Ecu, OutputChannelClient {
 
     @Override public String option(String k) throws Exception { return clean(get(k).getStringValue()); }
 
-    /** One write. Queued just before the window closed, it must not land after it. */
+    @Override public void cancelPending() { writeEpoch++; }
+
+    /** One write guarded by openEpoch + writeEpoch; cannot land after disconnect, disarm, or timeout unless inside an already-started atomic block. */
     private void write(Step task) throws Exception {
+        final int epoch = openEpoch;
+        final int wEpoch = writeEpoch;
         swing(() -> {
-            if (!open && !inside) throw new IllegalStateException("janela fechada");
+            if ((!open || openEpoch != epoch || writeEpoch != wEpoch) && !inside) throw new IllegalStateException("janela fechada ou escrita cancelada");
             task.run();
         });
     }
 
-    /** All writes inside run in one go on Swing's thread, so the window can only close before the first or after the last. */
+    /** All writes inside run in one bounded EDT task so closing the window cannot split them or deadlock. */
     @Override public void atomic(boolean evenClosed, Step all) throws Exception {
+        final int epoch = openEpoch;
+        final int wEpoch = writeEpoch;
         swing(() -> {
-            if (!open && !evenClosed) throw new IllegalStateException("janela fechada");
+            if (!evenClosed && (!open || openEpoch != epoch || writeEpoch != wEpoch)) throw new IllegalStateException("janela fechada ou escrita cancelada");
             inside = true;
             try {
                 all.run();
@@ -256,20 +291,34 @@ final class TsEcu implements Ecu, OutputChannelClient {
         });
     }
 
-    private static void swing(Step w) throws Exception {
+    private void swing(Step w) throws Exception {
         if (SwingUtilities.isEventDispatchThread()) {
             w.run();
             return;
         }
-        Exception[] failed = new Exception[1];
-        SwingUtilities.invokeAndWait(() -> {
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+        CompletableFuture<Void> done = new CompletableFuture<>();
+        SwingUtilities.invokeLater(() -> {
+            if (cancelled.get()) return;
             try {
                 w.run();
-            } catch (Exception e) {
-                failed[0] = e;
+                done.complete(null);
+            } catch (Throwable e) {
+                done.completeExceptionally(e);
             }
         });
-        if (failed[0] != null) throw failed[0];
+        try {
+            done.get(EDT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            cancelled.set(true);
+            writeEpoch++;
+            throw new IllegalStateException("interface do TunerStudio ocupada (timeout " + EDT_TIMEOUT_MS + " ms)", e);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof Exception) throw (Exception) cause;
+            if (cause instanceof Error) throw (Error) cause;
+            throw new RuntimeException(cause);
+        }
     }
 
     @Override public void setTable(String k, double[][] v) throws Exception { write(() -> params.updateParameter(config, k, turn(v, layout, true))); }

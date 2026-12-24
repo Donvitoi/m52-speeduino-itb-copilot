@@ -275,12 +275,47 @@ def validate_python_page15(cpp_fields: List[CField], errors: List[str]) -> None:
             )
 
 
+def validate_ini_protocol_and_veal(errors: List[str]) -> None:
+    """Checks R33 blockingFactor/tableBlockingFactor parity vs comms.h, ini:836 commas, ADCFILTER /256, and VEAL mask."""
+    import json
+    ini_txt = DIST_INI.read_text(encoding="utf-8", errors="ignore")
+    comms_h = (ROOT / "speeduino-m52-adv" / "speeduino" / "comms.h").read_text(encoding="utf-8")
+    m_bf_h = re.search(r"#elif defined\(CORE_AVR\).*?#define\s+BLOCKING_FACTOR\s+(\d+).*?#define\s+TABLE_BLOCKING_FACTOR\s+(\d+)", comms_h, re.S)
+    if not m_bf_h:
+        errors.append("comms.h sem BLOCKING_FACTOR / TABLE_BLOCKING_FACTOR para CORE_AVR")
+    else:
+        avr_bf, avr_tbf = int(m_bf_h.group(1)), int(m_bf_h.group(2))
+        m_bf_ini = re.search(r"#if\s+mcu_teensy.*?#else\s+blockingFactor\s*=\s*(\d+)", ini_txt, re.S)
+        m_tbf_ini = re.search(r"#if\s+mcu_teensy.*?#else\s+tableBlockingFactor\s*=\s*(\d+)", ini_txt, re.S)
+        if not m_bf_ini or int(m_bf_ini.group(1)) != avr_bf:
+            errors.append(f"INI AVR blockingFactor != comms.h ({avr_bf})")
+        if not m_tbf_ini or int(m_tbf_ini.group(1)) != avr_tbf:
+            errors.append(f"INI AVR tableBlockingFactor != comms.h ({avr_tbf})")
+    if '"Generic (Fixed List)".' in ini_txt or '"Generic (ini File)".' in ini_txt:
+        errors.append("dist/speeduino_m52_adv.ini:836 ainda contem pontos no lugar de virgulas em secondarySerialProtocol")
+    if re.search(r"^\s*ADCFILTER_TPS\s*=\s*scalar\s*,\s*U08\s*,\s*64\s*,\s*\"%\"", ini_txt, re.M):
+        errors.append("dist/speeduino_m52_adv.ini: ADCFILTER_TPS ainda com unidade '%' (esperado '/256')")
+    if "0.0698" in ini_txt:
+        errors.append("dist/speeduino_m52_adv.ini ainda contem fator 0.0698 (esperado 0.06894757)")
+    # Verify VEAL statusFlags mask matches m52_advanced.h bits (TPS_FAULT=2 | XTAU_ACTIVE=4 | REV_HARD_LATCH=32 == 38)
+    m52_h = M52_H.read_text(encoding="utf-8")
+    for macro, bit in (("M52_STAT_TPS_FAULT", 1), ("M52_STAT_XTAU_ACTIVE", 2), ("M52_STAT_REV_HARD_LATCH", 5)):
+        if f"#define {macro}" not in m52_h or f"(1U << {bit})" not in m52_h:
+            errors.append(f"m52_advanced.h diverge do bit esperado para {macro}")
+    veal_doc = json.loads((ROOT / "dist" / "veal_m52_preset.json").read_text(encoding="utf-8"))
+    cfilt = veal_doc.get("ve_analyze_live_advanced", {}).get("custom_filter", "")
+    if "(m52StatusFlags & 38) > 0" not in cfilt:
+        errors.append("dist/veal_m52_preset.json sem mascara canonica '(m52StatusFlags & 38) > 0'")
+
+
 def main() -> int:
     print("=== [GATE 2] STRUCTS C++ <-> TUNERSTUDIO INI <-> CO-PILOT ABI VALIDATOR ===")
     errors: List[str] = []
 
     if DIST_INI.read_bytes() != REF_INI.read_bytes():
         errors.append("Drift detectado entre dist/speeduino_m52_adv.ini e speeduino-m52-adv/reference/speeduino_m52_adv.ini")
+
+    validate_ini_protocol_and_veal(errors)
 
     m52_fields = extract_m52_struct()
     globals_fields = extract_globals_m52_block()

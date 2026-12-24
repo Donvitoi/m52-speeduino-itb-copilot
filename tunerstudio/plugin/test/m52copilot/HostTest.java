@@ -76,7 +76,7 @@ public final class HostTest {
                     f.load = 92;
                     f.pw = 0;
                 }
-                double[] v = {f.rpm, f.map, f.baro, f.tps, f.load, f.afr, f.target, f.ego, f.ve1, f.pw, f.ae, f.wue, f.clt + 40, f.iat + 40, f.volt, f.duty, f.advance, f.vvt, f.secl, f.syncLoss, f.engine, f.flags, f.dfco ? 1 : 0, f.sync ? 1 : 0, f.hard ? 1 : 0, f.clt * 1.8 + 32, 0};
+                double[] v = {f.rpm, f.map, f.baro, f.tps, f.load, f.afr, f.target, f.ego, f.ve1, f.pw, f.ae, f.wue, f.clt + 40, f.iat + 40, f.volt, f.duty, f.advance, f.vvt, f.secl, f.syncLoss, f.engine, f.flags, f.dfco ? 1 : 0, f.sync ? 1 : 0, f.hard ? 1 : 0, f.flags2, f.clt * 1.8 + 32, 0};
                 for (int i = 0; i < channels.size(); i++) {
                     if (changesOnly && v[i] == sent[i]) continue;
                     sent[i] = v[i];
@@ -403,21 +403,30 @@ public final class HostTest {
             Thread.sleep(600);
             check("recusa na " + (after + 1) + "ª gravação desfaz tudo", refused && h.updates > n + after && h.all().equals(before) && last(p).contains("Nada ficou alterado"), last(p));
         }
-        h.deaf = "taeThresh";
+        h.deaf = "egoMAPMax";
         int n = view(p).events.size();
         stageB(p);
-        check("ajuste que não pega desfaz tudo", wait(6, () -> view(p).events.size() > n) && h.all().equals(before) && last(p).contains("taeThresh"), last(p));
+        check("ajuste que não pega desfaz tudo", wait(6, () -> view(p).events.size() > n) && h.all().equals(before) && last(p).contains("egoMAPMax"), last(p));
         h.deaf = "";
         stageB(p);
         wait(6, () -> last(p).contains("ajuste(s) na RAM"));
         Map<String, Object> t = h.engine.tune;
-        check("Stage B completo", "Enabled".equals(t.get("m52ItbLoadEnable")) && "Disabled".equals(t.get("m52ItbIgnVvtEnable")) && "Enabled".equals(t.get("m52NlTpsEnable")) && t.get("dfcoTPSThresh").equals(2.5) && t.get("taeMinChange").equals(2.0) && t.get("taeThresh").equals(65.0) && ((double[]) t.get("taeBins"))[1] == 550 && t.get("egoMAPMax").equals(78.0), last(p));
+        check("Stage B completo", "Enabled".equals(t.get("m52ItbLoadEnable")) && "Disabled".equals(t.get("m52ItbIgnVvtEnable")) && "Enabled".equals(t.get("m52NlTpsEnable")) && t.get("dfcoTPSThresh").equals(1.0) && t.get("taeMinChange").equals(0.5) && t.get("taeThresh").equals(20.0) && t.get("egoMAPMax").equals(78.0), last(p));
         h.silent = true;
         check("conexão que cai logo depois é avisada", wait(6, () -> last(p).contains("reconecte")), last(p));
         h.silent = false;
         wait(4, () -> view(p).connected && view(p).revert && !view(p).turning());
         press(p, "desfazer");
         check("reverter devolve o Stage A inteiro", press(p, "sim") && wait(6, () -> h.all().equals(before)), last(p));
+        // SPACE kill-switch must disarm immediately even over an open confirmation Sheet
+        h.still = false;
+        wait(4, () -> view(p).verified);
+        press(p, "acerto");
+        press(p, "sim");
+        wait(4, () -> view(p).armed);
+        press(p, "desfazer"); // opens Sheet modal
+        edt(() -> screen(p).getActionMap().get("desarmar").actionPerformed(null));
+        check("ESPAÇO desarma sobre Sheet aberto", wait(3, () -> !view(p).armed), last(p));
         edt(p::close);
         h.run = false;
         // The window closes while the settings are being written.
@@ -429,6 +438,7 @@ public final class HostTest {
             c.still = true;
             wait(4, () -> !view(w).turning() && view(w).goals.get(2).stream().anyMatch(g -> g.action.startsWith("Montar")));
             Map<String, String> was = c.all();
+            int expected = view(w).goals.get(2).stream().filter(g -> g.action.startsWith("Montar")).findFirst().get().changes.size();
             stageB(w);
             Thread.sleep(i * 6);
             edt(w::close);
@@ -437,7 +447,7 @@ public final class HostTest {
             int moved = 0;
             for (String name : was.keySet()) if (!was.get(name).equals(now.get(name))) moved++;
             if (moved == 0) none++;
-            else if (moved >= 13) whole++;
+            else if (moved == expected) whole++;
             else torn++;
             c.run = false;
         }
@@ -448,11 +458,14 @@ public final class HostTest {
         k.still = true;
         wait(4, () -> !view(q).turning() && view(q).goals.get(2).stream().anyMatch(g -> g.action.startsWith("Montar")));
         Map<String, String> old = k.all();
-        k.deaf = "taeThresh";
+        k.deaf = "egoMAPMax";
         int n0 = k.updates;
         stageB(q);
-        boolean begun = wait(3, () -> k.updates > n0 + 10);
+        boolean begun = wait(3, () -> k.updates > n0 + 6);
+        long tClose0 = System.nanoTime();
         edt(q::close);
+        long closeMs = (System.nanoTime() - tClose0) / 1_000_000L;
+        check("fechar na EDT não bloqueia (< 500 ms)", closeMs < 500, closeMs + " ms");
         check("fechar antes de desfazer ainda desfaz", begun && wait(6, () -> k.all().equals(old)), k.updates - n0);
         k.run = false;
         check("fechar no meio nunca deixa pela metade", torn == 0 && whole > 0 && none > 0, whole + " completos, " + none + " intactos, " + torn + " pela metade");

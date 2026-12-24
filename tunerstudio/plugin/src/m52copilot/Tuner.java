@@ -6,12 +6,17 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Live session: verifies that the table on screen is the one the ECU runs, learns, and (only when armed) writes small bounded steps to
- * RAM through TunerStudio. It never burns.
+ * Live session controller: verifies that the table on screen is the one the ECU runs, learns via Bierman UDU^T,
+ * enforces firmware capability / wideband / thermal / fault guards, and (only when armed) writes small bounded steps
+ * to RAM through TunerStudio. It never burns.
  */
 final class Tuner {
     static final double AUTHORITY = .08;        // project rule: +-8 % of VE per accepted base
     static final double STEP = .03, INTERVAL = 2.0;
+    static final double STUCK_BAND_AFR = 0.11;  // > 0.100 AFR 1-LSB quantization of INI afr channel
+    static final double STUCK_LIMIT_S = 4.0;
+    static final double PINNED_CRUISE_S = 15.0;
+    static final double PINNED_LOAD_S = 8.0;
     static final Locale BR = new Locale("pt", "BR");
 
     enum Level { INFO, WARN, STOP }
@@ -29,11 +34,14 @@ final class Tuner {
     }
 
     final Ecu ecu;
-    final double stoich, dutyLimit;
+    double stoich;
+    final double dutyLimit;
+    FirmwareCaps caps;
+    ConfigFingerprint fingerprint;
     Grid base, current;
     Learner learner;
     final SwitchFinder knee = new SwitchFinder();
-    boolean armed, verified, itb;
+    boolean armed, verified, itb, nlTps;
     boolean trackMode;                          // off: never asks for high load, and there it may add fuel but never remove it
     String hold = "Aguardando dados";           // why writing is paused, empty when free to write
     Frame last;
@@ -43,18 +51,26 @@ final class Tuner {
     int[] changed;                              // times each cell was written in this session
 
     private final ArrayDeque<Boolean> match = new ArrayDeque<>();
-    private double lastWrite = -99, holdUntil = -99, leanSince = -1, lastCheck = -99, foreignAt = -99, settle = -99;
+    private double lastWrite = -99, holdUntil = -99, leanSince = -1, lastCheck = -99, foreignAt = -99;
+    private double settle = -99, writePendingUntil = -99;
     private boolean hot, leanSaid;
     boolean proven;                             // VE1 showed that tables are read the right way round, and no other way fits
     private final List<Frame> doubt = new ArrayList<>();
     private double railTime, stuck, pinned, warm;
+    private double stuckRef = Double.NaN, stuckRpm0, stuckMap0;
+    private boolean stuckActive;
+    private double[][] prePinnedSnap;
+    private boolean pinnedTripped;
 
     Tuner(Ecu ecu) throws Exception {
         this.ecu = ecu;
+        caps = ecu.caps();
         base = read();
         current = base;
         stoich = ecu.has("stoich") ? ecu.scalar("stoich") : 14.7;
         dutyLimit = ecu.has("dutyLim") ? ecu.scalar("dutyLim") : 100;
+        itb = ecu.has("m52ItbLoadEnable") && "Enabled".equals(ecu.option("m52ItbLoadEnable"));
+        nlTps = ecu.has("m52NlTpsEnable") && "Enabled".equals(ecu.option("m52NlTpsEnable"));
         restart(base, 0);
         reloadSettings();
     }
@@ -63,9 +79,11 @@ final class Tuner {
     private void restart(Grid now, double t) {
         base = now;
         current = now;
-        learner = new Learner(now, stoich);
+        learner = new Learner(now, stoich, itb, caps.railLambda());
         learner.warm = warm;
         changed = new int[now.size()];
+        prePinnedSnap = null;
+        pinnedTripped = false;
         recheck(t, 1.2);
     }
 
@@ -77,21 +95,63 @@ final class Tuner {
         settle = t + wait;
     }
 
+    /** Cleanly breaks the in-progress chunk after a discontinuity or fault without erasing prior learned cells. */
+    void segmentBreak(double t) {
+        learner.discardChunk();
+        knee.fresh();
+        stuck = 0;
+        stuckRef = Double.NaN;
+        stuckActive = false;
+        railTime = 0;
+        holdUntil = Math.max(holdUntil, t + 1.0);
+    }
+
     Grid read() throws Exception { return new Grid(ecu.array("rpmBins"), ecu.array("fuelLoadBins"), ecu.table("veTable")); }
 
     void reloadSettings() throws Exception {
-        boolean hybrid = ecu.has("m52ItbLoadEnable") && "Enabled".equals(ecu.option("m52ItbLoadEnable"));
-        if (hybrid != itb && last != null) {
-            restart(read(), last.t);
-            if (armed) disarm(last.t, "A carga mudou entre kPa e % ITB. Acerto desligado.");
-        }
-        itb = hybrid;
-        knee.pedal = Pedal.of(ecu);
-        learner.warm = warm = ecu.has("ego_sdelay") ? ecu.scalar("ego_sdelay") : 0;
+        reloadSettings(true);
     }
 
-    /** Manifold pressure as a share of Baro on a load row. Hybrid load reads 50 where MAP reaches 90 % of Baro. */
-    double ratio(double load) { return itb ? load <= 50 ? load * .018 : 1 : load / (last != null && last.baro > 60 ? last.baro : 92); }
+    void reloadSettings(boolean announce) throws Exception {
+        caps = ecu.caps();
+        boolean hybrid = ecu.has("m52ItbLoadEnable") && "Enabled".equals(ecu.option("m52ItbLoadEnable"));
+        boolean nl = ecu.has("m52NlTpsEnable") && "Enabled".equals(ecu.option("m52NlTpsEnable"));
+        double nextStoich = ecu.has("stoich") ? ecu.scalar("stoich") : 14.7;
+        ConfigFingerprint prevFp = fingerprint;
+        ConfigFingerprint nextFp = ConfigFingerprint.of(ecu);
+        boolean configChanged = prevFp != null && !prevFp.matchesExact(nextFp);
+        itb = hybrid;
+        nlTps = nl;
+        stoich = nextStoich;
+        fingerprint = nextFp;
+        knee.pedal = Pedal.telemetry(ecu, caps.linearTps());
+        warm = ecu.has("ego_sdelay") ? ecu.scalar("ego_sdelay") : 0;
+        if (configChanged) {
+            double t = last != null ? last.t : 0;
+            restart(read(), t);
+            if (armed) disarm(t, "Configuração de combustível/carga alterada no TunerStudio. Acerto desligado e aprendizado reiniciado.");
+            else if (announce && last != null) event(t, Level.INFO, "Configuração alterada no TunerStudio: aprendizado reiniciado para o novo mapa.");
+        } else {
+            learner.warm = warm;
+        }
+    }
+
+    /**
+     * Manifold pressure ratio for a load row.
+     * Stage A: MAP / Baro. Stage B: separates Speed Density (<=50% -> 0..0.90), Part-Load ITB (50..66% -> 0.72..0.82),
+     * and WOT (>=70% -> 1.0), eliminating the legacy 128-cell dead zone in Stage B.
+     */
+    double ratio(double load) {
+        if (!itb) return load / (last != null && last.baro > 60 ? last.baro : 92.0);
+        if (load <= 50.0) return load * 0.018;
+        if (load < 70.0) return 0.72 + (load - 50.0) * 0.005;   // Part-Load ITB: 0.72..0.82 (never aliased with WOT)
+        return 1.0;                                              // WOT ITB (>= 70%)
+    }
+
+    /** True on rows where removing fuel on the street is forbidden (Stage A MAP >= 84% Baro, Stage B WOT >= 70%). */
+    boolean isHighLoadRow(double load) {
+        return itb ? load >= 70.0 : ratio(load) >= .84;
+    }
 
     void event(double t, Level level, String text) {
         if (!events.isEmpty() && events.get(events.size() - 1).text.equals(text) && t - events.get(events.size() - 1).t < 20) return;
@@ -103,13 +163,17 @@ final class Tuner {
 
     /** Processes one record; returns an event text that deserves the operator's ear, or null. */
     String offer(Frame f) {
+        if (f == null || !f.finiteCore()) {
+            segmentBreak(last == null ? 0 : last.t);
+            return null;
+        }
         String say = guard(f);
         verify(f);
         maxClt = Math.max(maxClt, f.clt);
         boolean used = learner.offer(f, dutyLimit);
-        // Steady driving with the sensor pinned lean: a hole in the map that filters based on "valid AFR" never show.
-        railTime = used && f.afr / stoich >= Learner.RAIL ? railTime + (last == null ? 0 : Math.min(.2, f.t - last.t)) : 0;
-        if (railTime > 1 && pinned < 20 && stuck < 1) {
+        double rail = caps.railLambda();
+        railTime = used && f.afr / stoich >= rail ? railTime + (last == null ? 0 : Math.min(.2, f.t - last.t)) : 0;
+        if (railTime > 1 && pinned < PINNED_CRUISE_S && stuck < 1) {
             event(f.t, Level.WARN, String.format(BR, "Buraco pobre no mapa: sonda no limite a %d RPM / %d %s.", Math.round(f.rpm / 100) * 100, Math.round(f.load), itb ? "%" : "kPa"));
             railTime = -4;
         }
@@ -119,7 +183,7 @@ final class Tuner {
             lastCheck = f.t;
             refresh(f.t);
         }
-        if (live() && f.t - lastWrite >= INTERVAL) {
+        if (live() && f.t - lastWrite >= INTERVAL && f.t >= writePendingUntil) {
             try {
                 write(f.t);
             } catch (Exception e) {
@@ -132,48 +196,112 @@ final class Tuner {
 
     private String guard(Frame f) {
         String say = null, h = "";
+        double rail = caps.railLambda();
         if (last != null) {
             if (f.secl < last.secl - 1 && !(last.secl >= 250 && f.secl <= 6)) {
                 reboots++;
                 verified = false;
                 match.clear();
                 settle = f.t + 1;
+                learner.discardChunk();
                 boolean was = armed;
                 armed = false;
+                prePinnedSnap = null;
                 event(f.t, Level.STOP, "A ECU reiniciou" + (last.running() ? " com o motor a " + Math.round(last.rpm) + " RPM" : "") + ". O que não estava gravado em Burn se perdeu na ECU.");
                 say = was ? "A central reiniciou. Acerto desligado." : "A central reiniciou.";
             }
             if (f.syncLoss != last.syncLoss && f.syncLoss != 0) {
                 syncLosses++;
-                holdUntil = f.t + 3;
+                holdUntil = Math.max(holdUntil, f.t + 3);
+                learner.discardChunk();
                 if (last.running() && f.running()) event(f.t, Level.WARN, "Perda de sincronismo a " + Math.round(f.rpm) + " RPM (contador em " + Math.round(f.syncLoss) + ").");
             }
-            if (f.t - last.t > 1.5) holdUntil = Math.max(holdUntil, f.t + 1);
+            if (f.t - last.t > 1.5) {
+                holdUntil = Math.max(holdUntil, f.t + 1.0);
+                segmentBreak(f.t);
+                if (armed) {
+                    disarm(f.t, "Queda de comunicação (> 1,5 s): acerto desligado por segurança.");
+                    if (say == null) say = "Conexão interrompida. Acerto desligado.";
+                }
+            }
+        }
+        // Immediate disarm on firmware hardware fault bits (TPS_FAULT / BARO_FAULT / WBO_FAULT)
+        if (f.anySensorFault()) {
+            learner.discardChunk();
+            String faultName = f.tpsFault() ? "TPS_FAULT" : f.baroFault() ? "BARO_FAULT" : "WBO_FAULT";
+            if (armed) {
+                disarm(f.t, "Falha de sensor (" + faultName + ") reportada pela ECU. Acerto desligado.");
+                if (say == null) say = "Falha de sensor. Acerto desligado.";
+            } else {
+                event(f.t, Level.WARN, "Falha de sensor ativa na ECU (" + faultName + ").");
+            }
         }
         if (f.clt >= 103) {
             if (!hot) {
-                event(f.t, Level.STOP, "Água a " + Math.round(f.clt) + " °C. Pare em segurança e desligue o motor.");
-                say = "Temperatura crítica. Pare com segurança e desligue o motor.";
+                event(f.t, Level.STOP, "Água a " + Math.round(f.clt) + " °C. Alivie carga, aquecedor no máx., pare em local seguro; se não cair na lenta em 10–20 s, desligue o motor (jamais desligue a chave andando).");
+                say = "Temperatura crítica. Alivie carga, pare em local seguro e desligue o motor.";
             }
             hot = true;
         } else if (hot && f.clt < 98) hot = false;
-        double lambda = f.afr / stoich, goal = f.target / stoich, dt = last == null ? 0 : Math.max(0, Math.min(.2, f.t - last.t));
-        // A sensor that dies inside its range looks like a perfectly steady engine, and one pinned lean like an endless hole in the map.
-        stuck = last != null && f.running() && f.afr == last.afr && lambda < Learner.RAIL ? stuck + dt : 0;
-        pinned = lambda < Learner.RAIL ? 0 : f.running() && !f.dfco && !f.overrun() && f.pw > 1.15 ? pinned + dt : pinned;
-        if (stuck >= 3 && stuck - dt < 3 || pinned >= 20 && pinned - dt < 20) {
-            event(f.t, Level.STOP, stuck >= 3 ? String.format(BR, "A sonda está parada em λ %.2f. Confira o sensor e o cabo antes de confiar no mapa.", lambda) : "Sonda no limite pobre por 20 s seguidos: ou ela falhou ou falta combustível de verdade. Alivie e confira.");
-            say = stuck >= 3 ? "A sonda parou de responder." : "Sonda no limite pobre. Alivie o pé.";
-            if (armed) say += " Acerto desligado.";
-            armed = false;
+
+        double lambda = f.afr / stoich, goal = f.target / stoich;
+        double dt = last == null ? 0 : Math.max(0, Math.min(.2, f.t - last.t));
+
+        // Stuck wideband detector: strictly below railLambda, anchored band <= 0.11 AFR (> 0.100 1-LSB) for >= 4 s with engine activity.
+        if (last != null && f.running() && lambda < rail) {
+            if (Double.isNaN(stuckRef) || Math.abs(f.afr - stuckRef) > STUCK_BAND_AFR) {
+                stuckRef = f.afr;
+                stuckRpm0 = f.rpm;
+                stuckMap0 = f.map;
+                stuck = 0;
+                stuckActive = false;
+            } else {
+                if (Math.abs(f.rpm - stuckRpm0) > 80.0 || Math.abs(f.map - stuckMap0) > 3.0) stuckActive = true;
+                if (stuckActive) stuck += dt;
+            }
+        } else {
+            stuck = 0;
+            stuckRef = Double.NaN;
+            stuckActive = false;
         }
-        // Sustained lean mixture under load is the one condition that hurts quickly: say it at once.
+
+        // Pinned-lean leaky bucket: <= 8 s under load (pressureRatio >= 0.70), <= 15 s in cruise, with full prePinnedSnap rollback.
+        if (lambda >= rail && f.running() && !f.dfco && !f.overrun() && f.pw > 1.15) {
+            if (armed && prePinnedSnap == null) prePinnedSnap = Grid.copy(current.v);
+            double weight = f.pressureRatio() >= 0.70 ? (PINNED_CRUISE_S / PINNED_LOAD_S) : 1.0;
+            pinned += dt * weight;
+        } else {
+            pinned = Math.max(0.0, pinned - 2.0 * dt);
+            if (pinned == 0.0) {
+                prePinnedSnap = null;
+                pinnedTripped = false;
+            }
+        }
+
+        boolean stuckNow = stuck >= STUCK_LIMIT_S && stuck - dt < STUCK_LIMIT_S;
+        boolean pinnedNow = pinned >= PINNED_CRUISE_S && !pinnedTripped;
+        if (stuckNow || pinnedNow) {
+            if (pinnedNow) pinnedTripped = true;
+            learner.discardChunk();
+            boolean wasArmed = armed;
+            armed = false;
+            ecu.cancelPending();
+            boolean reverted = pinnedNow && prePinnedSnap != null && !current.same(prePinnedSnap) && rollbackPinned(f.t);
+            event(f.t, Level.STOP, stuckNow
+                    ? String.format(BR, "A sonda está parada em λ %.2f (±0,11 AFR por 4 s). Confira o sensor e o cabo antes de confiar no mapa.", lambda)
+                    : (reverted
+                            ? "Sonda presa no limite pobre: acerto desligado e VE revertida ao estado anterior ao evento. Alivie e confira."
+                            : "Sonda presa no limite pobre: acerto desligado. Alivie e confira sensor e combustível."));
+            say = stuckNow ? "A sonda parou de responder." : "Sonda no limite pobre. Alivie o pé.";
+            if (wasArmed) say += " Acerto desligado.";
+        }
+
+        // Sustained lean mixture under load
         boolean lean = f.running() && stuck < 1 && !f.dfco && !f.hard && f.pressureRatio() >= .85 && f.tps >= 15 && f.pw > 1.3 && Math.abs(f.ae - 100) <= 1 && lambda > goal + .10;
         if (!lean) {
             leanSince = -1;
             leanSaid = false;
-        }
-        else {
+        } else {
             if (leanSince < 0) leanSince = f.t;
             leanSeconds += dt;
             if (f.t - leanSince >= .8 && !leanSaid) {
@@ -182,12 +310,14 @@ final class Tuner {
                 if (say == null) say = "Mistura pobre em carga. Alivie o pé.";
             }
         }
+
         if (!f.running()) h = "Motor parado";
+        else if (f.anySensorFault()) h = "Falha de sensor na ECU";
         else if (hot || f.clt >= 100) h = "Água a " + Math.round(f.clt) + " °C: aprendizado em pausa";
         else if (f.volt < 11.5 || f.volt > 15.8) h = String.format(BR, "Tensão em %.1f V", f.volt);
         else if (!f.sync) h = "Sem sincronismo";
-        else if (stuck > 1) h = "Sonda parada: a leitura não varia";
-        else if (pinned >= 20) h = "Sonda no limite pobre há mais de 20 s";
+        else if (stuck >= STUCK_LIMIT_S) h = "Sonda parada: a leitura não varia";
+        else if (pinnedTripped || pinned >= PINNED_CRUISE_S) h = "Sonda presa no limite pobre";
         else if (f.t < holdUntil) h = "Retomando após interrupção";
         else if (!verified) h = f.t < settle || match.size() < 10 ? "Conferindo a tabela" : "A VE da ECU não confere com a do TunerStudio";
         else if (!proven) h = "Conferindo a tabela: varie um pouco o giro";
@@ -195,18 +325,37 @@ final class Tuner {
         return say;
     }
 
-    /** The ECU reports the VE it used (VE1). It must equal our own firmware-exact lookup, otherwise we would be tuning another map. */
+    private boolean rollbackPinned(double t) {
+        double[][] snap = prePinnedSnap;
+        prePinnedSnap = null;
+        if (snap == null) return false;
+        try {
+            if (read().sameAxes(base)) {
+                current = store(snap);
+                writePendingUntil = t + .6;
+                match.clear();
+                return true;
+            }
+        } catch (Exception e) {
+            event(t, Level.STOP, "Não consegui reverter a VE após sonda presa: " + e.getMessage());
+        }
+        return false;
+    }
+
+    /** The ECU reports the VE it used (VE1). Decouples writePending from verified so writes never blind learning. */
     private void verify(Frame f) {
-        if (!f.running() || f.rpm < current.rpm[0] || f.t < settle) return;        // beyond the other edges the firmware uses the border value, and so does q8
-        match.addLast(Math.abs(current.q8(f.rpm, f.load) - f.ve1) <= 1);
+        if (!f.running() || f.rpm < current.rpm[0] || f.t < settle || f.t < writePendingUntil) return;
+        int expected = current.q8(f.rpm, f.load);
+        if (expected < 0) return;
+        match.addLast(Math.abs(expected - f.ve1) <= 1);
         if (match.size() > 30) match.removeFirst();
         int ok = 0;
         for (boolean b : match) if (b) ok++;
         if (match.size() >= 10) verified = ok >= .85 * match.size();
-        else if (match.size() - ok > 3) verified = false;       // right after a write the last proof stands until the ECU contradicts it
+        else if (match.size() - ok > 3) verified = false;
         if (proven) return;
         Frame p = doubt.isEmpty() ? null : doubt.get(doubt.size() - 1);
-        if (p != null && Math.abs(f.rpm - p.rpm) < 40 && Math.abs(f.load - p.load) < 2) return;        // the same point again says nothing new
+        if (p != null && Math.abs(f.rpm - p.rpm) < 40 && Math.abs(f.load - p.load) < 2) return;
         doubt.add(f);
         if (doubt.size() < ecu.points()) return;
         try {
@@ -223,6 +372,7 @@ final class Tuner {
     /** Follows edits made elsewhere (by hand, another tune, VE Analyze Live). While armed, repeated edits switch the Co-Pilot off. */
     void refresh(double t) {
         try {
+            reloadSettings();
             Grid now = read();
             boolean axes = now.sameAxes(current);
             if (axes && now.same(current.v)) return;
@@ -235,6 +385,7 @@ final class Tuner {
             learner.rebase(now);
             base = now;
             current = now;
+            prePinnedSnap = null;
             recheck(t, 1.2);
             if (!armed) return;
             foreign = t - foreignAt < 60 ? foreign + 1 : 1;
@@ -246,15 +397,35 @@ final class Tuner {
         }
     }
 
+    /** Arms live RAM writes after enforcing firmware capability and sensor fail-closed gates. */
     void arm(double t) throws Exception {
+        reloadSettings();
+        if (!caps.known()) {
+            throw new IllegalStateException("Firmware desconhecido: acerto ao vivo bloqueado por segurança.");
+        }
+        if (!caps.linearTps() && (itb || nlTps)) {
+            throw new IllegalStateException("Firmware v3.0 detectado: Stage B / NL-TPS exige FW v3.1 (M52v3.1-LTPS-AVR). Use Stage A em kPa.");
+        }
+        if (last != null && last.anySensorFault()) {
+            throw new IllegalStateException("Falha de sensor ativa na ECU: resolva antes de ligar o acerto.");
+        }
+        if (stuck >= STUCK_LIMIT_S) {
+            throw new IllegalStateException("Sonda parada: aguarde a leitura voltar a variar antes de ligar o acerto.");
+        }
+        if (pinnedTripped || pinned >= PINNED_CRUISE_S) {
+            throw new IllegalStateException("Sonda presa no limite pobre: aguarde a leitura voltar para a faixa antes de ligar o acerto.");
+        }
         refresh(t);
         armed = true;
         foreign = 0;
-        event(t, Level.INFO, "Acerto ao vivo ligado: até ±8% por célula, só em RAM.");
+        prePinnedSnap = null;
+        event(t, Level.INFO, "Acerto ao vivo ligado: até ±8% por célula, só em RAM (" + caps.token + ").");
     }
 
     void disarm(double t, String why) {
         armed = false;
+        prePinnedSnap = null;
+        ecu.cancelPending();
         event(t, Level.WARN, why);
     }
 
@@ -266,22 +437,27 @@ final class Tuner {
     /** Desired value of a cell within authority, or its current value when evidence is not good enough. */
     double wanted(int k) {
         double now = current.cell(k), start = base.cell(k), sd = learner.sd(k), target = start * (1 + learner.x[k]);
-        boolean high = ratio(base.load[k / base.cols()]) >= .84;
-        if (high) target = Math.max(target, start * (1 + learner.thirst[k]));       // full throttle decides, not the average
+        if (!Double.isFinite(target) || !Double.isFinite(sd)) return now;
+        boolean high = isHighLoadRow(base.load[k / base.cols()]);
+        // In Stage A MAP, top rows mix part-throttle and WOT: thirst (post-Huber) keeps WOT safe.
+        if (!itb && high && learner.thirst[k] > -1) target = Math.max(target, start * (1 + learner.thirst[k]));
         if (target > now) {
-            if (sd > .045 || learner.seconds[k] < .5) return now;
+            boolean uncensoredAdd = sd <= .045 && learner.seconds[k] >= .5;
+            // Tobit-censored lean holes keep sd >= 0.05 by design (never settled/trimmed),
+            // yet must still receive bounded fuel additions up to +8% to pull AFR off the rail.
+            boolean tobitAdd = learner.lean[k] >= .5 && sd <= .09 && learner.x[k] > .02;
+            if (!uncensoredAdd && !tobitAdd) return now;
             return Math.max(now, Math.min(top(k), target));
         }
-        // Removing fuel needs more proof than adding it, and at high load the operator must allow it.
-        if (sd > .03 || learner.seconds[k] < (learner.visits[k] < 2 ? 4 : 2)) return now;
-        // With MAP as load the top rows are shared by part and full throttle: only full throttle may take fuel out of them.
+        // Removing fuel needs uncensored proof, tight uncertainty, and at high load explicit track mode.
+        if (!(sd <= .03) || learner.uncensoredSeconds[k] < (learner.visits[k] < 2 ? 4 : 2)) return now;
         if (high && (!trackMode || !itb && learner.wide[k] < 1)) return now;
         return Math.min(now, Math.max(bottom(k), target));
     }
 
     private void write(double t) throws Exception {
         Grid seen = read();
-        if (!seen.sameAxes(current) || !seen.same(current.v)) {        // never overwrite an edit made elsewhere since the last check
+        if (!seen.sameAxes(current) || !seen.same(current.v)) {
             refresh(t);
             return;
         }
@@ -301,11 +477,12 @@ final class Tuner {
         current = back;
         lastWrite = t;
         writes++;
+        // Decouple writePending from verified: do not clear verified=false here so learning stays active.
         match.clear();
-        settle = t + .6;
+        writePendingUntil = t + .6;
     }
 
-    /** Sends the table and waits until TunerStudio shows exactly what was sent. */
+    /** Sends the table and polls readback off-EDT until TunerStudio shows exactly what was sent. */
     private Grid store(double[][] v) throws Exception {
         ecu.setTable("veTable", v);
         Grid back = read();
@@ -321,6 +498,7 @@ final class Tuner {
     /** Puts back the table that was in RAM when this base was accepted. */
     void undo(double t) throws Exception {
         armed = false;
+        prePinnedSnap = null;
         if (!read().sameAxes(base)) throw new IllegalStateException("o mapa aberto tem outros eixos");
         current = store(base.v);
         recheck(t, 1);
@@ -331,6 +509,7 @@ final class Tuner {
     void accept(double t) {
         learner.rebase(current);
         base = current;
+        prePinnedSnap = null;
         event(t, Level.INFO, "Mapa aceito como nova base. Faça Burn no TunerStudio, parado, se quiser guardar.");
     }
 
@@ -365,7 +544,8 @@ final class Tuner {
     /** Reached the +-8 % limit but still asks for more in the same direction: only a new base lets it continue. */
     boolean limited(int k) {
         double now = current.cell(k), more = base.cell(k) * (1 + learner.x[k]) - now, slack = Math.max(.6, .015 * now);
-        return learner.sd(k) < .045 && (now >= top(k) && more > slack || now <= bottom(k) && more < -slack);
+        double sd = learner.sd(k);
+        return sd < .045 && (now >= top(k) && more > slack || now <= bottom(k) && more < -slack);
     }
 
     int atLimit() {

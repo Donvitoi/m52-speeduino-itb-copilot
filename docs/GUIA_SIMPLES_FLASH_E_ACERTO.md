@@ -2,7 +2,7 @@
 
 Guia direto ao ponto, sem jargões técnicos, para **baixar o projeto em qualquer notebook (Windows, Mac ou Linux)**, atualizar a ECU **Pazi88 MS41 rev 1.3** para **`Speeduino 2025.01.7 M52 v3`** e dar a primeira partida com segurança. O acerto do mapa está em **[CO_PILOT.md](CO_PILOT.md)**.
 
-> **Nota:** Todas as validações automáticas de firmware, memória (`700 B` livres de SRAM), silício (`simavr`), segurança do catalisador (`Fuel Only 6650/6800 RPM`) e testes do Co-Pilot já foram executadas e aprovadas antes da publicação desta versão. Você **não** precisa rodar nenhum comando de teste no terminal.  
+> **Nota:** Todas as validações automáticas de firmware, memória (`700 B` livres de SRAM), silício (`simavr`), segurança do catalisador (`Fuel Only 6650/6800 RPM`), `.msq`/`.ini` e Co-Pilot v2.0 (Hard Gates 1–6) são executadas antes da publicação via `python3 scripts/preflight_car_check.py`. No notebook da oficina (Mac/Windows/Linux), confirme a integridade dos 8 arquivos baixados com `shasum -a 256 -c dist/RELEASE_SHA256.txt` (`8/8 OK`) antes de carregar na ECU.  
 > *(Para a referência técnica completa de engenharia, consulte [KOEO_ZERO_STIM_CHECKLIST.md](KOEO_ZERO_STIM_CHECKLIST.md).)*
 
 ---
@@ -20,15 +20,16 @@ git clone https://github.com/Donvitoi/m52-speeduino-itb-copilot.git
 cd m52-speeduino-itb-copilot
 ```
 
-### Os 4 arquivos prontos dentro da pasta `dist/`
-Guarde uma cópia de backup do seu projeto/mapa atual do TunerStudio antes de começar. Você vai usar estes arquivos prontos em `dist/`:
+### Os 5 arquivos prontos que você vai usar
+Guarde uma cópia de backup do seu projeto/mapa atual do TunerStudio antes de começar. Você vai usar estes arquivos prontos no repositório:
 
-| Arquivo em `dist/` | Para que serve |
+| Arquivo | Para que serve |
 | :--- | :--- |
-| **`dist/speeduino_m52_202501.7_pazi88.hex`** | Firmware novo validado para gravar na ECU via SpeedyLoader (`SHA-256: d3cfbf5e...`) |
-| **`dist/speeduino_m52_adv.ini`** | Definição nova do projeto no TunerStudio (libera os canais e a Page 15 M52) |
-| **`dist/M52_StageA_ReadyToRun.msq`** | **Mapa inicial seguro (Stage A)** — carregue este primeiro para a primeira partida |
-| **`dist/M52_StageB_ITB_Blended.msq`** | **Mapa ITB (Stage B)** — só depois do Stage A pronto. O Co-Pilot também monta este mapa a partir do seu |
+| **`dist/speeduino_m52_202501.7_pazi88.hex`** | Firmware validado para gravar na ECU via SpeedyLoader (`SHA-256: d3cfbf5e...`) — **não precisa regravar se a ECU já estiver na 2025.01.7 M52 v3** |
+| **`dist/speeduino_m52_adv.ini`** | Definição atualizada do projeto no TunerStudio (libera Page 15 M52 e corrige `blockingFactor = 121` / `tableBlockingFactor = 64` para estabilidade USB) |
+| **`dist/M52_StageA_ReadyToRun.msq`** | **Mapa inicial seguro Stage A v2.2 (MAP)** — carregue este para rodar hoje na Rev 1.3 (corrige lenta de 3°, prime de partida, baro unificado e limites térmicos) |
+| **`tunerstudio/M52-CoPilot.jar`** | **Plugin M52 Co-Pilot v2.0.0** para o TunerStudio (acerto ao vivo em RAM + CLI offline, kill-switch `ESPAÇO`) |
+| **`dist/M52_StageB_ITB_Blended.msq`** | **Mapa ITB Stage B v2.2** — reservado para a atualização futura do firmware (FW v3.1 linear-TPS) |
 
 ---
 
@@ -43,7 +44,7 @@ Guarde uma cópia de backup do seu projeto/mapa atual do TunerStudio antes de co
    - Selecione **`dist/speeduino_m52_202501.7_pazi88.hex`**.
    - Selecione a porta USB da ECU e clique para gravar, aguardando terminar **100%** sem erros.
 4. Feche o SpeedyLoader e abra o **TunerStudio**.
-5. Atualize o arquivo INI do projeto (*Project* → *Project Properties* → *ECU Definition* → *Other*) selecionando **`dist/speeduino_m52_adv.ini`**.
+5. Atualize o arquivo INI do projeto (*Project* → *Project Properties* → *ECU Definition* → *Other*) selecionando **`dist/speeduino_m52_adv.ini`**, e em *Project Properties* → *Settings* confirme que **`MSDROID_COMPAT` está desativado** (mantém CRC-32 na USB).
 6. Conecte na ECU e confirme no topo do TunerStudio que aparece **`Speeduino 2025.01.7`**.
    - *(Na mesa, sem `12 V` do carro, é normal bateria e sensores aparecerem zerados ou oscilando — ignore isso nesta etapa.)*
 7. Carregue o mapa inicial seguro: *File* → *Load Tune (MSQ)* → selecione **`dist/M52_StageA_ReadyToRun.msq`** → clique em **Burn**.
@@ -109,8 +110,22 @@ Ainda **sem bobinas** e **sem o fusível `#18` da bomba**:
 ---
 
 ### PASSO 7 — Acertar o mapa
-Daqui em diante o acerto é feito dentro do TunerStudio com o **M52 Co-Pilot**: ele corrige a VE do Stage A enquanto você dirige, mede a virada das borboletas e monta o Stage B quando você quiser. Passo a passo em **[CO_PILOT.md](CO_PILOT.md)**.
+Daqui em diante o acerto é feito dentro do TunerStudio com o **M52 Co-Pilot v2.0** (`tunerstudio/M52-CoPilot.jar`): ele corrige a VE do Stage A v2.2 em RAM enquanto você dirige e registra a virada das borboletas. Passo a passo em **[CO_PILOT.md](CO_PILOT.md)**.
 
-- Primeiro deixe a lenta estável e a água abaixo de **`96 °C`** no Stage A.
-- Se já tem um `M52_StageB_ITB_Blended.msq` baixado antes de 22/12/2026, **apague-o**. A curva de virada dele estava na unidade errada e enriquecia 40–80% em pedal leve.
-- Mantenha **`X-Tau` desligado** até a VE ficar pronta.
+- Primeiro deixe a lenta estável e a água abaixo de **`96 °C`** no Stage A v2.2.
+- Se já tem um `M52_StageB_ITB_Blended.msq` baixado antes de 22/12/2026, **apague-o**. O Stage B v2.2 só entra após a futura atualização de firmware (FW v3.1); o Co-Pilot v2.0 protege automaticamente contra o uso acidental antes da hora.
+- Mantenha **`X-Tau` desligado** na Rev 1.3 (ATmega2560).
+
+---
+
+## Protocolo de Emergência — Piloto Solo
+
+Regras obrigatórias ao rodar sem passageiro na BMW E36 (M52B28 ITB):
+
+1. **Desarme imediato com `ESPAÇO`:** a barra de espaço desarma o acerto ao vivo do Co-Pilot instantaneamente em qualquer aba ou janela de ajuste (`Sheet` aberto), sem precisar usar o mouse.
+2. **Burn estritamente manual:** mantenha **Auto-Burn** e **Burn on Close** desativados no TunerStudio (`auto_burn = False`). Nunca faça Burn com o carro em movimento; grave apenas parado, em marcha lenta estável ou KOEO com `freeRAM >= 250 B`.
+3. **Arrefecimento ramificado a `103 °C` (alerta em `100 °C`):**
+   - **`CLT >= 100 °C`:** o Co-Pilot pausa o aprendizado automaticamente. Alivie o acelerador, ligue o aquecedor da cabine no máximo (ventilador no talo) e prepare uma parada segura.
+   - **`CLT >= 103 °C` com recuo seguro imediato:** pare o carro em local seguro; mantenha em lenta por `10–20 s` somente se a temperatura estiver caindo com a ventoinha atuando. Se continuar subindo ou não cair, **desligue o motor imediatamente** e **nunca abra a tampa do reservatório quente**.
+   - **`CLT >= 103 °C` sem recuo imediato (trânsito/rodovia):** alivie a carga (marcha alta, pé leve, aquecedor no máximo), alcance o primeiro recuo seguro e só então desligue — **jamais gire a chave para OFF com o carro em movimento** (na E36 a trava mecânica de direção pode travar o volante, além de perder servo-freio e direção hidráulica).
+4. **Reversão segura (`Desfazer` / `Ctrl+Z` ou recarga do mapa base):** só execute reversões de mapa ou recarga de `.msq` com o carro completamente parado (preferencialmente com motor desligado em `0 RPM` / KOEO).

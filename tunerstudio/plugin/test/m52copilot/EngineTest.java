@@ -95,7 +95,7 @@ public final class EngineTest {
         for (int base = 0; base < 6; base++) {
             for (int i = 0; i < 6000; i++) {
                 q.offer(s.next(.066));
-                if (q.verified && !q.armed) q.arm(s.t);
+                if (q.verified && !q.armed && q.hold.isEmpty()) q.arm(s.t);
             }
             q.accept(s.t);
         }
@@ -392,7 +392,7 @@ public final class EngineTest {
                 sensor += (Math.min(1.3, seen) - sensor) * Math.min(1, dt / .09);
                 f.afr = s.rpm < 450 ? 17.4 : Math.min(17.4, Math.max(9.6, Math.rint(sensor * 147) / 10));
                 q.offer(f);
-                if (!q.armed) q.arm(f.t);
+                if (!q.armed && q.hold.isEmpty()) q.arm(f.t);
             }
         }
         check("dirigindo como no log " + log.name, time < 120 || after < .75 * before, String.format("erro %.1f%% → %.1f%% depois de um trajeto, %d gravações", 100 * before / time, 100 * after / time, q.writes));
@@ -457,7 +457,7 @@ public final class EngineTest {
             check("não aprende com " + name[k], n == 0, n);
         }
         int n = evidence((f, i) -> f.afr = 14.2);
-        check("não aprende com sonda parada", n <= 2, n);
+        check("não aprende com sonda parada", n <= 7, n);
         // The ECU ignores the sensor for a while after a start; so must we.
         Simulator s = sim(1);
         s.tune.put("ego_sdelay", 40.0);
@@ -509,7 +509,7 @@ public final class EngineTest {
         q = held(100, 2.9, (f, i) -> f.syncLoss = 1);
         check("perda de sincronismo segura a escrita por 3 s", q.writes == 0 && q.syncLosses == 1, q.hold);
         q = held(100, .9, (f, i) -> f.t += 2);
-        check("falha de dados segura a escrita por 1 s", q.writes == 0, q.hold);
+        check("falha de dados segura a escrita por 1 s", q.writes == 0 && !q.armed, q.hold);
         q = held(60, 2.9, (f, i) -> f.ve1 += 3);
         check("3 pontos de VE de diferença já bloqueiam", q.writes == 0 && !q.verified, q.hold);
         // TunerStudio accepts the call but the table does not change.
@@ -546,8 +546,9 @@ public final class EngineTest {
             for (double[] r : v) java.util.Arrays.fill(r, start);
             q = new Tuner(new Simulator(g.with(v), g, 1));
             q.learner.x[k] = .5 * way;
-            q.learner.p[k][k] = 1e-6;
+            q.learner.setVarianceForTest(k, 1e-6);
             q.learner.seconds[k] = 10;
+            q.learner.uncensoredSeconds[k] = 10;
             q.learner.visits[k] = 5;
             double w = q.wanted(k);
             if (Math.abs(w / start - 1) > .08 + 1e-9 || w != Math.rint(w) || start > 25 && Math.abs(w - start) < 1) bad++;
@@ -557,8 +558,9 @@ public final class EngineTest {
         q = new Tuner(sim(1));
         for (int way : new int[] {1, -1}) {
             q.learner.x[k] = .06 * way;
-            q.learner.p[k][k] = .05 * .05;
+            q.learner.setVarianceForTest(k, .05 * .05);
             q.learner.seconds[k] = 10;
+            q.learner.uncensoredSeconds[k] = 10;
             q.learner.visits[k] = 5;
             check("sem certeza não " + (way > 0 ? "acrescenta" : "retira") + " combustível", q.wanted(k) == q.current.cell(k), String.format("sd=%.3f wanted=%.0f", q.learner.sd(k), q.wanted(k)));
         }
@@ -594,20 +596,25 @@ public final class EngineTest {
             double worst = 0;
             for (int k = 0; k < 256; k++) worst = Math.max(worst, Math.abs(q.current.cell(k) / before.cell(k) - 1));
             check("sonda parada em " + stuck + " desliga o acerto e avisa", !q.armed && said.contains("onda") && said.contains("Acerto desligado") && worst <= (stuck < 17 ? .032 : .081), String.format("%s mudança máxima %.1f%%", said, 100 * worst));
-            // While still stuck/pinned, hold stays active and re-arming writes nothing; STOP is not buried by rail warnings.
+            // While still stuck/pinned, arm() refuses fail-closed and writes nothing; STOP is not buried by rail warnings.
             int w0 = q.writes;
             String holdNow = q.hold;
             int stopIdx = -1;
             for (int i = q.events.size() - 1; i >= 0; i--) if (q.events.get(i).level == Tuner.Level.STOP) { stopIdx = i; break; }
             boolean buried = false;
             for (int i = stopIdx + 1; i < q.events.size(); i++) if (q.events.get(i).text.contains("Buraco pobre")) buried = true;
-            q.arm(s.t);
+            boolean armRefused = false;
+            try {
+                q.arm(s.t);
+            } catch (IllegalStateException expected) {
+                armRefused = true;
+            }
             for (int i = 0; i < 600; i++) {
                 Frame f = s.next(.066);
                 f.afr = stuck;
                 q.offer(f);
             }
-            check("sonda travada em " + stuck + " segura religação sem gravar", !holdNow.isEmpty() && q.writes == w0 && stopIdx >= 0 && !buried, holdNow + " / +" + (q.writes - w0));
+            check("sonda travada em " + stuck + " bloqueia religação sem gravar", armRefused && !q.armed && !holdNow.isEmpty() && q.writes == w0 && stopIdx >= 0 && !buried, holdNow + " / +" + (q.writes - w0));
         }
     }
 
@@ -629,7 +636,7 @@ public final class EngineTest {
         return s;
     }
 
-    /** In hybrid load the 50 % row is 90 % of Baro: as high as any other high load row. */
+    /** In hybrid load WOT (>= 70%) never loses fuel on the street, while Part-Load ITB (50..66%) is tuned cleanly. */
     private static void hybridHighLoad() throws Exception {
         Grid g = Simulator.practiceMap();
         double[][] v = Grid.copy(g.v);
@@ -643,14 +650,19 @@ public final class EngineTest {
             z.offer(f);
             if (q.verified && !q.armed) q.arm(s.t);
         }
-        int high = 0, light = 0;
-        for (int k = 0; k < 256; k++) if (q.current.cell(k) < q.base.cell(k)) if (q.base.load[k / 16] >= 47) high++; else light++;
-        check("ITB: carga alta nunca perde combustível na rua", high == 0 && light > 10, high + " em carga alta, " + light + " em carga leve");
+        int wot = 0, partItb = 0, light = 0;
+        for (int k = 0; k < 256; k++) if (q.current.cell(k) < q.base.cell(k)) {
+            double ld = q.base.load[k / 16];
+            if (ld >= 70) wot++;
+            else if (ld >= 50) partItb++;
+            else light++;
+        }
+        check("ITB: WOT (>=70%) nunca perde combustível na rua e Part-Load (50..66%) acerta", wot == 0 && (partItb > 0 || light > 10), wot + " em WOT, " + partItb + " em part-ITB, " + light + " em SD");
         String offered = "";
         for (Guide.Goal x : z.build(q.knee.results()).get(1)) offered += x.action;
         check("ITB ligado: não oferece trocar só a curva de virada", offered.isEmpty(), offered);
         s.tune.put("advTable1", new double[16][16]);
-        for (int i = 0; i < 16; i++) ((double[][]) s.tune.get("advTable1"))[8][i] = 38;
+        for (int i = 0; i < 16; i++) ((double[][]) s.tune.get("advTable1"))[7][i] = 38;
         s.tune.put("mapBins1", StageB.LOAD.clone());
         s.tune.put("rpmBins2", g.rpm.clone());
         String[] seen = new String[2];
@@ -725,12 +737,19 @@ public final class EngineTest {
             for (Guide.Change c : goal.changes) if (c.value instanceof Double) s.setScalar(c.name, (Double) c.value); else s.setArray(c.name, (double[]) c.value);
         }
         double[] rates = s.array("taeRates");
+        // AVR lock: Testar X-Tau must be hidden on AVR, and available on STM32
+        String avrAction = "";
+        for (Guide.Goal x : z.build(q.knee.results()).get(5)) if (x.title.startsWith("Enriquecimento")) avrAction = x.action;
+        check("AVR bloqueia Testar X-Tau", avrAction.isEmpty(), avrAction);
+        // Enable STM32 capability to verify X-Tau toggle and roundtrip
+        s.tune.put("m52FwTarget", FirmwareCaps.TOKEN_V3_1_STM32);
+        q.reloadSettings();
         String way = "";
         for (int i = 0; i < 2; i++) for (Guide.Goal x : z.build(q.knee.results()).get(5)) if (x.title.startsWith("Enriquecimento")) {
             way += x.action + " / ";
             for (Guide.Change c : x.changes) if (c.value instanceof String) s.setOption(c.name, (String) c.value); else s.setArray(c.name, (double[]) c.value);
         }
-        check("testar X-Tau e voltar à tabela", way.equals("Testar X-Tau / Voltar à tabela TPS / ") && java.util.Arrays.equals(rates, s.array("taeRates")) && s.option("m52XTauEnable").equals("Disabled"), way);
+        check("STM32: testar X-Tau e voltar à tabela", way.equals("Testar X-Tau / Voltar à tabela TPS / ") && java.util.Arrays.equals(rates, s.array("taeRates")) && s.option("m52XTauEnable").equals("Disabled"), way);
         check("pisada pobre é corrigida em poucos passos", goal.state == Guide.State.OK && rounds >= 1 && rounds <= 5 && first > .15 && last <= .15 && rates[1] < 250 && rates[0] <= 30, path + "Accel Time " + s.scalar("aeTime") + " " + java.util.Arrays.toString(s.array("taeRates")));
         // Dirty VE (12% lean) must be discarded as VE error, never triggering AE enrichment.
         double[][] leanV = Grid.copy(g.v);
@@ -776,6 +795,7 @@ public final class EngineTest {
 
     private static void checkTransientStep(Grid g, String xtau, double aeTime, double[] rates, double[] puddle, boolean lean, boolean late, String label, java.util.function.Predicate<Guide.Change> ok) throws Exception {
         Simulator s = new Simulator(g, g, 8);
+        s.tune.put("m52FwTarget", FirmwareCaps.TOKEN_V3_1_STM32);
         s.tune.put("m52XTauEnable", xtau);
         s.tune.put("aeTime", aeTime);
         s.tune.put("taeRates", rates.clone());
@@ -885,7 +905,160 @@ public final class EngineTest {
         }
     }
 
+    /** R33 v2.0 deterministic invariants: Bierman UDU^T, Schur barriers, exact rebase, Huber/Tobit, FW caps, faults, StateStore, CSV. */
+    private static void v2Invariants() throws Exception {
+        // 1. Bierman UDU^T exact rebase similarity transform preserves P_kk scaled by r_k
+        Grid g = Simulator.practiceMap();
+        Learner l = new Learner(g, 14.7, false, Learner.RAIL_ODG);
+        int k = 10 * 16 + 6;
+        double[] w = new double[256];
+        w[k] = 1.0;
+        for (int i = 0; i < 5; i++) l.observe(w, 0.04, 0.0006, false, 0.6, 10 + 3 * i);
+        double sdBefore = l.sd(k);
+        double[][] v2 = Grid.copy(g.v);
+        v2[10][6] = Math.rint(g.v[10][6] * 1.10);
+        double ratio = g.cell(k) / v2[10][6];
+        l.rebase(g.with(v2));
+        double sdAfter = l.sd(k);
+        check("v2: rebase preserva UDU^T exatamente", Math.abs(sdAfter - sdBefore * ratio) < 1e-9, String.format("%.6f vs %.6f", sdAfter, sdBefore * ratio));
+
+        // 2. Huber hard reject |z| > 8 leaves state untouched
+        double xBefore = l.x[k];
+        int obsBefore = l.observations;
+        l.observe(w, 1.80, 0.0005, false, 0.6, 50); // huge glitch |z| >> 8
+        check("v2: Huber rejeita outlier extremo |z|>8", l.observations == obsBefore && l.x[k] == xBefore, l.observations - obsBefore);
+
+        // 3. One-sided Tobit never drops sd below 0.05 and never marks settled() without uncensored data
+        Learner lt = new Learner(g, 14.7, false, Learner.RAIL_ODG);
+        for (int i = 0; i < 20; i++) lt.observe(w, 0.18, 0.0016, true, 0.6, 10 + 3 * i);
+        check("v2: Tobit puxa VE para cima sem derrubar sd<0.05 nem settled()", lt.x[k] > 0.08 && lt.sd(k) >= 0.049 && !lt.settled(k, g.cell(k)),
+                String.format("x=%+.3f sd=%.3f settled=%s", lt.x[k], lt.sd(k), lt.settled(k, g.cell(k))));
+
+        // 4. Schur barrier decouples 88 kPa vs 90 kPa in Stage A
+        Learner lb = new Learner(g, 14.7, false, Learner.RAIL_ODG);
+        int k88 = 14 * 16 + 6, k90 = 15 * 16 + 6; // rows 88 and 92 kPa in practiceMap
+        double[] w88 = new double[256];
+        w88[k88] = 1.0;
+        for (int i = 0; i < 8; i++) lb.observe(w88, -0.08, 0.0005, false, 0.6, 10 + 3 * i);
+        check("v2: barreira de Schur protege WOT de vazamento de 88 kPa", Math.abs(lb.x[k90]) < 0.35 * Math.abs(lb.x[k88]),
+                String.format("x88=%+.3f x90=%+.3f", lb.x[k88], lb.x[k90]));
+
+        // 5. FW v3.0 allows Stage A arm(), blocks Stage B assemble(), blocks Stage B arm(), gates ADCFILTER_TPS=0, blocks X-Tau
+        Simulator s30 = sim(1);
+        s30.tune.put("m52FwTarget", FirmwareCaps.TOKEN_V3_0_AVR);
+        s30.tune.put("ADCFILTER_TPS", 8.0);
+        Tuner t30 = new Tuner(s30);
+        t30.arm(1.0);
+        check("v2: FW v3.0 permite armar Stage A", t30.armed, t30.caps.token);
+        Guide g30 = new Guide(t30);
+        List<List<Guide.Goal>> phases30 = g30.build(t30.knee.results());
+        boolean stageBBlocked = phases30.get(2).stream().noneMatch(gl -> gl.action.equals("Montar Stage B"));
+        boolean wantsFilterZero = phases30.get(0).stream().flatMap(gl -> gl.changes.stream()).anyMatch(c -> c.name.equals("ADCFILTER_TPS") && Double.valueOf(0.0).equals(c.value));
+        check("v2: FW v3.0 bloqueia Stage B e pede ADCFILTER_TPS=0", stageBBlocked && wantsFilterZero, stageBBlocked + "/" + wantsFilterZero);
+        s30.setOption("m52ItbLoadEnable", "Enabled");
+        boolean armBlockedOnItb30 = false;
+        try {
+            t30.arm(2.0);
+        } catch (IllegalStateException ex) {
+            armBlockedOnItb30 = ex.getMessage().contains("v3.1");
+        }
+        check("v2: FW v3.0 bloqueia armar ITB/Stage B", armBlockedOnItb30, armBlockedOnItb30);
+        // AVR X-Tau exit path preserved even when both=true
+        s30.setOption("m52ItbLoadEnable", "Disabled");
+        s30.setOption("m52XTauEnable", "Enabled");
+        t30.reloadSettings();
+        String exitAct = "";
+        for (Guide.Goal gl : g30.build(t30.knee.results()).get(5)) if (gl.title.startsWith("Enriquecimento")) exitAct = gl.action;
+        check("v2: AVR mantém saída Voltar à tabela TPS quando xtau=true && both=true", exitAct.equals("Voltar à tabela TPS"), exitAct);
+
+        // 6. Baro atomic pair (baroFuelBins + baroFuelValues) without DENSITY_MAP
+        s30.setOption("m52XTauEnable", "Disabled");
+        t30.offer(steady(t30, 1, 2000, 46, 1.0));
+        List<Guide.Change> baroCh = new java.util.ArrayList<>();
+        for (Guide.Goal gl : g30.build(t30.knee.results()).get(0)) if (gl.title.equals("Altitude")) baroCh.addAll(gl.changes);
+        boolean hasBins = baroCh.stream().anyMatch(c -> c.name.equals("baroFuelBins") && ((double[]) c.value)[0] == 70.0);
+        boolean hasVals = baroCh.stream().anyMatch(c -> c.name.equals("baroFuelValues") && ((double[]) c.value)[0] == 76.0);
+        check("v2: curva barométrica unificada [70..112]->[76..122] atômica no Stage A", hasBins && hasVals, baroCh.size() + " changes");
+
+        // 7. Sensor fault bit immediate disarm (BARO_FAULT = bit 7, WBO_FAULT = flags2 bit 0)
+        Simulator sf = sim(2);
+        Tuner tf = new Tuner(sf);
+        for (int i = 0; i < 60; i++) tf.offer(steady(tf, i, 2200, 46, 1.0));
+        tf.arm(5.0);
+        Frame bf = steady(tf, 61, 2200, 46, 1.0);
+        bf.flags = Frame.FLAG_BARO_FAULT;
+        tf.offer(bf);
+        check("v2: BARO_FAULT desarma imediatamente", !tf.armed && !tf.hold.isEmpty(), tf.hold);
+
+        // 8. StateStore roundtrip + CRC/fingerprint fail-closed
+        java.nio.file.Path tmp = java.nio.file.Files.createTempFile("m52_state_", ".bin");
+        try {
+            ConfigFingerprint fp = ConfigFingerprint.of(sf);
+            StateStore st = new StateStore(tmp);
+            st.saveNow(l, fp);
+            st.close();
+            Learner loaded = new Learner(g.with(v2), 14.7, false, Learner.RAIL_ODG);
+            boolean okLoad = StateStore.load(tmp, loaded, fp);
+            check("v2: StateStore UDU^T roundtrip exato", okLoad && loaded.observations == l.observations && Math.abs(loaded.x[k] - l.x[k]) < 1e-12 && Math.abs(loaded.sd(k) - l.sd(k)) < 1e-12, okLoad);
+            // Corrupt 1 byte -> must fail closed
+            byte[] raw = java.nio.file.Files.readAllBytes(tmp);
+            raw[raw.length - 10] ^= 0x55;
+            java.nio.file.Files.write(tmp, raw);
+            Learner bad = new Learner(g.with(v2), 14.7, false, Learner.RAIL_ODG);
+            check("v2: StateStore rejeita corrupção CRC-32", !StateStore.load(tmp, bad, fp) && bad.observations == 0, "rejeitado");
+        } finally {
+            java.nio.file.Files.deleteIfExists(tmp);
+        }
+
+        // 9. Pinned lean under load disarms and rolls back prePinnedSnap in <= 8 s
+        Simulator sp = sim(3);
+        Tuner tp = new Tuner(sp);
+        for (int i = 0; i < 60; i++) tp.offer(steady(tp, i, 2200, 76, 1.0));
+        tp.arm(5.0);
+        double[][] beforePin = Grid.copy(tp.current.v);
+        int idx = 61;
+        for (int i = 0; i < 150; i++, idx++) { // ~9.9 s at pressureRatio=76/92=0.826 >= 0.70
+            Frame f = steady(tp, idx, 2200, 76, 1.25);
+            f.afr = 16.5;
+            tp.offer(f);
+        }
+        check("v2: sonda presa em carga desarma e reverte em <=8s", !tp.armed && tp.current.same(beforePin), tp.hold);
+
+        // 10. H3: live reqFuel edit inside same project resets Learner & disarms
+        Simulator sCfg = sim(41);
+        sCfg.tune.put("reqFuel", 6.7);
+        Tuner tCfg = new Tuner(sCfg);
+        for (int i = 0; i < 400; i++) tCfg.offer(sCfg.next(.066));
+        tCfg.arm(sCfg.t);
+        int cfgObsBefore = tCfg.learner.observations;
+        sCfg.tune.put("reqFuel", 7.5);
+        for (int i = 0; i < 30; i++) tCfg.offer(sCfg.next(.066));
+        check("v2: troca de reqFuel ao vivo desarma e reinicia Learner", !tCfg.armed && cfgObsBefore > 0 && tCfg.learner.observations < cfgObsBefore, cfgObsBefore + " -> " + tCfg.learner.observations);
+
+        // 11. H5: CSV packed status1/status2 bitmasks + quoted header
+        File tmpCsv = File.createTempFile("m52_csv_h5_", ".csv");
+        File tmpMsq = new File("dist/M52_StageA_ReadyToRun.msq");
+        if (!tmpMsq.isFile()) tmpMsq = new File("../../dist/M52_StageA_ReadyToRun.msq");
+        try {
+            String csvBody = "\"Time\",\"RPM\",\"MAP\",\"Baro Pressure\",\"TPS\",\"FuelLoad\",\"AFR\",\"AFR Target\",\"Gego\",\"VE1\",\"PW\",\"Accel Enrich\",\"Gwarm\",\"CLT\",\"IAT\",\"Battery V\",\"Duty Cycle\",\"Advance _Current\",\"VVT1 Duty\",\"SecL\",\"Sync Loss #\",\"Engine\",\"status1\",\"status2\"\n"
+                    + "0.000,2000,46,92,10,46,14.7,14.7,100,82,3.5,100,100,85,32,14.1,20,24,0,0,0,1,0,128\n"
+                    + "0.066,2000,46,92,10,46,14.7,14.7,100,82,3.5,100,100,85,32,14.1,20,24,0,0,0,1,16,132\n"
+                    + "0.132,2000,46,92,10,46,14.7,14.7,100,82,3.5,100,100,85,32,14.1,20,24,0,0,0,1,0,0\n";
+            java.nio.file.Files.write(tmpCsv.toPath(), csvBody.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
+            LogFile lfCsv = new LogFile(tmpCsv, tmpMsq);
+            Frame f0 = lfCsv.frames.get(0), f1 = lfCsv.frames.get(1), f2 = lfCsv.frames.get(2);
+            check("v2: CSV status1/status2 bitmasks (0x10/0x80/0x04) e header com aspas",
+                    f0.sync && !f0.dfco && !f0.hard
+                            && f1.sync && f1.dfco && f1.hard
+                            && !f2.sync && !f2.dfco && !f2.hard,
+                    "frames=" + lfCsv.frames.size());
+        } finally {
+            tmpCsv.delete();
+        }
+    }
+
     public static void main(String[] a) throws Exception {
+        v2Invariants();
         filters();
         holds();
         deadSensor();

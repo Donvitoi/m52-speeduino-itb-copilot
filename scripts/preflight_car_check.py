@@ -80,6 +80,7 @@ RELEASE_MANIFEST_FILES: Tuple[str, ...] = (
     "dist/speeduino_m52_adv.ini",
     "dist/veal_m52_preset.json",
     "patches/speeduino_202501.7_m52_v3.patch",
+    "tunerstudio/M52-CoPilot.jar",
 )
 
 ALLOWLISTED_IDENTIFIERS = frozenset(
@@ -693,6 +694,13 @@ def check_hard_gates_1_to_4(
         warnings.append("Gate 4 (simavr) pulado (release_ready=False).")
     else:
         gate_cmds.append(("gate4", [py, str(root / "scripts/gates/gate4_simavr_cycles.py")]))
+
+    gate5 = root / "scripts/gates/gate5_copilot_jar.py"
+    if gate5.is_file():
+        gate_cmds.append(("gate5", [py, str(gate5)]))
+    gate6 = root / "scripts/gates/gate6_stm32_rev3.py"
+    if gate6.is_file():
+        gate_cmds.append(("gate6", [py, str(gate6), "--target", "avr"]))
 
     for name, cmd in gate_cmds:
         res = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True)

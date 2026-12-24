@@ -6,7 +6,7 @@ import javax.swing.JComponent;
 
 /** Entry point TunerStudio loads. Tools → M52 Co-Pilot. */
 public final class CoPilotPlugin implements ApplicationPlugin {
-    static final String VERSION = "1.0.0";
+    static final String VERSION = "2.0.0";
     private Cockpit screen;
     private TsEcu ecu;
     private Session live;
@@ -40,7 +40,10 @@ public final class CoPilotPlugin implements ApplicationPlugin {
                 if (live != null) live.stop();
                 live = null;
                 ecu = new TsEcu(access);
-                live = new Session(Session.Kind.LIVE, ecu);
+                java.nio.file.Path storePath = java.awt.GraphicsEnvironment.isHeadless() || Boolean.getBoolean("m52copilot.noPersist")
+                        ? null
+                        : StateStore.defaultPath(ConfigFingerprint.of(ecu));
+                live = new Session(Session.Kind.LIVE, ecu, storePath);
                 live.start();
             }
             ecu.connect(live::feed);

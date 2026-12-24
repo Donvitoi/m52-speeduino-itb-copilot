@@ -1,14 +1,14 @@
 package m52copilot;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.Consumer;
 
 /**
- * Owns one {@link Tuner} on a single worker thread. The screen only reads immutable snapshots and posts commands, so a slow TunerStudio
- * call can never freeze or deadlock the user interface.
+ * Owns one {@link Tuner} on a single worker thread. The screen only reads immutable snapshots and posts commands, so a
+ * slow TunerStudio call can never freeze or deadlock the Swing EDT. {@link #stop()} never calls {@code thread.join()}.
  */
 final class Session {
     enum Kind { LIVE, PRACTICE, LOG }
@@ -17,6 +17,8 @@ final class Session {
     static final class View {
         Kind kind;
         String source = "", hold = "", reason = "", task = "";
+        FirmwareCaps caps = FirmwareCaps.V3_0_AVR;
+        String fingerprint = "";
         Frame frame;
         double[] rpm, load, now, base, wanted, need, sd, seconds, lean;
         boolean[] settled;
@@ -24,16 +26,16 @@ final class Session {
         boolean armed, live, verified, proven, learning, itb, connected, track, finished, revert;
         int writes, pending, limit, edited, next = -1, spike = -1, reboots, phase;
         double stoich, rate, minutes, steady, played;
-        int stabs;                          // quick pedal openings measured with the present transient settings
+        int stabs;
         boolean replay;
-        Pedal pedal = Pedal.LINEAR;         // turns the TPS the ECU reports into real pedal travel
+        Pedal pedal = Pedal.LINEAR;
         double[][] trail = {};
         SwitchFinder.Result[] knee;
         List<List<Guide.Goal>> goals;
         List<Tuner.Event> events;
         int[][] progress;
 
-        /** The real engine is turning as far as the last record tells: settings must not be changed. Losing the link does not stop it. */
+        /** The real engine is turning as far as the last record tells: settings must not be changed. */
         boolean turning() { return kind == Kind.LIVE && frame != null && frame.rpm > 0; }
     }
 
@@ -43,7 +45,7 @@ final class Session {
     volatile View view;
     volatile Consumer<String> voice = s -> { };
     volatile double speed = 6;
-    volatile int focus = -1;                // phase on screen; the virtual driver practises what it asks for
+    volatile int focus = -1;
     volatile boolean paused;
 
     private final ConcurrentLinkedQueue<Frame> frames = new ConcurrentLinkedQueue<>();
@@ -51,22 +53,43 @@ final class Session {
     private final Simulator sim;
     private final LogFile log;
     private final ArrayList<double[]> trail = new ArrayList<>();
-    private volatile boolean stop, asleep;
+    private final StateStore stateStore;
+    private final Path persistDir;
+    private ConfigFingerprint storeFp;
+    private volatile boolean stop, asleep, disarmRequested;
+    private volatile String disarmReason = "Acerto desligado.";
     private long lastFrame, slow, watch;
     private double rate, steady;
-    private int count, position;
+    private int count, position, lastPersistedObs;
     private SwitchFinder.Result[] knee;
     private List<List<Guide.Goal>> goals;
     private List<Object[]> undoSettings = new ArrayList<>();
     private final Thread thread;
 
     Session(Kind kind, Ecu ecu) throws Exception {
+        this(kind, ecu, null);
+    }
+
+    Session(Kind kind, Ecu ecu, Path persistFile) throws Exception {
         this.kind = kind;
         tuner = new Tuner(ecu);
         guide = new Guide(tuner);
         sim = ecu instanceof Simulator ? (Simulator) ecu : null;
         log = ecu instanceof LogFile ? (LogFile) ecu : null;
         tuner.trackMode = kind == Kind.PRACTICE;
+        if (persistFile != null && tuner.fingerprint != null) {
+            persistDir = persistFile.getParent();
+            storeFp = tuner.fingerprint;
+            if (StateStore.load(persistFile, tuner.learner, tuner.fingerprint)) {
+                tuner.event(0, Tuner.Level.INFO, "Sessão anterior restaurada (" + tuner.learner.observations + " trechos).");
+            }
+            stateStore = new StateStore(persistFile);
+        } else {
+            persistDir = null;
+            storeFp = null;
+            stateStore = null;
+        }
+        lastPersistedObs = tuner.learner.observations;
         slowWork();
         publish();
         thread = new Thread(this::loop, "m52-copilot");
@@ -75,17 +98,34 @@ final class Session {
 
     void start() { thread.start(); }
 
-    void stop() { stop = true; }
+    /** Non-blocking shutdown: safe to call on the Swing EDT (never calls thread.join()). */
+    void stop() {
+        stop = true;
+        disarmRequested = true;
+        if (stateStore != null) stateStore.close();
+        thread.interrupt();
+    }
+
+    /** Instant kill-switch callable from SPACE keybinding on Swing EDT; cancels queued EDT writes immediately. */
+    void disarmNow(String why) {
+        tuner.ecu.cancelPending();
+        disarmReason = why;
+        disarmRequested = true;
+    }
 
     /** Window closed: stop acting, keep what was learnt for when it opens again. */
     void sleep() {
-        post("Fechar", () -> { if (tuner.armed) tuner.disarm(now(), "Janela fechada: acerto desligado."); });
+        tuner.ecu.cancelPending();
+        disarmReason = "Janela fechada: acerto desligado.";
+        disarmRequested = true;
         asleep = true;
     }
 
     void wake() {
         frames.clear();
+        disarmRequested = false;
         asleep = false;
+        post("Conferir configuração", () -> tuner.reloadSettings());
     }
 
     void feed(Frame f) { if (!asleep && frames.size() < 400) frames.add(f); }
@@ -109,7 +149,9 @@ final class Session {
 
     /** Settings only change with the engine stopped. Silence on the line proves nothing: the last record must say 0 RPM. */
     private void parked() {
-        if (kind == Kind.LIVE && (tuner.last == null ? tuner.ecu.online() : tuner.last.rpm > 0)) throw new IllegalStateException("desligue o motor e deixe só a chave ligada.");
+        if (kind == Kind.LIVE && (tuner.last == null ? tuner.ecu.online() : tuner.last.rpm > 0)) {
+            throw new IllegalStateException("desligue o motor e deixe só a chave ligada.");
+        }
     }
 
     /** Writes reviewed settings as one step: afterwards either all of them are in the tune or none is. */
@@ -118,13 +160,17 @@ final class Session {
             parked();
             List<Object[]> next = new ArrayList<>();
             for (Guide.Change c : changes) {
-                if (kind == Kind.LIVE && c.value instanceof double[][] && !tuner.proven) throw new IllegalStateException("ligue o motor uma vez antes, para eu conferir a tabela com a ECU.");
+                if (kind == Kind.LIVE && c.value instanceof double[][] && !tuner.proven) {
+                    throw new IllegalStateException("ligue o motor uma vez antes, para eu conferir a tabela com a ECU.");
+                }
                 next.add(new Object[] {c.name, c.value});
             }
             if (tuner.armed) tuner.disarm(now(), "Ajustes novos: acerto desligado.");
             boolean linked = kind != Kind.LIVE || tuner.ecu.online();
             swap(next);
-            tuner.event(now(), Tuner.Level.INFO, title + ": " + changes.size() + (linked ? " ajuste(s) na RAM. Confira no TunerStudio e faça Burn parado." : " ajuste(s) no tune aberto. A ECU não está conectada: envie o tune ao conectar."));
+            tuner.event(now(), Tuner.Level.INFO, title + ": " + changes.size() + (linked
+                    ? " ajuste(s) na RAM. Confira no TunerStudio e faça Burn parado."
+                    : " ajuste(s) no tune aberto. A ECU não está conectada: envie o tune ao conectar."));
         });
     }
 
@@ -138,12 +184,11 @@ final class Session {
         });
     }
 
-    /** Puts {name, value} pairs into the tune. If one is refused or does not stick, everything goes back and the caller gets the reason. */
     private void swap(List<Object[]> next) throws Exception {
         Ecu e = tuner.ecu;
         List<Object[]> old = new ArrayList<>(), before = undoSettings;
         for (Object[] o : next) old.add(0, new Object[] {o[0], get(e, (String) o[0], o[1])});
-        undoSettings = old;                 // from the first write on there is something to put back, whatever happens next
+        undoSettings = old;
         boolean linked = kind == Kind.LIVE && e.online();
         String why;
         try {
@@ -157,6 +202,7 @@ final class Session {
             });
             why = differ(e, next);
             if (why.isEmpty()) {
+                tuner.reloadSettings(false);
                 if (linked) watch = System.nanoTime() + 4_000_000_000L;
                 return;
             }
@@ -190,7 +236,6 @@ final class Session {
         else e.setOption(name, (String) o[1]);
     }
 
-    /** Puts back whatever can be put back; what remains different is found by reading, not assumed. */
     private static void restore(Ecu e, List<Object[]> old) {
         for (Object[] o : old) try {
             put(e, o);
@@ -199,7 +244,6 @@ final class Session {
         }
     }
 
-    /** Names whose value in the tune is still not the wanted one after giving TunerStudio a second to digest it. */
     private static String differ(Ecu e, List<Object[]> want) {
         StringBuilder bad = new StringBuilder();
         for (int i = 0; i < 25; i++) {
@@ -241,44 +285,40 @@ final class Session {
     }
 
     /**
-     * Adds what a recorded drive showed to this session. Observations are absolute, so the log may have been driven on another VE table, but
-     * not with another fuel equation, and in hybrid load not with other switch or pedal curves: there the rows would mean something else.
+     * Merges a recorded drive into this session using unified {@link ConfigFingerprint} compatibility checks
+     * and explicit dual-domain telemetry pedal conversion.
      */
     void learnFrom(Ecu file, List<Frame> frames, String name) {
         post("Usar log", () -> {
-            Ecu ecu = tuner.ecu;
-            Pedal mine = tuner.knee.pedal, theirs = Pedal.of(file);
-            tuner.knee.pedal = theirs;
-            for (Frame f : frames) tuner.knee.offer(f);         // the manifold does not care about the tune
-            tuner.knee.pedal = mine;
-            String why = "";
-            for (String k : new String[] {"reqFuel", "injOpen", "divider"}) if (file.has(k) && ecu.has(k) && Math.abs(file.scalar(k) - ecu.scalar(k)) > .001) why = k;
-            for (String k : new String[] {"multiplyMAP", "includeAFR", "incorporateAFR", "injLayout"}) if (file.has(k) && ecu.has(k) && !file.option(k).equals(ecu.option(k))) why = k;
+            if (frames == null || frames.isEmpty()) throw new IllegalStateException("log vazio.");
+            ConfigFingerprint mineFp = tuner.fingerprint != null ? tuner.fingerprint : ConfigFingerprint.of(tuner.ecu);
+            ConfigFingerprint fileFp = ConfigFingerprint.of(file);
+            Pedal mineTel = tuner.knee.pedal;
+            Pedal theirTel = Pedal.telemetry(file, file.caps().linearTps());
+            tuner.knee.fresh();
+            tuner.knee.pedal = theirTel;
+            for (Frame f : frames) tuner.knee.offer(f);
+            tuner.knee.fresh();
+            tuner.knee.pedal = mineTel;
+
             double baro = frames.get(frames.size() / 2).baro;
-            if (Math.abs(density(file, baro) / density(ecu, baro) - 1) > .015) why = "correção de altitude";
-            if (tuner.itb) {
-                if (!"Enabled".equals(file.has("m52ItbLoadEnable") ? file.option("m52ItbLoadEnable") : "")) why = "carga em kPa";
-                else for (String k : new String[] {"itbRpmBins", "itbSwitchTps", "itbSwitchLoad"}) if (!Arrays.equals(file.array(k), ecu.array(k))) why = "curva de virada";
-                for (double p = 0; p <= 100; p += .5) if (Math.abs(mine.map(p) - theirs.map(p)) > .3) why = "curva de pedal";
+            String why = mineFp.incompatibilityForLog(fileFp, baro);
+            if (!why.isEmpty()) {
+                throw new IllegalStateException("aproveitei só a virada. A VE dele não serve aqui: foi gravado com outro ajuste (" + why + ").");
             }
-            if (!why.isEmpty()) throw new IllegalStateException("aproveitei só a virada. A VE dele não serve aqui: foi gravado com outro ajuste (" + why + ").");
             int before = tuner.learner.observations;
             double limit = file.has("dutyLim") ? file.scalar("dutyLim") : 100;
             tuner.learner.fresh();
             for (Frame f : frames) {
                 Frame x = f.copy();
-                if (!tuner.itb) x.load = f.map;                 // in kPa the row is the pressure, however the log's own tune chose it
-                x.tps = mine.map(theirs.linear(f.tps));
+                if (!tuner.itb) x.load = f.map;
+                x.tps = mineTel.map(theirTel.linear(f.tps));
                 tuner.learner.offer(x, limit);
             }
             tuner.learner.fresh();
+            if (stateStore != null) stateStore.markDirty(tuner.learner, mineFp);
             tuner.event(now(), Tuner.Level.INFO, (tuner.learner.observations - before) + " trechos do log " + name + " somados ao acerto.");
         });
-    }
-
-    /** Barometric correction the tune applies at this pressure, 1 = none. */
-    private static double density(Ecu e, double baro) throws Exception {
-        return e.has("baroFuelBins") && e.has("baroFuelValues") ? Learner.interp(e.array("baroFuelBins"), e.array("baroFuelValues"), baro) / 100 : 1;
     }
 
     private void loop() {
@@ -287,6 +327,14 @@ final class Session {
             try {
                 Runnable c;
                 while ((c = commands.poll()) != null) c.run();
+                // Always process kill-switch AFTER pending commands so SPACE beats a same-slice "Ligar" click
+                if (disarmRequested) {
+                    disarmRequested = false;
+                    if (tuner.armed) {
+                        tuner.disarm(now(), disarmReason);
+                        publish();
+                    }
+                }
                 if (asleep) {
                     Thread.sleep(100);
                     continue;
@@ -325,11 +373,33 @@ final class Session {
                 }
                 long t = System.nanoTime();
                 if (fresh) lastFrame = t;
+                // Disarm immediately on > 1.5 s live USB silence while armed
+                if (kind == Kind.LIVE && tuner.armed && lastFrame != 0 && t - lastFrame > 1_500_000_000L) {
+                    tuner.segmentBreak(now());
+                    tuner.disarm(now(), "Conexão USB perdida (> 1,5 s): acerto desligado por segurança.");
+                    voice.accept("Conexão perdida. Acerto desligado.");
+                    publish();
+                }
                 if (watch != 0 && !tuner.ecu.online()) {
                     watch = 0;
                     tuner.event(now(), Tuner.Level.STOP, "A conexão caiu logo depois de gravar os ajustes. Antes de dar partida, reconecte e confira se o TunerStudio reenviou o tune inteiro.");
                     publish();
                 } else if (t > watch) watch = 0;
+                if (stateStore != null && tuner.fingerprint != null) {
+                    if (storeFp == null || !tuner.fingerprint.matchesExact(storeFp)) {
+                        Path nextTarget = persistDir != null
+                                ? persistDir.resolve("state_" + tuner.fingerprint.shortId() + ".bin")
+                                : StateStore.defaultPath(tuner.fingerprint);
+                        stateStore.rotateTarget(nextTarget);
+                        storeFp = tuner.fingerprint;
+                        StateStore.load(nextTarget, tuner.learner, tuner.fingerprint);
+                        lastPersistedObs = tuner.learner.observations;
+                    }
+                    if (tuner.learner.observations != lastPersistedObs) {
+                        lastPersistedObs = tuner.learner.observations;
+                        stateStore.markDirty(tuner.learner, tuner.fingerprint);
+                    }
+                }
                 double since = (t - slow) / 1e9;
                 if (fresh || since > 1) {
                     if (since > (log != null ? .3 : 1)) {
@@ -367,7 +437,7 @@ final class Session {
     private void slowWork() {
         try {
             tuner.reloadSettings();
-            if (kind == Kind.LIVE && !tuner.ecu.online()) tuner.refresh(now());     // offline, the tune is still being edited in TunerStudio
+            if (kind == Kind.LIVE && !tuner.ecu.online()) tuner.refresh(now());
         } catch (Exception e) {
             tuner.event(now(), Tuner.Level.WARN, "Não li os ajustes: " + e.getMessage());
         }
@@ -381,6 +451,8 @@ final class Session {
         int n = q.base.size();
         v.kind = kind;
         v.source = q.ecu.label();
+        v.caps = q.caps;
+        v.fingerprint = q.fingerprint == null ? "" : q.fingerprint.shortId();
         v.frame = q.last;
         v.connected = connected();
         v.hold = v.connected ? q.hold : q.ecu.trouble().isEmpty() ? "Sem dados da ECU" : q.ecu.trouble();

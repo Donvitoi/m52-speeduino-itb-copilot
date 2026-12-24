@@ -8,16 +8,23 @@ final class Grid {
     final double[][] v;
 
     Grid(double[] rpm, double[] load, double[][] v) {
-        if (v.length != load.length || v[0].length != rpm.length) throw new IllegalArgumentException("dimensão da tabela");
+        if (v.length != load.length || v.length == 0 || v[0].length != rpm.length || rpm.length < 2 || load.length < 2) {
+            throw new IllegalArgumentException("dimensão da tabela");
+        }
         increasing(rpm, "RPM");
         increasing(load, "carga");
+        for (int j = 0; j < v.length; j++) {
+            if (v[j].length != rpm.length) throw new IllegalArgumentException("dimensão da tabela");
+            for (int i = 0; i < v[j].length; i++) if (!Double.isFinite(v[j][i])) throw new IllegalArgumentException("valor inválido na tabela");
+        }
         this.rpm = rpm.clone();
         this.load = load.clone();
         this.v = copy(v);
     }
 
     private static void increasing(double[] a, String what) {
-        for (int i = 1; i < a.length; i++) if (!(a[i] > a[i - 1])) throw new IllegalArgumentException("eixo de " + what + " não é crescente");
+        if (!Double.isFinite(a[0])) throw new IllegalArgumentException("eixo de " + what + " inválido");
+        for (int i = 1; i < a.length; i++) if (!Double.isFinite(a[i]) || !(a[i] > a[i - 1])) throw new IllegalArgumentException("eixo de " + what + " não é crescente");
     }
 
     static double[][] copy(double[][] a) {
@@ -42,10 +49,14 @@ final class Grid {
         return Math.max(0, Math.min(axis.length - 2, i));
     }
 
-    private static double clamp(double[] axis, double x) { return Math.max(axis[0], Math.min(axis[axis.length - 1], x)); }
+    private static double clamp(double[] axis, double x) {
+        if (!Double.isFinite(x)) return axis[0];
+        return Math.max(axis[0], Math.min(axis[axis.length - 1], x));
+    }
 
     /** Adds the four bilinear weights of (r,l), scaled by k, to a dense basis vector. */
     void basis(double r, double l, double k, double[] out) {
+        if (!Double.isFinite(r) || !Double.isFinite(l) || !Double.isFinite(k)) return;
         r = clamp(rpm, r);
         l = clamp(load, l);
         int i = bin(rpm, r), j = bin(load, l), n = cols();
@@ -64,10 +75,14 @@ final class Grid {
         return (v[j][i] * (1 - u) + v[j][i + 1] * u) * (1 - w) + (v[j + 1][i] * (1 - u) + v[j + 1][i + 1] * u) * w;
     }
 
-    /** Exact Speeduino lookup (Q8 position, rounded corner products), used to prove we read the same table the ECU runs. */
+    /** Exact Speeduino lookup (Q8 position, rounded corner products), guarded against zero-width rounded bins. */
     int q8(double r, double l) {
+        if (!Double.isFinite(r) || !Double.isFinite(l)) return -1;
         int x = (int) clamp(rpm, Math.round(r)), y = (int) clamp(load, Math.round(l)), i = bin(rpm, x), j = bin(load, y);
-        int p = (int) ((x - (int) rpm[i]) * 256L / (int) (rpm[i + 1] - rpm[i])), q = (int) ((y - (int) load[j]) * 256L / (int) (load[j + 1] - load[j]));
+        int dx = (int) Math.round(rpm[i + 1]) - (int) Math.round(rpm[i]);
+        int dy = (int) Math.round(load[j + 1]) - (int) Math.round(load[j]);
+        int p = dx <= 0 ? 0 : Math.max(0, Math.min(256, (int) ((x - (int) Math.round(rpm[i])) * 256L / dx)));
+        int q = dy <= 0 ? 0 : Math.max(0, Math.min(256, (int) ((y - (int) Math.round(load[j])) * 256L / dy)));
         int a = (int) v[j + 1][i], b = (int) v[j + 1][i + 1], c = (int) v[j][i], d = (int) v[j][i + 1];
         if (a == b && a == c && a == d) return a;
         return (a * mul(256 - p, q) + b * mul(p, q) + c * mul(256 - p, 256 - q) + d * mul(p, 256 - q)) >> 8;
