@@ -16,7 +16,7 @@ final class Session {
     /** Everything the screen draws. Never modified after publication. */
     static final class View {
         Kind kind;
-        String source = "", hold = "", reason = "", task = "";
+        String source = "", hold = "", reason = "", task = "", logPath = "";
         FirmwareCaps caps = FirmwareCaps.V3_0_AVR;
         String fingerprint = "";
         Frame frame;
@@ -24,7 +24,7 @@ final class Session {
         boolean[] settled;
         int[] region;
         boolean armed, live, verified, proven, learning, itb, connected, track, finished, revert;
-        int writes, pending, limit, edited, next = -1, spike = -1, reboots, phase;
+        int writes, pending, limit, edited, next = -1, spike = -1, reboots, phase, proveHave, proveNeed;
         double stoich, rate, minutes, steady, played;
         int stabs;
         boolean replay;
@@ -58,7 +58,8 @@ final class Session {
     private ConfigFingerprint storeFp;
     private volatile boolean stop, asleep, disarmRequested;
     private volatile String disarmReason = "Acerto desligado.";
-    private long lastFrame, slow, watch;
+    private long lastFrame, slow, watch, lastStatLog;
+    private boolean statLogged;
     private double rate, steady;
     private int count, position, lastPersistedObs;
     private SwitchFinder.Result[] knee;
@@ -80,18 +81,28 @@ final class Session {
         if (persistFile != null && tuner.fingerprint != null) {
             persistDir = persistFile.getParent();
             storeFp = tuner.fingerprint;
+            stateStore = new StateStore(persistFile);
+            tuner.logSink = stateStore::appendLog;
+            stateStore.appendLog(String.format(java.util.Locale.US,
+                    "[START] M52-CoPilot v%s | kind=%s | src=%s | fw=%s | fp=%s | itb=%s | Java %s | %s",
+                    OfflineRunner.VERSION, kind, ecu.label(), tuner.caps.token, tuner.fingerprint.shortId(), tuner.itb,
+                    System.getProperty("java.version"), System.getProperty("os.name")));
             if (StateStore.load(persistFile, tuner.learner, tuner.fingerprint)) {
                 tuner.event(0, Tuner.Level.INFO, "Sessão anterior restaurada (" + tuner.learner.observations + " trechos).");
             }
-            stateStore = new StateStore(persistFile);
         } else {
             persistDir = null;
             storeFp = null;
             stateStore = null;
         }
         lastPersistedObs = tuner.learner.observations;
-        slowWork();
-        publish();
+        try {
+            slowWork();
+            publish();
+        } catch (RuntimeException e) {
+            if (stateStore != null) stateStore.close();
+            throw e;
+        }
         thread = new Thread(this::loop, "m52-copilot");
         thread.setDaemon(true);
     }
@@ -102,7 +113,12 @@ final class Session {
     void stop() {
         stop = true;
         disarmRequested = true;
-        if (stateStore != null) stateStore.close();
+        if (stateStore != null) {
+            stateStore.appendLog(String.format(java.util.Locale.US,
+                    "[STOP] t=%.1fs obs=%d writes=%d maxClt=%.0f",
+                    now(), tuner.learner.observations, tuner.writes, tuner.maxClt));
+            stateStore.close();
+        }
         thread.interrupt();
     }
 
@@ -387,17 +403,32 @@ final class Session {
                 } else if (t > watch) watch = 0;
                 if (stateStore != null && tuner.fingerprint != null) {
                     if (storeFp == null || !tuner.fingerprint.matchesExact(storeFp)) {
+                        String oldFp = storeFp == null ? "none" : storeFp.shortId();
                         Path nextTarget = persistDir != null
                                 ? persistDir.resolve("state_" + tuner.fingerprint.shortId() + ".bin")
                                 : StateStore.defaultPath(tuner.fingerprint);
                         stateStore.rotateTarget(nextTarget);
                         storeFp = tuner.fingerprint;
+                        stateStore.appendLog(String.format(java.util.Locale.US,
+                                "[ROTATE] t=%.1fs fp=%s->%s itb=%s",
+                                now(), oldFp, storeFp.shortId(), tuner.itb));
                         StateStore.load(nextTarget, tuner.learner, tuner.fingerprint);
                         lastPersistedObs = tuner.learner.observations;
                     }
                     if (tuner.learner.observations != lastPersistedObs) {
                         lastPersistedObs = tuner.learner.observations;
                         stateStore.markDirty(tuner.learner, tuner.fingerprint);
+                    }
+                    Frame lf = tuner.last;
+                    if (kind == Kind.LIVE && connected() && lf != null && (!statLogged || t - lastStatLog >= 60_000_000_000L)) {
+                        statLogged = true;
+                        lastStatLog = t;
+                        stateStore.appendLog(String.format(java.util.Locale.US,
+                                "[STAT] t=%.1fs armed=%s live=%s verified=%s proven=%s(%d/%d) obs=%d writes=%d clt=%.0f(max=%.0f) afr=%.2f hold=%s reason=%s",
+                                now(), tuner.armed, tuner.live(), tuner.verified, tuner.proven, tuner.proveHave(), tuner.proveNeed(),
+                                tuner.learner.observations, tuner.writes, lf.clt, tuner.maxClt,
+                                lf.afr, tuner.hold.isEmpty() ? "OK" : tuner.hold,
+                                tuner.learner.reason.isEmpty() ? "LEARNING" : tuner.learner.reason));
                     }
                 }
                 double since = (t - slow) / 1e9;
@@ -465,6 +496,9 @@ final class Session {
         v.live = q.live() && v.connected;
         v.verified = q.verified;
         v.proven = q.proven;
+        v.proveHave = q.proveHave();
+        v.proveNeed = q.proveNeed();
+        v.logPath = stateStore != null && stateStore.logFile() != null ? stateStore.logFile().toString() : "";
         v.itb = q.itb;
         v.track = q.trackMode;
         v.rpm = q.base.rpm;

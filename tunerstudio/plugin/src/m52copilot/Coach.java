@@ -42,10 +42,21 @@ final class Coach {
         if (!v.connected || f == null) return say(CALM, "Sem dados da ECU", "Conecte pelo TunerStudio. Sem o carro por perto, toque em Treinar ou Abrir log.");
         if (f.clt >= 103) return say(STOP, "Temperatura crítica: " + Math.round(f.clt) + " °C", "Ar quente funciona e sem vapor: aqueça cabine no máx. a 1.500 RPM. Com vapor ou ≥106 °C, pare e desligue.");
         if (!f.running()) return say(CALM, "Motor parado", "Hora de conferir sensores e aplicar ajustes. Dê partida para eu começar a medir.");
-        if (f.clt >= 100) return say(STOP, "Deixe esfriar", "Água a " + Math.round(f.clt) + " °C. Parei de aprender até baixar.");
-        if (!v.proven && v.verified) return say(CALM, "Conferindo a tabela", "A VE bate. Varie um pouco giro e carga para eu ter certeza de que leio a tabela do jeito certo.");
-        if (!v.verified) return say(WARN, v.hold.isEmpty() ? "Conferindo a tabela" : v.hold, "Só gravo quando a VE que a ECU usa bate com a do TunerStudio.");
-        if (!v.hold.isEmpty()) return say(WARN, v.hold, "Volto sozinho quando normalizar.");
+        if (f.clt >= 100) return say(STOP, "PAUSADO: Água a " + Math.round(f.clt) + " °C", "Aprendizado e gravação congelados até baixar de 100 °C (< 98 °C após 103 °C).");
+        if (!v.hold.isEmpty()) {
+            if (v.hold.startsWith("Conferindo a tabela: varie")) return say(CALM, "Conferindo tabela (" + v.proveHave + "/" + v.proveNeed + ")", "A VE bate. Dê leves aceleradas ou saia andando para confirmar a orientação.");
+            if (v.hold.startsWith("Sonda presa")) {
+                String rail = String.format(Tuner.BR, "%.2f", v.caps.railLambda());
+                String hint = v.caps.canWideband ? "Confira a sonda CAN ou falta real de combustível." : "Confira a calibração ODG (0,2–4,8 V = 8,6–17,3 AFR) ou falta real de combustível.";
+                return say(STOP, "DESARMADO: Sonda > " + rail + " λ", hint);
+            }
+            if (v.hold.startsWith("Sonda parada")) return say(STOP, "DESARMADO: Sonda parada", "A leitura não varia com o motor mexendo. Confira sensor, chicote e alimentação.");
+            if (v.hold.startsWith("Falha de sensor")) return say(STOP, "DESARMADO: " + v.hold, "Confira sensores TPS/BARO/WBO no TunerStudio antes de religar.");
+            if (!v.verified) return say(WARN, v.hold, "Só gravo quando a VE que a ECU usa bate com a do TunerStudio.");
+            return say(WARN, "PAUSADO: " + v.hold, "Volto sozinho quando normalizar.");
+        }
+        if (!v.proven && v.verified) return say(CALM, "Conferindo tabela (" + v.proveHave + "/" + v.proveNeed + ")", "A VE bate. Dê leves aceleradas ou saia andando para confirmar a orientação.");
+        if (!v.verified) return say(WARN, "Conferindo a tabela", "Só gravo quando a VE que a ECU usa bate com a do TunerStudio.");
         if (f.clt < 75) return say(CALM, "Aquecendo: " + Math.round(f.clt) + " °C", "Começo a medir a VE a 75 °C. Dirija leve.");
         if (!v.armed && (phase == 0 || phase == 3) && v.kind == Session.Kind.LIVE) return say(GO, "Pronto para acertar", "Toque em Ligar acerto. Por enquanto eu só meço: nada muda na ECU.");
         if (phase == 1 && !v.itb) for (int i = 0; i < 5; i++) {

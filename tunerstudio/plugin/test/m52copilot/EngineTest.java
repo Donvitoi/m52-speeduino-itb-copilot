@@ -1055,6 +1055,65 @@ public final class EngineTest {
         } finally {
             tmpCsv.delete();
         }
+
+        // 12. v2.1: Automatic async session log (StateStore.appendLog + Tuner.logSink)
+        java.nio.file.Path logDir = java.nio.file.Files.createTempDirectory("m52_log_test_");
+        try {
+            java.nio.file.Path stateFile = logDir.resolve("state_test.bin");
+            StateStore stLog = new StateStore(stateFile);
+            Simulator sLog = sim(7);
+            Tuner tLog = new Tuner(sLog);
+            tLog.logSink = stLog::appendLog;
+            for (int i = 0; i < 400; i++) tLog.offer(sLog.next(.066));
+            tLog.arm(sLog.t);
+            for (int i = 0; i < 600; i++) tLog.offer(sLog.next(.066));
+            stLog.flushLogsNow();
+            stLog.close();
+            java.nio.file.Path logOut = stLog.logFile();
+            String logTxt = java.nio.file.Files.isRegularFile(logOut)
+                    ? new String(java.nio.file.Files.readAllBytes(logOut), java.nio.charset.StandardCharsets.UTF_8)
+                    : "";
+            check("v2.1: copilot_session.log gravado assincronamente com [INFO] e [WRITE]",
+                    logTxt.contains("[INFO]") && logTxt.contains("[WRITE]") && logTxt.contains("cells="),
+                    "len=" + logTxt.length());
+        } finally {
+            try (java.util.stream.Stream<java.nio.file.Path> walk = java.nio.file.Files.walk(logDir)) {
+                walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                    try { java.nio.file.Files.deleteIfExists(p); } catch (Exception ignored) { }
+                });
+            }
+        }
+
+        // 13. v2.1: Coach explicit pause/disarm banners AND never mask safety holds behind orientation
+        Session.View vHot = new Session.View();
+        vHot.kind = Session.Kind.LIVE;
+        vHot.connected = true;
+        vHot.frame = steady(tf, 10, 2000, 46, 1.0);
+        vHot.frame.clt = 101;
+        Coach cHot = Coach.of(vHot, 3);
+        vHot.frame.clt = 88;
+        vHot.verified = true;
+        vHot.proven = false;
+        vHot.proveHave = 4;
+        vHot.proveNeed = 10;
+        vHot.hold = "Conferindo a tabela: varie um pouco o giro";
+        Coach cProv = Coach.of(vHot, 3);
+        // P1 regression: verified && !proven MUST NOT mask overheat hysteresis or sensor/O2 faults!
+        vHot.frame.clt = 99;
+        vHot.hold = "Água a 99 °C: aprendizado em pausa";
+        Coach cHyst = Coach.of(vHot, 3);
+        vHot.frame.clt = 88;
+        vHot.hold = "Falha de sensor na ECU";
+        Coach cSens = Coach.of(vHot, 3);
+        vHot.hold = "Sonda presa no limite pobre";
+        Coach cPin = Coach.of(vHot, 3);
+        check("v2.1: Coach exibe banners claros e nunca mascara falhas durante conferência",
+                cHot.head.contains("PAUSADO") && cHot.head.contains("101")
+                        && cProv.head.contains("4/10")
+                        && cHyst.head.contains("99 °C") && !cHyst.head.contains("Conferindo")
+                        && cSens.head.contains("DESARMADO") && !cSens.head.contains("Conferindo")
+                        && cPin.head.contains("DESARMADO") && cPin.head.contains("1,10") && cPin.sub.contains("8,6–17,3"),
+                cHot.head + " | " + cProv.head + " | " + cHyst.head + " | " + cSens.head + " | " + cPin.head);
     }
 
     public static void main(String[] a) throws Exception {

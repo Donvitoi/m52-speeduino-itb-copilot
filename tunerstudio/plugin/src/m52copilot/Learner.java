@@ -17,7 +17,7 @@ final class Learner {
     static final double RAIL_ODG = 1.10;        // 16.17 AFR @ 14.7 — 3 LSBs below ODG Faixa 1 5 V rail (16.488 AFR)
     static final double RAIL_CAN = 1.17;        // CAN1 LSU 4.9 (> 17.5 AFR rail)
     static final double RAIL = RAIL_ODG;        // default analog ODG threshold
-    static final double PRIOR = .14, HOLD = .35;
+    static final double PRIOR = .14, HOLD = .25;
     private static final double MIN_D = 1e-8;
     private static final double TOBIT_MIN_SD = 0.05;
     private static final double HUBER_K = 3.0;
@@ -286,7 +286,7 @@ final class Learner {
         if (rail) censored++;
         if (ev.tps >= 70) opened++;
         base.basis(r, l, 1, sum);
-        if (chunkEnd - chunkStart >= .6) close();
+        if (chunkEnd - chunkStart >= .45) close();
         return true;
     }
 
@@ -334,8 +334,8 @@ final class Learner {
             t0 = Math.min(t0, h.tps);
             t1 = Math.max(t1, h.tps);
         }
-        if (t1 - t0 > 2) return "Pedal mexendo";
-        if (m1 - m0 > 4) return "Carga variando";
+        if (t1 - t0 > 2.5) return "Pedal mexendo";
+        if (m1 - m0 > 5) return "Carga variando";
         if (r1 - r0 > .07 * f.rpm + 40) return "Giro variando";
         return "";
     }
@@ -361,7 +361,7 @@ final class Learner {
     void close() {
         int n = ys.size();
         double span = chunkEnd - chunkStart;
-        if (n >= 4 && span >= .24) {
+        if (n >= 3 && span >= .20) {
             double[] b = new double[sum.length];
             int top = 0;
             for (int i = 0; i < b.length; i++) {

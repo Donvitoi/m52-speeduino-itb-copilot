@@ -506,7 +506,21 @@ public final class HostTest {
                     f.ve1 = k < 24 ? road.get(k).ve1 : 3;       // 60% match: below 85% threshold
                     noisy.add(f);
                 }
-                check("orientação exige 85% e 25 pontos", ecu.orient(noisy) == 0 && ecu.points() >= 25, ecu.orient(noisy) + " / " + ecu.points());
+                check("orientação exige 85% e >=10 pontos", ecu.orient(noisy) == 0 && ecu.points() >= 10 && ecu.orient(road.subList(0, 10)) == 1, ecu.orient(noisy) + " / " + ecu.points());
+                // P1 regression: 2-point RPM jitter (span < 300 RPM & < 10 kPa) must NEVER pass orientation
+                List<Frame> jitter = new ArrayList<>();
+                for (int k = 0; k < 25; k++) {
+                    Frame jf = new Frame();
+                    jf.rpm = (k % 2 == 0) ? 3480 : 3510;
+                    jf.load = 56;
+                    jf.ve1 = g.q8(jf.rpm, jf.load);
+                    jitter.add(jf);
+                }
+                check("orientação rejeita oscilação estreita sem faixa útil", ecu.orient(jitter) == 0, ecu.orient(jitter));
+            } else {
+                // P1 regression: mutating layout (way==2) requires >= 25 points (10 points cannot flip layout)
+                TsEcu freshEcu = new TsEcu(ControllerAccess.getInstance());
+                check("troca de orientação exige >=25 pontos (10 não viram layout)", freshEcu.orient(road.subList(0, 10)) == 0 && freshEcu.layout == 0, freshEcu.orient(road.subList(0, 10)) + " / " + freshEcu.layout);
             }
             edt(p::close);
             h.run = false;

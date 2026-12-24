@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="ISO-8859-1"?>
 <msq xmlns="http://www.msefi.com/:msq">
-<bibliography author="M52B28 ITB Advanced Fork v3 (Catalyst-Safe)" tuneComment="Stage A v2.2 | fwTarget=M52v3.0-AVR | R33 Catalyst-Safe Rev Limiter + Unified Baro + Atomic EGO + M52 Page 15" writeDate="Wed Dec 23 2026"/>
+<bibliography author="M52B28 ITB Advanced Fork v3 (Catalyst-Safe)" tuneComment="Stage A v2.3 | fwTarget=M52v3.0-AVR | R33 Catalyst-Safe Rev Limiter + Unified Baro + Atomic EGO + M52 Page 15" writeDate="Thu Dec 24 2026"/>
 <versionInfo fileFormat="5.0" firmwareInfo="Speeduino+2025.01.7+M52v3" nPages="15" signature="speeduino 202501"/>
 <page number="0" size="128">
   <constant name="SoftLimitMode">"Relative "</constant>

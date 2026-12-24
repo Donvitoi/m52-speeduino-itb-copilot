@@ -4,6 +4,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Consumer;
 
 /**
  * Live session controller: verifies that the table on screen is the one the ECU runs, learns via Bierman UDU^T,
@@ -12,7 +13,7 @@ import java.util.Locale;
  */
 final class Tuner {
     static final double AUTHORITY = .08;        // project rule: +-8 % of VE per accepted base
-    static final double STEP = .03, INTERVAL = 2.0;
+    static final double STEP = .03, INTERVAL = 1.5;
     static final double STUCK_BAND_AFR = 0.11;  // > 0.100 AFR 1-LSB quantization of INI afr channel
     static final double STUCK_LIMIT_S = 4.0;
     static final double PINNED_CRUISE_S = 15.0;
@@ -49,6 +50,11 @@ final class Tuner {
     double maxClt = -99, leanSeconds;
     final List<Event> events = new ArrayList<>();
     int[] changed;                              // times each cell was written in this session
+    Consumer<String> logSink = s -> { };
+
+    int proveHave() { return Math.min(doubt.size(), ecu.points()); }
+
+    int proveNeed() { return ecu.points(); }
 
     private final ArrayDeque<Boolean> match = new ArrayDeque<>();
     private double lastWrite = -99, holdUntil = -99, leanSince = -1, lastCheck = -99, foreignAt = -99;
@@ -157,6 +163,7 @@ final class Tuner {
         if (!events.isEmpty() && events.get(events.size() - 1).text.equals(text) && t - events.get(events.size() - 1).t < 20) return;
         events.add(new Event(t, level, text));
         if (events.size() > 400) events.remove(0);
+        logSink.accept(String.format(Locale.US, "[%s] t=%.1fs %s", level, t, text));
     }
 
     boolean live() { return armed && hold.isEmpty(); }
@@ -355,12 +362,16 @@ final class Tuner {
         else if (match.size() - ok > 3) verified = false;
         if (proven) return;
         Frame p = doubt.isEmpty() ? null : doubt.get(doubt.size() - 1);
-        if (p != null && Math.abs(f.rpm - p.rpm) < 40 && Math.abs(f.load - p.load) < 2) return;
+        if (p != null && Math.abs(f.rpm - p.rpm) < 25 && Math.abs(f.load - p.load) < 1.5) return;
         doubt.add(f);
         if (doubt.size() < ecu.points()) return;
         try {
             int way = ecu.orient(doubt);
-            if (way == 2) restart(read(), f.t);
+            if (way == 2) {
+                if (armed) disarm(f.t, "Orientação da tabela alterada automaticamente. Confira a VE antes de religar.");
+                else event(f.t, Level.WARN, "Orientação da tabela ajustada automaticamente; conferindo VE novamente.");
+                restart(read(), f.t);
+            }
             proven = way == 1 && verified;
             if (way != 0 || doubt.size() > 150) doubt.clear();
         } catch (Exception e) {
@@ -442,7 +453,7 @@ final class Tuner {
         // In Stage A MAP, top rows mix part-throttle and WOT: thirst (post-Huber) keeps WOT safe.
         if (!itb && high && learner.thirst[k] > -1) target = Math.max(target, start * (1 + learner.thirst[k]));
         if (target > now) {
-            boolean uncensoredAdd = sd <= .045 && learner.seconds[k] >= .5;
+            boolean uncensoredAdd = sd <= .045 && learner.seconds[k] >= .35;
             // Tobit-censored lean holes keep sd >= 0.05 by design (never settled/trimmed),
             // yet must still receive bounded fuel additions up to +8% to pull AFR off the rail.
             boolean tobitAdd = learner.lean[k] >= .5 && sd <= .09 && learner.x[k] > .02;
@@ -450,7 +461,7 @@ final class Tuner {
             return Math.max(now, Math.min(top(k), target));
         }
         // Removing fuel needs uncensored proof, tight uncertainty, and at high load explicit track mode.
-        if (!(sd <= .03) || learner.uncensoredSeconds[k] < (learner.visits[k] < 2 ? 4 : 2)) return now;
+        if (!(sd <= .03) || learner.uncensoredSeconds[k] < (learner.visits[k] < 2 ? 2.2 : 1.2)) return now;
         if (high && (!trackMode || !itb && learner.wide[k] < 1)) return now;
         return Math.min(now, Math.max(bottom(k), target));
     }
@@ -473,10 +484,17 @@ final class Tuner {
         }
         if (n == 0) return;
         Grid back = store(v);
-        for (int k = 0; k < base.size(); k++) if (v[k / c][k % c] != current.cell(k)) changed[k]++;
+        StringBuilder diff = new StringBuilder();
+        for (int k = 0; k < base.size(); k++) if (v[k / c][k % c] != current.cell(k)) {
+            changed[k]++;
+            if (diff.length() > 0) diff.append(',');
+            diff.append((int) base.rpm[k % c]).append('/').append((int) base.load[k / c])
+                .append(':').append((int) current.cell(k)).append("->").append((int) v[k / c][k % c]);
+        }
         current = back;
         lastWrite = t;
         writes++;
+        logSink.accept(String.format(Locale.US, "[WRITE] t=%.1fs #%d cells=%d [%s]", t, writes, n, diff));
         // Decouple writePending from verified: do not clear verified=false here so learning stays active.
         match.clear();
         writePendingUntil = t + .6;
