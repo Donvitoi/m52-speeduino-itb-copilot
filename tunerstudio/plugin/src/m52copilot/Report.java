@@ -10,6 +10,7 @@ final class Report {
         if (v == null) return b.append("Sem sessão.\n").toString();
         b.append(String.format(Tuner.BR, "%s · %s · %s · fp:%s · %.1f registros/s · %.1f min · carga em %s%n", v.kind, v.source, v.caps.token, v.fingerprint, v.rate, v.minutes, v.itb ? "% ITB" : "kPa"));
         if (v.kind != Session.Kind.LOG) b.append("Acerto: ").append(v.live ? "gravando" : v.armed ? "em pausa" : "desligado").append(v.hold.isEmpty() ? "" : " (" + v.hold + ")").append(" · ").append(v.reason.isEmpty() ? "aprendendo" : v.reason).append(" · ").append(v.writes).append(" gravações em RAM\n");
+        if (!v.logPath.isEmpty()) b.append("Log automático: ").append(v.logPath).append("\n");
         b.append("\n");
         for (int p = 0; p < Guide.PHASES.length; p++) {
             b.append(p + 1).append(". ").append(Guide.PHASES[p]).append("\n");

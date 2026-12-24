@@ -228,7 +228,19 @@ final class TsEcu implements Ecu, OutputChannelClient {
         return Grid.copy(r);
     }
 
+    private static final int FLIP_POINTS = 25;
+
     @Override public int orient(List<Frame> recent) throws Exception {
+        if (recent == null || recent.size() < points()) return 0;
+        double rMin = Double.POSITIVE_INFINITY, rMax = Double.NEGATIVE_INFINITY;
+        double lMin = Double.POSITIVE_INFINITY, lMax = Double.NEGATIVE_INFINITY;
+        for (Frame f : recent) {
+            if (f.rpm < rMin) rMin = f.rpm;
+            if (f.rpm > rMax) rMax = f.rpm;
+            if (f.load < lMin) lMin = f.load;
+            if (f.load > lMax) lMax = f.load;
+        }
+        if (rMax - rMin < 300 && lMax - lMin < 10) return 0;
         double[][] a = raw("veTable");
         int best = -1, top = 0, second = 0;
         for (int m = 0; m < 4; m++) {
@@ -241,13 +253,14 @@ final class TsEcu implements Ecu, OutputChannelClient {
                 best = m;
             } else second = Math.max(second, ok);
         }
-        if (best < 0 || top < .85 * recent.size() || top - second < .15 * recent.size()) return 0;
+        if (best < 0 || top < .85 * recent.size() || top - second < .20 * recent.size()) return 0;
         if (best == layout) return 1;
+        if (recent.size() < FLIP_POINTS) return 0;
         layout = best;
         return 2;
     }
 
-    @Override public int points() { return 25; }
+    @Override public int points() { return 10; }
 
     @Override public double[][] table(String k) throws Exception { return turn(raw(k), layout, false); }
 

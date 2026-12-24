@@ -10,6 +10,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.time.Instant;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.CRC32;
 
 /**
@@ -21,9 +25,14 @@ final class StateStore {
     private static final byte[] MAGIC = {'M', '5', '2', 'U', 'D', 'U', '2', 0};
     private static final int FORMAT_VERSION = 2;
     private static final long COALESCE_MS = 30_000L;
+    private static final long LOG_ROTATE_BYTES = 2L * 1024L * 1024L;
+    private static final int LOG_QUEUE_MAX = 512;
 
     private final Object ioLock = new Object();
+    private final ConcurrentLinkedQueue<String> logQueue = new ConcurrentLinkedQueue<>();
+    private final AtomicInteger logQueued = new AtomicInteger();
     private volatile Path file;
+    private volatile Path logFile;
     private volatile byte[] pending;
     private volatile long lastSavedMs;
     private volatile boolean stopped;
@@ -31,6 +40,7 @@ final class StateStore {
 
     StateStore(Path file) {
         this.file = file;
+        this.logFile = logPathFor(file);
         this.ioThread = new Thread(this::ioLoop, "m52-io");
         this.ioThread.setDaemon(true);
         this.ioThread.start();
@@ -41,11 +51,30 @@ final class StateStore {
         return dir.resolve("state_" + fp.shortId() + ".bin");
     }
 
+    static Path logPathFor(Path stateFile) {
+        if (stateFile == null) return null;
+        Path parent = stateFile.getParent();
+        return parent != null ? parent.resolve("copilot_session.log") : Paths.get("copilot_session.log");
+    }
+
+    Path logFile() { return logFile; }
+
+    /** Queues one timestamped diagnostic line for async append on {@code m52-io} (never blocks caller/EDT). */
+    void appendLog(String line) {
+        if (stopped || line == null || line.isEmpty() || logFile == null) return;
+        if (logQueued.incrementAndGet() > LOG_QUEUE_MAX) {
+            logQueued.decrementAndGet();
+            return;
+        }
+        logQueue.add(Instant.now().toString() + " " + line.replace('\n', ' ').replace('\r', ' '));
+    }
+
     /** Switches target checkpoint path when the live tune's {@link ConfigFingerprint} changes. */
     void rotateTarget(Path nextFile) {
         synchronized (ioLock) {
             pending = null;
             file = nextFile;
+            logFile = logPathFor(nextFile);
         }
     }
 
@@ -83,12 +112,49 @@ final class StateStore {
                 break;
             }
             long now = System.currentTimeMillis();
+            flushLogs();
             if (pending != null && now - lastSavedMs >= COALESCE_MS) {
                 flushPending();
             }
         }
-        // Final asynchronous flush on shutdown without ever blocking the caller/EDT
+        // Clear any lingering interrupt flag so final NIO writes never fail with ClosedByInterruptException
+        Thread.interrupted();
+        flushLogs();
         flushPending();
+    }
+
+    void flushLogsNow() {
+        flushLogs();
+    }
+
+    private void flushLogs() {
+        synchronized (ioLock) {
+            if (logQueue.isEmpty()) return;
+            StringBuilder sb = new StringBuilder(512);
+            String ln;
+            while ((ln = logQueue.poll()) != null) {
+                logQueued.decrementAndGet();
+                sb.append(ln).append('\n');
+            }
+            if (sb.length() == 0) return;
+            Path target = logFile;
+            if (target == null) return;
+            try {
+                Path parent = target.getParent();
+                if (parent != null) Files.createDirectories(parent);
+                if (Files.isRegularFile(target) && Files.size(target) >= LOG_ROTATE_BYTES) {
+                    Path rotated = target.resolveSibling(target.getFileName().toString() + ".1");
+                    try {
+                        Files.move(target, rotated, StandardCopyOption.REPLACE_EXISTING);
+                    } catch (IOException ignored) {
+                        // best-effort rotation
+                    }
+                }
+                Files.write(target, sb.toString().getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+            } catch (IOException ignored) {
+                // never disturb live ECU loop on disk I/O errors
+            }
+        }
     }
 
     private void flushPending() {

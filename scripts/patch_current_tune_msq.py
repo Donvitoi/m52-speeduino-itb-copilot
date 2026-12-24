@@ -373,7 +373,7 @@ def _strip_msdroid_compat(xml_txt: str) -> str:
 
 def _update_tune_comment(xml_txt: str, stage_b: bool, fw_target: str) -> str:
     token = FW_TOKENS[fw_target]
-    label = "Stage B v2.2 ITB Blended" if stage_b else "Stage A v2.2 ReadyToRun (MAP/SD)"
+    label = "Stage B v2.3 ITB Blended" if stage_b else "Stage A v2.3 ReadyToRun (MAP/SD)"
     comment = f"{label} | fwTarget={token} | R33 Catalyst-Safe"
     pat = re.compile(r'(<bibliography\b[^>]*\btuneComment=")([^"]*)(")', re.S)
     res, n = pat.subn(lambda m: m.group(1) + comment + m.group(3), xml_txt, count=1)
@@ -577,7 +577,7 @@ def generate_stage_a_msqpart(stage_a_xml: str) -> str:
     p14 = "\n".join(grab(k) for k in p14_names)
     out = f"""<?xml version="1.0" encoding="ISO-8859-1"?>
 <msq xmlns="http://www.msefi.com/:msq">
-<bibliography author="M52B28 ITB Advanced Fork v3 (Catalyst-Safe)" tuneComment="Stage A v2.2 | fwTarget=M52v3.0-AVR | R33 Catalyst-Safe Rev Limiter + Unified Baro + Atomic EGO + M52 Page 15" writeDate="Wed Dec 23 2026"/>
+<bibliography author="M52B28 ITB Advanced Fork v3 (Catalyst-Safe)" tuneComment="Stage A v2.3 | fwTarget=M52v3.0-AVR | R33 Catalyst-Safe Rev Limiter + Unified Baro + Atomic EGO + M52 Page 15" writeDate="Thu Dec 24 2026"/>
 <versionInfo fileFormat="5.0" firmwareInfo="Speeduino+2025.01.7+M52v3" nPages="15" signature="speeduino 202501"/>
 <page number="0" size="128">
 {p0}
@@ -629,8 +629,8 @@ def main() -> None:
     out_b = out_dir / "M52_StageB_ITB_Blended.msq"
     out_a.write_text(stage_a, encoding="latin-1")
     out_b.write_text(stage_b, encoding="latin-1")
-    print(f"[OK] Gerado Stage A v2.2 ({args.fw_target}): {out_a}")
-    print(f"[OK] Gerado Stage B v2.2 ({stage_b_target}): {out_b}")
+    print(f"[OK] Gerado Stage A v2.3 ({args.fw_target}): {out_a}")
+    print(f"[OK] Gerado Stage B v2.3 ({stage_b_target}): {out_b}")
     if args.write_msqpart:
         out_p = out_dir / "M52_StageA_All_Settings.msqpart"
         out_p.write_text(generate_stage_a_msqpart(stage_a), encoding="latin-1")

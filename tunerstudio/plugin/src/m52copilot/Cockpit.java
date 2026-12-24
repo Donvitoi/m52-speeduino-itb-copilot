@@ -332,7 +332,7 @@ final class Cockpit extends JComponent {
         ink.put(g, "M52 Co-Pilot", a, y + 25 * s, 200 * s, 0, ink.head(20), ink.text);
         String tag = v.kind == Session.Kind.LIVE ? !v.connected ? "sem conexão" : v.replay ? "log em reprodução?" : "ao vivo" : v.kind == Session.Kind.PRACTICE ? "treino: carro virtual" : v.source.toLowerCase();
         ink.put(g, tag, a, y + 41 * s, 150 * s, 0, ink.text(11, true), v.kind == Session.Kind.PRACTICE ? ink.rich : v.kind == Session.Kind.LOG ? ink.lean : v.replay ? ink.warn : v.connected ? ink.good : ink.soft);
-        double right = v.kind == Session.Kind.LOG ? 0 : 188 * s;
+        double right = v.kind == Session.Kind.LOG ? 0 : 208 * s;
         Frame f = v.connected ? v.frame : null;
         String[] label = {"RPM", v.itb ? "carga ITB" : "MAP kPa", "pedal", "λ", "alvo λ", "água", "correção"};
         String[] value = new String[7];
@@ -351,12 +351,15 @@ final class Cockpit extends JComponent {
             ink.put(g, label[i], cx, y + 42 * s, step, .5, ink.text(10.5, false), ink.soft);
         }
         if (right == 0) return;
-        double bx = x + w - 176 * s, bw = 176 * s;
+        double bx = x + w - 196 * s, bw = 196 * s;
         boolean hot = over.equals("acerto");
         Color fill = v.live ? ink.accent : ink.panel, edge = v.armed && !v.live ? ink.warn : ink.accent;
         ink.box(g, bx, y + 2 * s, bw, h - 6 * s, 10, hot ? Ink.mix(fill, ink.text, .08) : fill, edge, 2);
         ink.put(g, v.live ? "ACERTANDO" : v.armed ? "EM PAUSA" : "LIGAR ACERTO", bx + bw / 2, y + 23 * s, bw - 16 * s, .5, ink.head(17), v.live ? ink.onAccent : v.armed ? ink.warn : ink.accent);
-        ink.put(g, v.armed ? "toque para desligar" : "corrige a VE em RAM", bx + bw / 2, y + 38 * s, bw - 12 * s, .5, ink.text(10.5, false), v.live ? ink.onAccent : ink.soft);
+        String sub = v.live ? "toque para desligar"
+                : v.armed && !v.hold.isEmpty() ? (v.hold.startsWith("Conferindo a tabela: varie") ? "Conferindo VE " + v.proveHave + "/" + v.proveNeed : v.hold)
+                : v.armed ? "toque para desligar" : "corrige a VE em RAM";
+        ink.put(g, sub, bx + bw / 2, y + 38 * s, bw - 12 * s, .5, ink.text(10.5, false), v.live ? ink.onAccent : v.armed && !v.hold.isEmpty() ? ink.warn : ink.soft);
         hit("acerto", bx, y + 2 * s, bw, h - 6 * s, () -> toggle(q, v), "");
     }
 
