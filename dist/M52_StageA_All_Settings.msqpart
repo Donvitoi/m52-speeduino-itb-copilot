@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="ISO-8859-1"?>
 <msq xmlns="http://www.msefi.com/:msq">
-<bibliography author="M52B28 ITB Advanced Fork v3 (Catalyst-Safe)" tuneComment="Stage A: Catalyst-Safe Rev Limiter (6650 Soft / 6800 Fuel Cut / 120 Hyst) + TPS Filter + All M52 Advanced Defaults" writeDate="Mon Dec 14 2026"/>
+<bibliography author="M52B28 ITB Advanced Fork v3 (Catalyst-Safe)" tuneComment="Stage A v2.2 | fwTarget=M52v3.0-AVR | R33 Catalyst-Safe Rev Limiter + Unified Baro + Atomic EGO + M52 Page 15" writeDate="Wed Dec 23 2026"/>
 <versionInfo fileFormat="5.0" firmwareInfo="Speeduino+2025.01.7+M52v3" nPages="15" signature="speeduino 202501"/>
 <page number="0" size="128">
   <constant name="SoftLimitMode">"Relative "</constant>
@@ -9,31 +9,119 @@
   <constant name="CTPSEnabled">"Off"</constant>
   <constant name="fanWhenOff">"No"</constant>
   <constant name="fanWhenCranking">"No"</constant>
+  <constant name="crkngAddCLTAdv">"No"</constant>
+  <constant cols="1" digits="1" name="primePulse" rows="4" units="ms">
+ 8.0
+5.0
+2.5
+1.0
+</constant>
 </page>
 <page number="3" size="128">
   <constant name="resetControl">"Serial Command"</constant>
+  <constant digits="0" name="CrankAng" units="Deg">11.0</constant>
   <constant digits="0" name="SoftRevLim" units="rpm">6600.0</constant>
   <constant digits="0" name="SoftLimRetard" units="deg">6.0</constant>
-  <constant digits="1" name="SoftLimMax" units="s">1.0</constant>
+  <constant digits="1" name="SoftLimMax" units="s">0.4</constant>
   <constant digits="0" name="hardRevLim" units="rpm">6800.0</constant>
-  <constant digits="0" name="ADCFILTER_TPS" units="%">8.0</constant>
+  <constant digits="0" name="ADCFILTER_TPS" units="/256">0.0</constant>
+  <constant cols="1" digits="0" name="baroFuelBins" rows="8" units="kPa">
+ 70.0
+76.0
+82.0
+88.0
+92.0
+98.0
+104.0
+112.0
+</constant>
+  <constant cols="1" digits="0" name="baroFuelValues" rows="8" units="%">
+ 76.0
+83.0
+89.0
+96.0
+100.0
+107.0
+113.0
+122.0
+</constant>
 </page>
 <page number="5" size="128">
   <constant name="engineProtectType">"Fuel Only"</constant>
   <constant name="useExtBaro">"Yes"</constant>
+  <constant name="baroPin">"A5"</constant>
+  <constant digits="0" name="egoKD" units="%">0.0</constant>
   <constant digits="0" name="egoCount">8.0</constant>
+  <constant digits="0" name="egoLimit">0.0</constant>
+  <constant digits="1" name="ego_min_afr" units="AFR">10.8</constant>
+  <constant digits="3" name="ego_min_lambda" units="Lambda">0.735</constant>
+  <constant digits="1" name="ego_max_afr" units="AFR">15.8</constant>
+  <constant digits="3" name="ego_max_lambda" units="Lambda">1.075</constant>
   <constant digits="0" name="egoRPM" units="rpm">1000.0</constant>
   <constant digits="1" name="egoTPSMax" units="%">70.0</constant>
-  <constant digits="0" name="egoLimit">10.0</constant>
-  <constant digits="1" name="ego_min_afr" units="AFR">10.2</constant>
-  <constant digits="3" name="ego_min_lambda" units="Lambda">0.6938776</constant>
-  <constant digits="1" name="ego_max_afr" units="AFR">16.5</constant>
-  <constant digits="3" name="ego_max_lambda" units="Lambda">1.122449</constant>
-  <constant digits="0" name="fanSP" units="C">93.0</constant>
+  <constant digits="0" name="fanSP" units="C">95.0</constant>
   <constant digits="0" name="fanHyster" units="C">4.0</constant>
+  <constant cols="1" digits="0" name="fanPWMBins" rows="4" units="C">
+ 80.0
+88.0
+94.0
+100.0
+</constant>
+</page>
+<page number="8" size="192">
+  <constant name="secondarySerialProtocol">"Generic (Fixed List)"</constant>
+  <constant digits="0" name="egoMAPMax" units="kPa">78.0</constant>
+  <constant name="hardRevMode">"Coolant based"</constant>
+  <constant cols="1" digits="0" name="coolantProtRPM" rows="6" units="RPM">
+ 6800.0
+6800.0
+6800.0
+6800.0
+4500.0
+3000.0
+</constant>
+  <constant cols="1" digits="0" name="coolantProtTemp" rows="6" units="C">
+ 0.0
+40.0
+70.0
+98.0
+102.0
+106.0
+</constant>
+  <constant name="afrProtectEnabled">"Off"</constant>
+  <constant digits="0" name="afrProtectMAP" units="kPa">80.0</constant>
+  <constant digits="0" name="afrProtectRPM" units="RPM">3500.0</constant>
+  <constant digits="1" name="afrProtectTPS" units="%">60.0</constant>
+  <constant digits="3" name="afrProtectDeviationLambda" units="Lambda">0.095</constant>
+  <constant digits="1" name="afrProtectDeviation" units="AFR">1.4</constant>
+  <constant digits="1" name="afrProtectCutTime" units="seconds">0.8</constant>
+  <constant digits="1" name="afrProtectReactivationTPS" units="%">4.5</constant>
+</page>
+<page number="9" size="192">
+  <constant name="spark2Mode">"Off"</constant>
+</page>
+<page number="13" size="288">
+  <constant cols="16" digits="0" name="advTable2" rows="16" units="deg">
+         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 
+         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 
+         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 
+         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 
+         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 
+         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 
+         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 
+         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 
+         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 
+         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 
+         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 
+         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 
+         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 
+         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 
+         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 
+         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 
+      </constant>
 </page>
 <page number="14" size="256">
-  <!-- Master Switches: Stage A Safe (Failsafe + Charge Temp + EGO Delay + Rev Hyst ON; ITB/NL-TPS/X-Tau pre-loaded OFF) -->
+  <constant digits="0" name="airConClTempCut" units="C">98.0</constant>
   <constant name="m52NlTpsEnable">"Disabled"</constant>
   <constant name="m52ItbLoadEnable">"Disabled"</constant>
   <constant name="m52ChargeTempEnable">"Enabled"</constant>
@@ -42,10 +130,8 @@
   <constant name="m52TpsFailEnable">"Enabled"</constant>
   <constant name="m52ItbIgnVvtEnable">"Disabled"</constant>
   <constant name="m52RevHystEnable">"Enabled"</constant>
-
-  <!-- Non-Linear TPS Curve (0..100% raw -> high resolution 0..20% physical throttle) -->
   <constant cols="1" digits="1" name="nlTpsRawBins" rows="8" units="%">
-0.0
+ 0.0
 2.0
 5.0
 10.0
@@ -53,9 +139,9 @@
 40.0
 70.0
 100.0
-  </constant>
+</constant>
   <constant cols="1" digits="1" name="nlTpsOutVals" rows="8" units="%">
-0.0
+ 0.0
 8.0
 18.0
 30.0
@@ -63,17 +149,15 @@
 70.0
 88.0
 100.0
-  </constant>
-
-  <!-- ITB Blended Load Settings (M52B28 + E46 M3 ITBs, Sao Paulo ~92 kPa Baro) -->
+</constant>
   <constant cols="1" digits="0" name="itbRpmBins" rows="6" units="RPM">
-800.0
+ 800.0
 1500.0
 2500.0
 4000.0
 5500.0
 7000.0
-  </constant>
+</constant>
   <constant cols="1" digits="1" name="itbSwitchTps" rows="6" units="%">
  8.5
 11.0
@@ -83,100 +167,90 @@
 23.0
 </constant>
   <constant cols="1" digits="0" name="itbSwitchLoad" rows="6" units="%Load">
+ 50.0
 50.0
 50.0
 50.0
 50.0
 50.0
-50.0
-  </constant>
+</constant>
   <constant digits="0" name="itbBaroSwitchPct" units="%Baro">90.0</constant>
   <constant digits="1" name="itbBlendBand" units="%TPS">2.0</constant>
-
-  <!-- Charge Temp Blending (IAT in engine bay heat-soak compensation) -->
   <constant cols="1" digits="0" name="ctRpmBins" rows="6" units="RPM">
-800.0
+ 800.0
 1400.0
 2200.0
 3200.0
 4500.0
 6500.0
-  </constant>
+</constant>
   <constant cols="1" digits="0" name="ctCltWeightLow" rows="6" units="%CLT">
-40.0
+ 40.0
 32.0
 24.0
 15.0
 8.0
 4.0
-  </constant>
+</constant>
   <constant cols="1" digits="0" name="ctCltWeightHigh" rows="6" units="%CLT">
-15.0
+ 15.0
 10.0
 6.0
 3.0
 2.0
 0.0
-  </constant>
-
-  <!-- X-Tau Wall-Wetting Fuel Film Model (Ethanol M52B28 starting curves) -->
+</constant>
   <constant cols="1" digits="0" name="xtauCltBins" rows="4" units="C">
-20.0
+ 20.0
 45.0
 70.0
 90.0
-  </constant>
+</constant>
   <constant cols="1" digits="0" name="xtauPuddleFrac" rows="4" units="%">
-48.0
+ 48.0
 36.0
 26.0
 20.0
-  </constant>
+</constant>
   <constant cols="1" digits="0" name="xtauEvapTime" rows="4" units="ms">
-650.0
+ 650.0
 420.0
 260.0
 180.0
-  </constant>
+</constant>
   <constant cols="1" digits="0" name="xtauRpmBins" rows="4" units="RPM">
-800.0
+ 800.0
 2000.0
 4000.0
 6500.0
-  </constant>
+</constant>
   <constant cols="1" digits="0" name="xtauRpmMult" rows="4" units="%">
-120.0
+ 120.0
 100.0
 75.0
 55.0
-  </constant>
+</constant>
   <constant digits="0" name="xtauMaxAddPct" units="%">80.0</constant>
   <constant digits="0" name="xtauMaxCutPct" units="%">35.0</constant>
-
-  <!-- EGO Closed-Loop Transport Delay (6-cyl header -> ODG LSU 4.2) -->
   <constant cols="1" digits="0" name="egoDelayRpmBins" rows="6" units="RPM">
-800.0
+ 800.0
 1500.0
 2500.0
 3500.0
 5000.0
 6500.0
-  </constant>
+</constant>
   <constant cols="1" digits="0" name="egoDelayMs" rows="6" units="ms">
-480.0
+ 480.0
 320.0
 220.0
 160.0
 120.0
 100.0
-  </constant>
-
-  <!-- Inverted BMW TPS Plausibility Failsafe (tpsMin=240, tpsMax=45 -> valid [15..252]) -->
+</constant>
   <constant digits="0" name="tpsFailMinAdc" units="ADC">15.0</constant>
   <constant digits="0" name="tpsFailMaxAdc" units="ADC">252.0</constant>
   <constant digits="1" name="tpsFailFallbackPct" units="%TPS">0.0</constant>
-
-  <!-- Catalyst-Safe Rev Limiter Fine Soft (+50 -> 6650 RPM) & Hard Cut Hysteresis (120 RPM -> releases <= 6680) -->
   <constant digits="0" name="m52SoftLimFineRpm" units="RPM">50.0</constant>
   <constant digits="0" name="m52RevLimHystRpm" units="RPM">120.0</constant>
 </page>

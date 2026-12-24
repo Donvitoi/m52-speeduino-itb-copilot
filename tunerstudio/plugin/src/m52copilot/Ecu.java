@@ -24,6 +24,9 @@ interface Ecu {
 
     void setOption(String name, String value) throws Exception;
 
+    /** Negotiated firmware capability profile (fail-closed when unknown). */
+    default FirmwareCaps caps() { return FirmwareCaps.V3_0_AVR; }
+
     /** Called often by the worker thread; lets an implementation finish pending records. */
     default void tick() { }
 
@@ -31,6 +34,9 @@ interface Ecu {
 
     /** Several writes as one step that closing the window cannot cut in half. {@code evenClosed} is for putting things back. */
     default void atomic(boolean evenClosed, Step all) throws Exception { all.run(); }
+
+    /** Cancels any queued EDT writes (e.g. after timeout or emergency disarm) so stale RAM writes never land late. */
+    default void cancelPending() { }
 
     /** Data arrives but this program cannot use it: the reason, or empty. */
     default String trouble() { return ""; }

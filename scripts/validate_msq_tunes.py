@@ -3,9 +3,10 @@
 scripts/validate_msq_tunes.py
 
 Automated safety & consistency validator for Speeduino M52B28 ITB (202501.7 M52 v3)
-TunerStudio tune files (.msq, .msqpart) and VE Analyze Live preset (.json).
+TunerStudio tune files (.msq, .msqpart), project.properties, and VE Analyze Live preset (.json).
 
-Implements rules R01..R18 from docs/specs/c3_tunes_msq_chaos_tests.md plus R19 (VE lean hole) and R20 (AFR = lambda). Stdlib only.
+Implements rules R01..R23 (R01..R20 + R21 MSDROID_COMPAT, R22 duplicate constants, R23 Stage A/B v2.2 hardening).
+Stdlib only.
 """
 
 from __future__ import annotations
@@ -111,6 +112,44 @@ def _load_ini_output_channels(ini_path: Path) -> Set[str]:
     return channels
 
 
+def validate_project_properties(path: Path | str) -> ValidationResult:
+    p = Path(path)
+    res = ValidationResult(path=str(p), profile="project_properties")
+    if not p.is_file():
+        return res
+    txt = p.read_text(encoding="utf-8", errors="ignore")
+    for line in txt.splitlines():
+        if line.strip().startswith("ecuSettings=") and "MSDROID_COMPAT" in line:
+            res.errors.append("[R21] project.properties enables MSDROID_COMPAT (disables msEnvelope_1.0 CRC-32)")
+    return res
+
+
+def _load_ini_constant_pages(ini_path: Path) -> Dict[str, int]:
+    """Maps constant name -> 0-based MSQ page number from [Constants] (INI page = 1..15 -> MSQ page = 0..14)."""
+    if not ini_path.is_file():
+        return {}
+    text = ini_path.read_text(encoding="latin-1")
+    m = re.search(r"^\s*\[Constants\]\s*$(.*?)(?=^\s*\[|\Z)", text, re.M | re.S)
+    if not m:
+        return {}
+    pages: Dict[str, int] = {}
+    cur_page = -1
+    for line in m.group(1).splitlines():
+        clean = line.split(";", 1)[0].strip()
+        if not clean or clean.startswith("#"):
+            continue
+        pm = re.match(r"^page\s*=\s*(\d+)\b", clean)
+        if pm:
+            cur_page = int(pm.group(1)) - 1
+            continue
+        if cur_page >= 0 and "=" in clean:
+            name, rhs = clean.split("=", 1)
+            name = name.strip()
+            if name and re.match(r"^(scalar|bits|array)\s*,", rhs.strip()):
+                pages[name] = cur_page
+    return pages
+
+
 def validate_msq_file(path: Path | str, profile: str = "auto") -> ValidationResult:
     p = Path(path)
     res = ValidationResult(path=str(p), profile=profile)
@@ -126,15 +165,55 @@ def validate_msq_file(path: Path | str, profile: str = "auto") -> ValidationResu
         return res
 
     version_info: Optional[ET.Element] = None
+    bibliography: Optional[ET.Element] = None
     constants: Dict[str, str] = {}
+    const_units: Dict[str, str] = {}
+    const_pages: Dict[str, int] = {}
+    duplicates: List[str] = []
+    settings: Set[str] = set()
+    for el in root:
+        lt = _local_tag(el.tag)
+        if lt == "versionInfo" and version_info is None:
+            version_info = el
+        elif lt == "bibliography" and bibliography is None:
+            bibliography = el
+        elif lt == "settings":
+            for se in el:
+                if _local_tag(se.tag) == "setting":
+                    sn = se.attrib.get("name", "")
+                    if sn:
+                        settings.add(sn)
+        elif lt == "page":
+            pnum_raw = el.attrib.get("number")
+            pnum = int(pnum_raw) if pnum_raw is not None and pnum_raw.isdigit() else -1
+            for ce in el:
+                if _local_tag(ce.tag) == "constant":
+                    name = ce.attrib.get("name")
+                    if name:
+                        if name in constants:
+                            duplicates.append(name)
+                        constants[name] = ce.text if ce.text is not None else ""
+                        if "units" in ce.attrib:
+                            const_units[name] = ce.attrib["units"]
+                        if pnum >= 0:
+                            const_pages[name] = pnum
+    # Fallback scan for any nested elements outside direct children
     for el in root.iter():
         lt = _local_tag(el.tag)
         if lt == "versionInfo" and version_info is None:
             version_info = el
+        elif lt == "bibliography" and bibliography is None:
+            bibliography = el
+        elif lt == "setting":
+            sn = el.attrib.get("name", "")
+            if sn:
+                settings.add(sn)
         elif lt == "constant":
             name = el.attrib.get("name")
-            if name:
+            if name and name not in constants:
                 constants[name] = el.text if el.text is not None else ""
+                if "units" in el.attrib:
+                    const_units[name] = el.attrib["units"]
 
     # Infer profile if auto
     eff_profile = profile
@@ -147,6 +226,9 @@ def validate_msq_file(path: Path | str, profile: str = "auto") -> ValidationResu
             eff_profile = "stage_a"
     res.profile = eff_profile
     is_full = eff_profile in ("stage_a", "stage_b")
+
+    comment = bibliography.attrib.get("tuneComment", "") if bibliography is not None else ""
+    fw_v31_plus = ("M52v3.1-LTPS" in comment) or (eff_profile == "stage_b")
 
     def err(code: str, msg: str) -> None:
         res.errors.append(f"[{code}] {msg}")
@@ -203,7 +285,21 @@ def validate_msq_file(path: Path | str, profile: str = "auto") -> ValidationResu
     if "Unused15_106_255" in constants:
         err("R01", "Obsolete 2025.01.6 constant 'Unused15_106_255' present")
 
-    # R02: Catalyst-Safe Rev Limiter
+    # R21: MSDROID_COMPAT forbidden (disables msEnvelope_1.0 CRC-32)
+    if "MSDROID_COMPAT" in settings:
+        err("R21", "<setting name='MSDROID_COMPAT'/> present; must be removed to keep CRC-32 framing")
+
+    # R22: Duplicate <constant> tags & INI page-ownership check forbidden
+    if duplicates:
+        err("R22", f"Duplicate <constant> entries found: {sorted(set(duplicates))}")
+    ini_pages = _load_ini_constant_pages(ROOT / DEFAULT_INI_REL)
+    if ini_pages:
+        for cname, got_page in const_pages.items():
+            exp_page = ini_pages.get(cname)
+            if exp_page is not None and got_page != exp_page:
+                err("R22", f"Constant '{cname}' on MSQ <page number='{got_page}'>, INI expects <page number='{exp_page}'> (INI page={exp_page + 1})")
+
+    # R02: Catalyst-Safe Rev Limiter + Coolant-Based Thermal Protection
     ept = get_str("engineProtectType", "R02")
     if ept is not None and ept != "Fuel Only":
         err("R02", f"engineProtectType={ept!r}, must be 'Fuel Only' (catalyst protection)")
@@ -223,8 +319,8 @@ def validate_msq_file(path: Path | str, profile: str = "auto") -> ValidationResu
     if slret is not None and not (4.0 <= slret <= 10.0):
         err("R02", f"SoftLimRetard={slret} out of [4.0..10.0]")
     slmax = get_num("SoftLimMax", "R02")
-    if slmax is not None and not (0.5 <= slmax <= 2.0):
-        err("R02", f"SoftLimMax={slmax} out of [0.5..2.0]")
+    if slmax is not None and not (0.3 <= slmax <= 0.6):
+        err("R02", f"SoftLimMax={slmax} out of [0.3..0.6] (expected 0.4 s)")
     hrl = get_num("hardRevLim", "R02")
     if hrl is not None and hrl != 6800.0:
         err("R02", f"hardRevLim={hrl}, expected 6800.0")
@@ -234,10 +330,19 @@ def validate_msq_file(path: Path | str, profile: str = "auto") -> ValidationResu
     rhen = get_str("m52RevHystEnable", "R02")
     if rhen is not None and rhen != "Enabled":
         err("R02", f"m52RevHystEnable={rhen!r}, expected 'Enabled'")
-    if is_full:
-        hrm = get_str("hardRevMode", "R02")
-        if hrm is not None and hrm != "Fixed":
-            err("R02", f"hardRevMode={hrm!r}, expected 'Fixed'")
+    hrm = get_str("hardRevMode", "R02", required=is_full)
+    if hrm is not None and hrm != "Coolant based":
+        err("R02", f"hardRevMode={hrm!r}, expected 'Coolant based'")
+    ctemp = get_arr("coolantProtTemp", 6, "R02", required=is_full)
+    crpm = get_arr("coolantProtRPM", 6, "R02", required=is_full)
+    if ctemp is not None and not _is_strictly_increasing(ctemp):
+        err("R02", f"coolantProtTemp must be strictly increasing: {ctemp}")
+    if crpm is not None and ctemp is not None:
+        if any(v > 6800.0 for v in crpm):
+            err("R02", f"coolantProtRPM exceeds 6800 RPM: {crpm}")
+        rpm_102 = _interp(102.0, ctemp, crpm)
+        if rpm_102 > 4800.0:
+            err("R02", f"coolantProtRPM at 102 C is {rpm_102:.0f} RPM (> 4800 thermal cap)")
 
     # R03: Hardware Pazi88 6+3 (full MSQ)
     if is_full:
@@ -288,7 +393,7 @@ def validate_msq_file(path: Path | str, profile: str = "auto") -> ValidationResu
             if dtps is not None and not (0.0 < dtps <= 3.0):
                 err("R05", f"dfcoTPSThresh={dtps} out of (0.0..3.0]")
 
-    # R06: BMW Inverted TPS & Failsafe
+    # R06: BMW Inverted TPS, Failsafe & FW-Target ADCFILTER_TPS / afrProtect Gate
     if is_full:
         tmin = get_num("tpsMin", "R06")
         tmax = get_num("tpsMax", "R06")
@@ -314,22 +419,46 @@ def validate_msq_file(path: Path | str, profile: str = "auto") -> ValidationResu
             if tflood is not None and not (tffb < tflood):
                 err("R06", f"tpsFailFallbackPct={tffb} must be < tpsflood={tflood}")
     adcf = get_num("ADCFILTER_TPS", "R06")
-    if adcf is not None and not (8.0 <= adcf <= 80.0):
-        err("R06", f"ADCFILTER_TPS={adcf} out of [8.0..80.0]")
+    for af_name in ("ADCFILTER_TPS", "ADCFILTER_CLT", "ADCFILTER_IAT", "ADCFILTER_O2", "ADCFILTER_BAT", "ADCFILTER_MAP", "ADCFILTER_BARO"):
+        if af_name in const_units and const_units[af_name] != "/256":
+            err("R06", f"{af_name} units={const_units[af_name]!r}, expected '/256' (matches INI)")
+    if adcf is not None:
+        if fw_v31_plus:
+            if not (4.0 <= adcf <= 80.0):
+                err("R06", f"ADCFILTER_TPS={adcf} out of [4..80] (/256) for FW v3.1+")
+        else:
+            if adcf != 0.0:
+                err("R06", f"ADCFILTER_TPS={adcf} must be 0.0 on FW v3.0 (prevents inverted-TPS ADC 239 lockup)")
+    afr_prot = get_str("afrProtectEnabled", "R06", required=is_full)
+    if afr_prot is not None:
+        if not fw_v31_plus and afr_prot != "Off":
+            err("R06", f"afrProtectEnabled={afr_prot!r} must be 'Off' on FW v3.0 (fuel-cut deadlock)")
+        elif fw_v31_plus and afr_prot not in ("Table mode", "Off"):
+            err("R06", f"afrProtectEnabled={afr_prot!r} invalid for FW v3.1+")
 
     # R07: CTPS / RX0 Guard
     ctps = get_str("CTPSEnabled", "R07")
     if ctps is not None and ctps != "Off":
         err("R07", f"CTPSEnabled={ctps!r}, must be 'Off' (UART0 RX0 pinTranslate(0) guard)")
 
-    # R08: External Baro
+    # R08: External Baro & Unified Curve ([70..112] -> [76..122], pin A5)
     ueb = get_str("useExtBaro", "R08")
     if ueb is not None and ueb != "Yes":
         err("R08", f"useExtBaro={ueb!r}, must be 'Yes' (MPXH6115A6U)")
+    bpin = get_str("baroPin", "R08", required=is_full)
+    if bpin is not None and bpin != "A5":
+        err("R08", f"baroPin={bpin!r}, expected 'A5'")
+    bbins = get_arr("baroFuelBins", 8, "R08", required=is_full)
+    bvals = get_arr("baroFuelValues", 8, "R08", required=is_full)
+    if bbins is not None:
+        if not _is_strictly_increasing(bbins) or bbins[0] < 70.0 or bbins[-1] > 120.0:
+            err("R08", f"baroFuelBins invalid or below BARO_MIN=70: {bbins}")
+    if bvals is not None and bbins is not None:
+        if all(abs(v - 100.0) < 0.5 for v in bvals):
+            err("R08", "baroFuelValues is flat 100%; apply unified [70..112]->[76..122] curve")
+        if abs(_interp(92.0, bbins, bvals) - 100.0) > 1.0:
+            err("R08", f"baroFuelValues at 92 kPa SP must be ~100% (got {_interp(92.0, bbins, bvals):.1f}%)")
     if is_full:
-        bpin = get_str("baroPin", "R08")
-        if bpin is not None and bpin != "A5":
-            err("R08", f"baroPin={bpin!r}, expected 'A5'")
         bmin = get_num("baroMin", "R08")
         if bmin is not None and bmin != 10.0:
             err("R08", f"baroMin={bmin}, expected 10.0")
@@ -348,54 +477,40 @@ def validate_msq_file(path: Path | str, profile: str = "auto") -> ValidationResu
         warn(
             "R09",
             "FAN_DISABLED_CLT_AUDIT",
-            "fanEnable='Off' (street log peaked at 107-108 C CLT); verify pinFan=47 relay and mechanical cooling (thermostat/viscous/aux fan) before WOT runs",
+            "fanEnable='Off' (street log peaked at 104-108 C CLT); verify cooling <= 96 C and pinFan=47 relay before street pulls",
         )
-        fsp = get_num("fanSP", "R09")
-        fh = get_num("fanHyster", "R09")
-        fwo = get_str("fanWhenOff", "R09")
-        fwc = get_str("fanWhenCranking", "R09")
-        if fsp is not None and not (88.0 <= fsp <= 96.0):
-            err("R09", f"standby fanSP={fsp} out of [88.0..96.0]")
-        if fh is not None and not (3.0 <= fh <= 6.0):
-            err("R09", f"standby fanHyster={fh} out of [3.0..6.0]")
-        if fwo is not None and fwo != "No":
-            err("R09", f"standby fanWhenOff={fwo!r}, must be 'No'")
-        if fwc is not None and fwc != "No":
-            err("R09", f"standby fanWhenCranking={fwc!r}, must be 'No'")
-    elif fan_en in ("On/Off", "PWM"):
-        fsp = get_num("fanSP", "R09")
-        fh = get_num("fanHyster", "R09")
-        fwc = get_str("fanWhenCranking", "R09")
-        if fsp is not None and not (85.0 <= fsp <= 98.0):
-            err("R09", f"active fanSP={fsp} out of [85.0..98.0]")
-        if fh is not None and fh < 2.0:
-            err("R09", f"active fanHyster={fh} < 2.0")
-        if fwc is not None and fwc != "No":
-            err("R09", f"active fanWhenCranking={fwc!r}, must be 'No'")
-    elif fan_en is not None:
+    elif fan_en is not None and fan_en not in ("On/Off", "PWM"):
         err("R09", f"Unknown fanEnable={fan_en!r}")
-    else:
-        # msqpart omits fanEnable: still enforce standby bounds
-        fsp = get_num("fanSP", "R09")
-        fh = get_num("fanHyster", "R09")
-        fwo = get_str("fanWhenOff", "R09")
-        fwc = get_str("fanWhenCranking", "R09")
-        if fsp is not None and not (88.0 <= fsp <= 96.0):
-            err("R09", f"standby fanSP={fsp} out of [88.0..96.0]")
-        if fh is not None and not (3.0 <= fh <= 6.0):
-            err("R09", f"standby fanHyster={fh} out of [3.0..6.0]")
-        if fwo is not None and fwo != "No":
-            err("R09", f"standby fanWhenOff={fwo!r}, must be 'No'")
-        if fwc is not None and fwc != "No":
-            err("R09", f"standby fanWhenCranking={fwc!r}, must be 'No'")
 
-    # R10: Closed-Loop EGO
+    fsp = get_num("fanSP", "R09")
+    fh = get_num("fanHyster", "R09")
+    fwo = get_str("fanWhenOff", "R09")
+    fwc = get_str("fanWhenCranking", "R09")
+    if fsp is not None and not (87.0 <= fsp <= 99.0):
+        err("R09", f"fanSP={fsp} out of [87.0..99.0]")
+    if fh is not None and not (3.0 <= fh <= 6.0):
+        err("R09", f"fanHyster={fh} out of [3.0..6.0]")
+    if fwo is not None and fwo != "No":
+        err("R09", f"fanWhenOff={fwo!r}, must be 'No'")
+    if fwc is not None and fwc != "No":
+        err("R09", f"fanWhenCranking={fwc!r}, must be 'No'")
+    fpwm = get_arr("fanPWMBins", 4, "R09", required=False)
+    if fpwm is not None and not _is_strictly_increasing(fpwm):
+        err("R09", f"fanPWMBins not strictly increasing: {fpwm}")
+
+    # R10: Closed-Loop EGO & Atomic lastOffset Pairs
     ec = get_num("egoCount", "R10")
     if ec is not None and (ec < 4.0 or (ec % 4.0) != 0.0):
         err("R10", f"egoCount={ec} must be >= 4.0 and a multiple of 4.0 (INI scale)")
     elim = get_num("egoLimit", "R10")
     if elim is not None and elim > 12.0:
         err("R10", f"egoLimit={elim} > 12.0")
+    ekd = get_num("egoKD", "R10", required=is_full)
+    if ekd is not None and ekd != 0.0:
+        err("R10", f"egoKD={ekd} must be 0.0 (no D-kick on delayed wideband)")
+    emap = get_num("egoMAPMax", "R10", required=is_full)
+    if emap is not None and emap > 78.0:
+        err("R10", f"egoMAPMax={emap} > 78.0 kPa")
     erpm = get_num("egoRPM", "R10")
     if erpm is not None and erpm < 800.0:
         err("R10", f"egoRPM={erpm} < 800.0")
@@ -406,10 +521,10 @@ def validate_msq_file(path: Path | str, profile: str = "auto") -> ValidationResu
     emax_a = get_num("ego_max_afr", "R10")
     emin_l = get_num("ego_min_lambda", "R10")
     emax_l = get_num("ego_max_lambda", "R10")
-    if emin_a is not None and not (9.8 <= emin_a <= 11.5):
-        err("R10", f"ego_min_afr={emin_a} out of [9.8..11.5]")
-    if emax_a is not None and not (15.5 <= emax_a <= 17.0):
-        err("R10", f"ego_max_afr={emax_a} out of [15.5..17.0]")
+    if emin_a is not None and not (10.2 <= emin_a <= 11.5):
+        err("R10", f"ego_min_afr={emin_a} out of [10.2..11.5]")
+    if emax_a is not None and not (15.5 <= emax_a <= 15.9):
+        err("R10", f"ego_max_afr={emax_a} out of [15.5..15.9] (must stay below ODG 5V rail 16.488 AFR)")
     if emin_a is not None and emin_l is not None and abs(emin_l - emin_a / 14.7) >= 0.005:
         err("R10", f"ego_min_lambda={emin_l} inconsistent with ego_min_afr={emin_a}")
     if emax_a is not None and emax_l is not None and abs(emax_l - emax_a / 14.7) >= 0.005:
@@ -425,7 +540,7 @@ def validate_msq_file(path: Path | str, profile: str = "auto") -> ValidationResu
         if etemp is not None and etemp < 65.0:
             err("R10", f"egoTemp={etemp} < 65.0")
 
-    # R11: Reset Control (DTR). "Prevent When Running" drives the control pin LOW at boot (utilities.cpp) and resets a wired board forever.
+    # R11: Reset Control (DTR)
     rc = get_str("resetControl", "R11")
     if rc is not None and rc != "Serial Command":
         err("R11", f"resetControl={rc!r}, expected 'Serial Command'")
@@ -476,7 +591,6 @@ def validate_msq_file(path: Path | str, profile: str = "auto") -> ValidationResu
             err("R12", f"itbSwitchTps must be strictly increasing: {itb_tps}")
         if itb_band is not None and itb_tps[0] < itb_band + 2.0:
             err("R12", f"itbSwitchTps[0]={itb_tps[0]} < itbBlendBand+2.0 ({itb_band + 2.0})")
-        # The firmware compares the pedal AFTER the Non-Linear TPS curve. Undo the curve: with ITBs the switch is never below 6 % of pedal.
         nl_raw = get_arr("nlTpsRawBins", 8, "R12")
         if get_str("m52NlTpsEnable", "R12") == "Enabled" and nl_raw is not None and nl_out is not None:
             pedal = [_interp(v, nl_out, nl_raw) for v in itb_tps]
@@ -486,9 +600,35 @@ def validate_msq_file(path: Path | str, profile: str = "auto") -> ValidationResu
     if itb_baro is not None and not (50.0 <= itb_baro <= 100.0):
         err("R12", f"itbBaroSwitchPct={itb_baro} out of [50..100]")
 
+    # R23: Cranking, Prime, Spark2, Unused Trims, Secondary Serial Lockstep
+    crank_ang = get_num("CrankAng", "R23", required=is_full)
+    if crank_ang is not None and not (8.0 <= crank_ang <= 13.0):
+        err("R23", f"CrankAng={crank_ang} out of [8..13] deg (kickback risk)")
+    crk_clt = get_str("crkngAddCLTAdv", "R23", required=is_full)
+    if crk_clt is not None and crk_clt != "No":
+        err("R23", f"crkngAddCLTAdv={crk_clt!r}, expected 'No'")
+    prime = get_arr("primePulse", 4, "R23", required=is_full)
+    if prime is not None and (max(prime) > 12.0 or min(prime) < 0.0):
+        err("R23", f"primePulse={prime} out of [0..12] ms (catalyst flooding risk)")
+    ssp = get_str("secondarySerialProtocol", "R23", required=False)
+    if ssp is not None and ssp.endswith("."):
+        err("R23", f"secondarySerialProtocol={ssp!r} still has legacy trailing period from ini:836")
+
     # R13..R16: Full MSQ tables
     fuel_loads: Optional[List[float]] = None
     if is_full:
+        s2m = get_str("spark2Mode", "R15")
+        if s2m is not None and s2m != "Off":
+            err("R15", f"spark2Mode={s2m!r} must be 'Off' (prevents 3 deg hot idle bug)")
+        adv2 = get_arr("advTable2", 256, "R15")
+        if adv2 is not None and any(abs(v) > 0.01 for v in adv2):
+            err("R15", "advTable2 must be all 0.0 deg")
+
+        for k in ("fuelTrim5Table", "fuelTrim6Table", "fuelTrim7Table", "fuelTrim8Table"):
+            ft = get_arr(k, 36, "R23", required=False)
+            if ft is not None and any(abs(v) > 0.01 for v in ft):
+                err("R23", f"{k} must be 0.0% (found non-zero trim)")
+
         ve_flat = get_arr("veTable", 256, "R13")
         rpm_bins = get_arr("rpmBins", 16, "R13")
         fuel_loads = get_arr("fuelLoadBins", 16, "R13")
@@ -502,14 +642,12 @@ def validate_msq_file(path: Path | str, profile: str = "auto") -> ValidationResu
                 err("R13", f"veTable has {len(bad_ve)} value(s) outside [15..250], first={bad_ve[0]}")
             if rpm_bins is not None:
                 ve = [ve_flat[r * 16:(r + 1) * 16] for r in range(16)]
-                # R13: WOT top-row cliff
                 for c in range(16):
                     if rpm_bins[c] <= 7000.0 and ve[14][c] >= 120.0 and ve[15][c] < 0.85 * ve[14][c]:
                         err(
                             "R13",
                             f"VE top-row lean cliff col={c} ({rpm_bins[c]:.0f} RPM): r15={ve[15][c]} < 0.85*r14 ({0.85 * ve[14][c]:.1f})",
                         )
-                # R14: isolated low-RPM spikes
                 for r in range(16):
                     for c in range(1, 15):
                         if rpm_bins[c] <= 2500.0 and ve[r][c] > 205.0:
@@ -519,8 +657,6 @@ def validate_msq_file(path: Path | str, profile: str = "auto") -> ValidationResu
                                     "R14",
                                     f"VE low-RPM spike [{r},{c}] ({rpm_bins[c]:.0f} RPM): {ve[r][c]} > avg({nbr_avg:.1f})+25",
                                 )
-
-                # R19: more manifold pressure can never need clearly less fuel. A drop is a lean hole the wideband cannot measure (it pins at its limit).
                 if fuel_loads is not None:
                     for r in range(15):
                         if not 30.0 <= fuel_loads[r] <= (50.0 if eff_profile == "stage_b" else 80.0):
@@ -532,7 +668,7 @@ def validate_msq_file(path: Path | str, profile: str = "auto") -> ValidationResu
                                     f"VE lean hole at {rpm_bins[c]:.0f} RPM: {ve[r][c]:.0f} at load {fuel_loads[r]:.0f} falls to {ve[r + 1][c]:.0f} at {fuel_loads[r + 1]:.0f}",
                                 )
 
-        # R20: lambdaTable and afrTable are two views of the same ECU bytes
+        # R20: lambdaTable and afrTable agreement
         afr_flat = get_arr("afrTable", 256, "R20")
         lam_flat = get_arr("lambdaTable", 256, "R20")
         if afr_flat is not None and lam_flat is not None:
@@ -540,7 +676,7 @@ def validate_msq_file(path: Path | str, profile: str = "auto") -> ValidationResu
             if off:
                 err("R20", f"lambdaTable and afrTable disagree in {len(off)} cell(s), first at row {off[0] // 16} col {off[0] % 16}")
 
-        # R15: Ignition table (advTable1)
+        # R15: Ignition table (advTable1: <= 28 deg from 70 kPa upward)
         adv_flat = get_arr("advTable1", 256, "R15")
         map_bins1 = get_arr("mapBins1", 16, "R15")
         if map_bins1 is not None and not _is_strictly_increasing(map_bins1):
@@ -551,11 +687,11 @@ def validate_msq_file(path: Path | str, profile: str = "auto") -> ValidationResu
                 err("R15", f"advTable1 has {len(bad_adv)} value(s) outside [6..42], first={bad_adv[0]}")
             if map_bins1 is not None:
                 for r in range(16):
-                    if map_bins1[r] >= 85.0:
+                    if map_bins1[r] >= 70.0:
                         for c in range(16):
                             av = adv_flat[r * 16 + c]
                             if av > 28.0:
-                                err("R15", f"advTable1[{r},{c}] (load={map_bins1[r]} >= 85) = {av} > 28.0 deg")
+                                err("R15", f"advTable1[{r},{c}] (load={map_bins1[r]} >= 70) = {av} > 28.0 deg")
 
         # R16: VANOS / VVT table
         vvt_flat = get_arr("vvtTable", 64, "R16")
@@ -637,16 +773,22 @@ def validate_veal_preset(
         if not isinstance(mclt, (int, float)) or isinstance(mclt, bool) or mclt < 75:
             err(f"min_coolant_temp_c={mclt!r}, must be >= 75")
         mrpm = adv.get("max_rpm")
-        if not isinstance(mrpm, (int, float)) or isinstance(mrpm, bool) or mrpm > 6650:
-            err(f"max_rpm={mrpm!r}, must be <= 6650")
+        if not isinstance(mrpm, (int, float)) or isinstance(mrpm, bool) or mrpm > 5900:
+            err(f"max_rpm={mrpm!r}, must be <= 5900 (Bosch 052 street cap)")
+        max_afr = adv.get("max_afr_gas_scale")
+        if not isinstance(max_afr, (int, float)) or isinstance(max_afr, bool) or max_afr > 15.8:
+            err(f"max_afr_gas_scale={max_afr!r}, must be <= 15.8 (below ODG 5V rail)")
+        mchg = adv.get("max_value_change_initial")
+        if not isinstance(mchg, (int, float)) or isinstance(mchg, bool) or mchg > 8:
+            err(f"max_value_change_initial={mchg!r}, must be <= 8")
         cfilt = adv.get("custom_filter")
         if not isinstance(cfilt, str) or not cfilt.strip():
             err("Missing/empty custom_filter")
         else:
-            for bad in ("tpsDOT", "mapDOT"):
+            for bad in ("tpsDOT", "mapDOT", "batteryV "):
                 if bad in cfilt:
-                    err(f"custom_filter contains invalid case-sensitive channel '{bad}'")
-            for req in ("TPSdot", "MAPdot", "DFCOOn", "coolant", "rpm >= 6650"):
+                    err(f"custom_filter contains invalid channel '{bad.strip()}'")
+            for req in ("TPSdot", "MAPdot", "DFCOOn", "coolant", "batteryVoltage < 11.8", "hardLimitOn > 0", "sync == 0", "m52StatusFlags & 38", "rpm >= 5900"):
                 if req not in cfilt:
                     err(f"custom_filter missing required clause/channel '{req}'")
             if not ip.exists():
@@ -671,6 +813,7 @@ def validate_veal_preset(
             ("effective_soft_limit_rpm", 6650),
             ("hardRevLim_rpm", 6800),
             ("m52RevLimHystRpm", 120),
+            ("SoftLimMax_sec", 0.4),
         ):
             if rev.get(k) != exp:
                 err(f"rev_limiter_catalyst_safe.{k}={rev.get(k)!r}, expected {exp!r}")
@@ -690,15 +833,22 @@ def validate_all_dist(root: Path | str = ROOT) -> Tuple[bool, List[ValidationRes
             mirror_path=r / "tunerstudio" / "veal_m52_preset.json",
         ),
     ]
+    proj_props = r / "logs_and_tunes" / "M52-202501-7-M52v3" / "projectCfg" / "project.properties"
+    if proj_props.is_file():
+        pr = validate_project_properties(proj_props)
+        if not pr.ok:
+            results.append(pr)
 
-    # The shipped pair must be reproducible: patching dist Stage A gives dist Stage A back, and converting it gives dist Stage B.
     from scripts.patch_current_tune_msq import apply_common_v3
 
     source = r / "dist" / "M52_StageA_ReadyToRun.msq"
-    for stage_b, prof, fname in ((False, "stage_a", source.name), (True, "stage_b", "M52_StageB_ITB_Blended.msq")):
+    for stage_b, fw_t, prof, fname in (
+        (False, "v3.0", "stage_a", source.name),
+        (True, "v3.1", "stage_b", "M52_StageB_ITB_Blended.msq"),
+    ):
         errors = []
         try:
-            made = apply_common_v3(source.read_text(encoding="latin-1"), stage_b=stage_b)
+            made = apply_common_v3(source.read_text(encoding="latin-1"), stage_b=stage_b, fw_target=fw_t)
             if made != (r / "dist" / fname).read_text(encoding="latin-1"):
                 errors.append("[R01] dist file differs from what scripts/patch_current_tune_msq.py generates from dist Stage A")
         except Exception as exc:
@@ -710,7 +860,7 @@ def validate_all_dist(root: Path | str = ROOT) -> Tuple[bool, List[ValidationRes
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="Validate M52B28 ITB Speeduino MSQ tunes & VEAL preset (R01..R18).")
+    ap = argparse.ArgumentParser(description="Validate M52B28 ITB Speeduino MSQ tunes & VEAL preset (R01..R23).")
     ap.add_argument("--audit", type=str, default=None, help="Audit a single .msq, .msqpart, or .json file.")
     ap.add_argument(
         "--profile",

@@ -8,7 +8,7 @@ final class Report {
         StringBuilder b = new StringBuilder("M52 Co-Pilot ").append(CoPilotPlugin.VERSION).append(" · Java ").append(System.getProperty("java.version")).append(" · ").append(System.getProperty("os.name")).append("\n");
         if (ecu != null) b.append("Projeto ").append(ecu.config).append(" · orientação ").append(ecu.layout).append(" · canais ausentes: ").append(ecu.missing.isEmpty() ? "nenhum" : ecu.missing).append("\n");
         if (v == null) return b.append("Sem sessão.\n").toString();
-        b.append(String.format(Tuner.BR, "%s · %s · %.1f registros/s · %.1f min · carga em %s%n", v.kind, v.source, v.rate, v.minutes, v.itb ? "% ITB" : "kPa"));
+        b.append(String.format(Tuner.BR, "%s · %s · %s · fp:%s · %.1f registros/s · %.1f min · carga em %s%n", v.kind, v.source, v.caps.token, v.fingerprint, v.rate, v.minutes, v.itb ? "% ITB" : "kPa"));
         if (v.kind != Session.Kind.LOG) b.append("Acerto: ").append(v.live ? "gravando" : v.armed ? "em pausa" : "desligado").append(v.hold.isEmpty() ? "" : " (" + v.hold + ")").append(" · ").append(v.reason.isEmpty() ? "aprendendo" : v.reason).append(" · ").append(v.writes).append(" gravações em RAM\n");
         b.append("\n");
         for (int p = 0; p < Guide.PHASES.length; p++) {

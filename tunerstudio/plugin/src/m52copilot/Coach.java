@@ -40,7 +40,7 @@ final class Coach {
             return say(GO, v.pending + " células com sugestão", "Azul pede mais combustível, rosa pede menos. Use no acerto ao vivo ou exporte a tabela.");
         }
         if (!v.connected || f == null) return say(CALM, "Sem dados da ECU", "Conecte pelo TunerStudio. Sem o carro por perto, toque em Treinar ou Abrir log.");
-        if (f.clt >= 103) return say(STOP, "Pare e desligue o motor", "Água a " + Math.round(f.clt) + " °C.");
+        if (f.clt >= 103) return say(STOP, "Temperatura crítica: " + Math.round(f.clt) + " °C", "Ar quente funciona e sem vapor: aqueça cabine no máx. a 1.500 RPM. Com vapor ou ≥106 °C, pare e desligue.");
         if (!f.running()) return say(CALM, "Motor parado", "Hora de conferir sensores e aplicar ajustes. Dê partida para eu começar a medir.");
         if (f.clt >= 100) return say(STOP, "Deixe esfriar", "Água a " + Math.round(f.clt) + " °C. Parei de aprender até baixar.");
         if (!v.proven && v.verified) return say(CALM, "Conferindo a tabela", "A VE bate. Varie um pouco giro e carga para eu ter certeza de que leio a tabela do jeito certo.");

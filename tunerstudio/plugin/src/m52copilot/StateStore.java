@@ -1,0 +1,235 @@
+package m52copilot;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.util.zip.CRC32;
+
+/**
+ * Atomic, CRC-32 verified binary persistence for the {@link Learner} Bierman UDU^T state,
+ * gated strictly by {@link ConfigFingerprint}. Coalesces dirty writes every 30 s on a single
+ * daemon thread ({@code m52-io}) so live tuning never blocks on disk I/O.
+ */
+final class StateStore {
+    private static final byte[] MAGIC = {'M', '5', '2', 'U', 'D', 'U', '2', 0};
+    private static final int FORMAT_VERSION = 2;
+    private static final long COALESCE_MS = 30_000L;
+
+    private final Object ioLock = new Object();
+    private volatile Path file;
+    private volatile byte[] pending;
+    private volatile long lastSavedMs;
+    private volatile boolean stopped;
+    private final Thread ioThread;
+
+    StateStore(Path file) {
+        this.file = file;
+        this.ioThread = new Thread(this::ioLoop, "m52-io");
+        this.ioThread.setDaemon(true);
+        this.ioThread.start();
+    }
+
+    static Path defaultPath(ConfigFingerprint fp) {
+        Path dir = Paths.get(System.getProperty("user.home", "."), ".m52copilot");
+        return dir.resolve("state_" + fp.shortId() + ".bin");
+    }
+
+    /** Switches target checkpoint path when the live tune's {@link ConfigFingerprint} changes. */
+    void rotateTarget(Path nextFile) {
+        synchronized (ioLock) {
+            pending = null;
+            file = nextFile;
+        }
+    }
+
+    /** Queues a serialized snapshot for coalesced background persistence (no disk I/O on caller thread). */
+    void markDirty(Learner learner, ConfigFingerprint fp) {
+        if (stopped || learner == null || fp == null) return;
+        try {
+            pending = serialize(learner, fp);
+        } catch (IOException ignored) {
+            // fail-closed: keep previous good file on disk
+        }
+    }
+
+    /** Synchronously writes a snapshot right now (used on unit tests). */
+    void saveNow(Learner learner, ConfigFingerprint fp) throws IOException {
+        byte[] payload = serialize(learner, fp);
+        synchronized (ioLock) {
+            writeAtomic(file, payload);
+            pending = null;
+            lastSavedMs = System.currentTimeMillis();
+        }
+    }
+
+    /** Non-blocking shutdown: signals the background {@code m52-io} thread to flush once and exit (safe on EDT). */
+    void close() {
+        stopped = true;
+        ioThread.interrupt();
+    }
+
+    private void ioLoop() {
+        while (!stopped) {
+            try {
+                Thread.sleep(1000L);
+            } catch (InterruptedException e) {
+                break;
+            }
+            long now = System.currentTimeMillis();
+            if (pending != null && now - lastSavedMs >= COALESCE_MS) {
+                flushPending();
+            }
+        }
+        // Final asynchronous flush on shutdown without ever blocking the caller/EDT
+        flushPending();
+    }
+
+    private void flushPending() {
+        synchronized (ioLock) {
+            byte[] snap = pending;
+            Path target = file;
+            if (snap == null || target == null) return;
+            pending = null;
+            try {
+                writeAtomic(target, snap);
+                lastSavedMs = System.currentTimeMillis();
+            } catch (IOException ignored) {
+                // keep running without disturbing live ECU loop
+            }
+        }
+    }
+
+    /** Loads checkpoint into {@code target} iff magic, version, CRC-32, dimensions, and fingerprint all match. */
+    static boolean load(Path file, Learner target, ConfigFingerprint expected) {
+        if (file == null || target == null || expected == null || !Files.isRegularFile(file)) return false;
+        try {
+            byte[] raw = Files.readAllBytes(file);
+            if (raw.length < MAGIC.length + 12) return false;
+            for (int i = 0; i < MAGIC.length; i++) if (raw[i] != MAGIC[i]) return false;
+            int bodyLen = raw.length - 4;
+            CRC32 crc = new CRC32();
+            crc.update(raw, 0, bodyLen);
+            DataInputStream in = new DataInputStream(new ByteArrayInputStream(raw));
+            in.skipBytes(MAGIC.length);
+            int ver = in.readInt();
+            if (ver != FORMAT_VERSION) return false;
+            int fpLen = in.readInt();
+            if (fpLen <= 0 || fpLen > 128) return false;
+            byte[] fpBytes = new byte[fpLen];
+            in.readFully(fpBytes);
+            String fpDigest = new String(fpBytes, StandardCharsets.UTF_8);
+            if (!expected.digest.equals(fpDigest)) return false;
+
+            int rows = in.readInt(), cols = in.readInt();
+            int n = rows * cols;
+            if (rows != target.base.rows() || cols != target.base.cols() || n != target.x.length) return false;
+
+            double[] baseRpm = readDoubles(in, cols);
+            double[] baseLoad = readDoubles(in, rows);
+            double[][] baseV = new double[rows][cols];
+            for (int j = 0; j < rows; j++) baseV[j] = readDoubles(in, cols);
+            Grid savedBase = new Grid(baseRpm, baseLoad, baseV);
+            if (!savedBase.sameAxes(target.base)) return false;
+
+            int obs = in.readInt();
+            double[] x = readDoubles(in, n);
+            double[] d = readDoubles(in, n);
+            double[][] u = new double[n][n];
+            for (int i = 0; i < n; i++) {
+                u[i][i] = 1.0;
+                for (int j = i + 1; j < n; j++) u[i][j] = in.readDouble();
+            }
+            double[] sec = readDoubles(in, n);
+            double[] uncen = readDoubles(in, n);
+            double[] lean = readDoubles(in, n);
+            double[] wide = readDoubles(in, n);
+            double[] thirst = readDoubles(in, n);
+            double[] peak = readDoubles(in, n);
+            int[] visits = new int[n];
+            for (int i = 0; i < n; i++) visits[i] = in.readInt();
+
+            long storedCrc = in.readInt() & 0xffffffffL;
+            if (storedCrc != crc.getValue() || in.available() != 0) return false;
+
+            // Validate finiteness and positive D diagonal before mutating live learner
+            for (int i = 0; i < n; i++) {
+                if (!Double.isFinite(x[i]) || !Double.isFinite(d[i]) || d[i] < 1e-10) return false;
+                for (int j = i + 1; j < n; j++) if (!Double.isFinite(u[i][j])) return false;
+            }
+            Grid currentBase = target.base;
+            target.restoreState(savedBase, obs, x, u, d, sec, uncen, lean, wide, thirst, peak, visits);
+            if (!savedBase.same(currentBase.v)) target.rebase(currentBase);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    static byte[] serialize(Learner l, ConfigFingerprint fp) throws IOException {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream(32768);
+        DataOutputStream out = new DataOutputStream(bos);
+        out.write(MAGIC);
+        out.writeInt(FORMAT_VERSION);
+        byte[] fpBytes = fp.digest.getBytes(StandardCharsets.UTF_8);
+        out.writeInt(fpBytes.length);
+        out.write(fpBytes);
+        int rows = l.base.rows(), cols = l.base.cols(), n = l.x.length;
+        out.writeInt(rows);
+        out.writeInt(cols);
+        writeDoubles(out, l.base.rpm);
+        writeDoubles(out, l.base.load);
+        for (int j = 0; j < rows; j++) writeDoubles(out, l.base.v[j]);
+        out.writeInt(l.observations);
+        writeDoubles(out, l.x);
+        writeDoubles(out, l.d);
+        for (int i = 0; i < n; i++) for (int j = i + 1; j < n; j++) out.writeDouble(l.u[i][j]);
+        writeDoubles(out, l.seconds);
+        writeDoubles(out, l.uncensoredSeconds);
+        writeDoubles(out, l.lean);
+        writeDoubles(out, l.wide);
+        writeDoubles(out, l.thirst);
+        writeDoubles(out, l.peak);
+        for (int i = 0; i < n; i++) out.writeInt(l.visits[i]);
+        out.flush();
+        byte[] body = bos.toByteArray();
+        CRC32 crc = new CRC32();
+        crc.update(body);
+        out.writeInt((int) crc.getValue());
+        out.flush();
+        return bos.toByteArray();
+    }
+
+    private static void writeAtomic(Path target, byte[] data) throws IOException {
+        Path parent = target.getParent();
+        if (parent != null) Files.createDirectories(parent);
+        Path tmp = Files.createTempFile(parent != null ? parent : Paths.get("."), target.getFileName().toString() + ".", ".tmp");
+        try {
+            Files.write(tmp, data);
+            try {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException e) {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException e) {
+            try { Files.deleteIfExists(tmp); } catch (IOException ignored) { }
+            throw e;
+        }
+    }
+
+    private static void writeDoubles(DataOutputStream out, double[] a) throws IOException {
+        for (double v : a) out.writeDouble(v);
+    }
+
+    private static double[] readDoubles(DataInputStream in, int n) throws IOException {
+        double[] a = new double[n];
+        for (int i = 0; i < n; i++) a[i] = in.readDouble();
+        return a;
+    }
+}

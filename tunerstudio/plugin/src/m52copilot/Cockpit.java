@@ -122,6 +122,20 @@ final class Cockpit extends JComponent {
                 repaint();
             }
         });
+        // Solo-driver blind kill-switch: SPACE disarms immediately over every tab and even over an open Sheet modal.
+        getInputMap(WHEN_IN_FOCUSED_WINDOW).put(KeyStroke.getKeyStroke("SPACE"), "desarmar");
+        getActionMap().put("desarmar", new AbstractAction() {
+            @Override public void actionPerformed(ActionEvent e) {
+                Session active = session();
+                if (active != null) {
+                    boolean wasArmed = active.view != null && active.view.armed;
+                    sheet = null;
+                    active.disarmNow("Acerto desligado pela tecla ESPAÇO (parada rápida).");
+                    if (wasArmed) tell("ESPAÇO: acerto desligado imediatamente.");
+                    repaint();
+                }
+            }
+        });
     }
 
     @Override public void addNotify() {
@@ -817,7 +831,8 @@ final class Cockpit extends JComponent {
     }
 
     private void chooseLog() {
-        JFileChooser c = chooser("Abrir log do TunerStudio", "Log do TunerStudio (.mlg)", "mlg");
+        JFileChooser c = chooser("Abrir log do TunerStudio ou SD", "Logs (.mlg, .csv, .msl)", "mlg");
+        c.setFileFilter(new FileNameExtensionFilter("Logs do TunerStudio / SD (.mlg, .csv, .msl)", "mlg", "csv", "msl"));
         if (c.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) return;
         folder = c.getSelectedFile().getParentFile();
         openLog(c.getSelectedFile());

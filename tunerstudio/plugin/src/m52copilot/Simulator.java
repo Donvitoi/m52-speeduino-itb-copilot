@@ -35,10 +35,10 @@ final class Simulator implements Ecu {
         String[] options = {"m52ItbLoadEnable", "Disabled", "m52NlTpsEnable", "Disabled", "m52ItbIgnVvtEnable", "Disabled", "m52XTauEnable", "Disabled",
             "m52ChargeTempEnable", "Enabled", "m52EgoDelayEnable", "Enabled", "m52TpsFailEnable", "Enabled", "m52RevHystEnable", "Enabled",
             "engineProtectType", "Fuel Only", "hardCutType", "Full", "egoAlgorithm", "PID", "fanEnable", "On/Off", "resetControl", "Serial Command",
-            "dfcoEnabled", "On", "vvtEnabled", "On", "knock_mode", "Off", "multiplyMAP", "Baro"};
+            "dfcoEnabled", "On", "vvtEnabled", "On", "knock_mode", "Off", "multiplyMAP", "Baro", "m52FwTarget", FirmwareCaps.TOKEN_V3_1_AVR};
         for (int i = 0; i < options.length; i += 2) tune.put(options[i], options[i + 1]);
-        double[] numbers = {0, 6600, 6800, 50, 120, 8, 1000, 70, 55};
-        String[] names = {"egoLimit", "SoftRevLim", "hardRevLim", "m52SoftLimFineRpm", "m52RevLimHystRpm", "egoCount", "egoRPM", "egoTPSMax", "dfcoMinCLT"};
+        double[] numbers = {0, 6600, 6800, 50, 120, 8, 1000, 70, 55, 0, 10.8, 0.735, 15.8, 1.075};
+        String[] names = {"egoLimit", "SoftRevLim", "hardRevLim", "m52SoftLimFineRpm", "m52RevLimHystRpm", "egoCount", "egoRPM", "egoTPSMax", "dfcoMinCLT", "egoKD", "ego_min_afr", "ego_min_lambda", "ego_max_afr", "ego_max_lambda"};
         for (int i = 0; i < names.length; i++) tune.put(names[i], numbers[i]);
         tune.put("taeRates", new double[] {8, 115, 197, 250});
         tune.put("taeBins", new double[] {10, 260, 480, 850});
@@ -120,8 +120,9 @@ final class Simulator implements Ecu {
         double before = tps;
         tps += Math.max(-60 * dt, Math.min(pedalRate * dt, Math.min(pedalLimit, goalTps) - tps));
         rpm += Math.max(-1500 * dt, Math.min(1300 * dt, goalRpm - rpm)) + rng.nextGaussian() * 4;
-        // Acceleration enrichment as the tune sets it: an amount that depends on pedal speed, held for Accel Time, fading out up to 5000 RPM.
-        double rate = (pedal().map(tps) - pedal().map(before)) / dt;
+        // Acceleration enrichment sees linear TPS on FW v3.1+ and mapped TPS on FW v3.0
+        Pedal telPedal = caps().linearTps() ? Pedal.LINEAR : pedal();
+        double rate = (telPedal.map(tps) - telPedal.map(before)) / dt;
         if (rate > (Double) tune.get("taeThresh") && !"Enabled".equals(tune.get("m52XTauEnable"))) {
             extra = Learner.interp((double[]) tune.get("taeBins"), (double[]) tune.get("taeRates"), rate) * Math.max(0, Math.min(1, (5000 - rpm) / 4000));
             extraUntil = t - dt + .033 + (Double) tune.get("aeTime") / 1000;
@@ -150,7 +151,7 @@ final class Simulator implements Ecu {
         double mapReal = manifold(rpm, tps) + rng.nextGaussian() * .25, baro = 92, map = Math.rint(sensed);
         sensed = mapReal;                       // the blades act at once, the ECU sees the pressure of the last cycle
         Grid now = table();
-        double shown = Math.rint(pedal().map(tps) * 2) / 2, load = load(map, rpm, tps);
+        double shown = Math.rint((caps().linearTps() ? tps : pedal().map(tps)) * 2) / 2, load = load(map, rpm, tps);
         boolean over = tps < 1 && rpm > 1500;
         int ve = now.q8(rpm, load);
         Grid goal = new Grid((double[]) tune.get("rpmBinsAFR"), (double[]) tune.get("loadBinsAFR"), (double[][]) tune.get("afrTable"));
@@ -218,6 +219,11 @@ final class Simulator implements Ecu {
         double[][] v = new double[16][16];
         for (int j = 0; j < 16; j++) for (int i = 0; i < 16; i++) v[j][i] = Math.rint(52 + .55 * y[j] + 62 * Math.pow(Math.max(0, (y[j] - 66) / 26), 1.8) + 14 * Math.sin(x[i] / 2300) - 6 * Math.max(0, (y[j] - 40) / 60) * Math.cos(x[i] / 900));
         return new Grid(x, y, v);
+    }
+
+    @Override public FirmwareCaps caps() {
+        Object tok = tune.get("m52FwTarget");
+        return tok instanceof String ? FirmwareCaps.parse((String) tok) : FirmwareCaps.V3_1_AVR;
     }
 
     @Override public boolean online() { return true; }
