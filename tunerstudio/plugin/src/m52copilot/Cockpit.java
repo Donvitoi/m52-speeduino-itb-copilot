@@ -7,10 +7,15 @@ import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.GraphicsConfiguration;
+import java.awt.GraphicsEnvironment;
+import java.awt.Insets;
 import java.awt.Point;
+import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.Shape;
 import java.awt.Toolkit;
+import java.awt.Window;
 import java.awt.datatransfer.StringSelection;
 import java.awt.event.ActionEvent;
 import java.awt.event.MouseAdapter;
@@ -20,26 +25,41 @@ import java.awt.geom.Arc2D;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.Path2D;
 import java.awt.geom.Rectangle2D;
+import java.awt.image.BufferedImage;
 import java.io.File;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.swing.AbstractAction;
 import javax.swing.JComponent;
 import javax.swing.JFileChooser;
 import javax.swing.KeyStroke;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
-import javax.swing.UIManager;
 import javax.swing.filechooser.FileNameExtensionFilter;
 
 /** The whole screen as one painted component: same look and behaviour under any look and feel TunerStudio may be running. */
 final class Cockpit extends JComponent {
     private static final String[] VIEWS = {"VE", "Erro %", "Mudou %"};
     private static final String[] VOICES = {"Voz desligada", "Voz: só alertas", "Voz: guia"};
+    private static final String[] VOICES_SHORT = {"Voz: off", "Voz: alerta", "Voz: guia"};
+    private static final String[] QUALITIES = {"Turbo", "Normal", "Retina"};
+    private static final int[][] PRESETS = {{900, 560}, {1180, 740}, {1360, 840}, {1600, 960}};
+    static final double SCALE_MIN = 0.70, SCALE_MAX = 1.50;
+    static final int RES_MIN_W = 800, RES_MAX_W = 1920;
+    private static final double RES_RATIO = 740.0 / 1180.0;
+    private static final Object PREFS_LOCK = new Object();
+    private static final AtomicLong PREFS_SEQ = new AtomicLong();
 
     static final class Hit {
         final Rectangle2D area;
@@ -70,44 +90,78 @@ final class Cockpit extends JComponent {
     private Session live, other;
     private TsEcu ecu;
     private LogFile file;
-    private String error = "", note = "", open = "", over = "", pressed = "", spoken = "";
+    private String error = "", note = "", open = "", over = "", pressed = "", spoken = "", dragSlider = "";
     private Ink ink = Ink.NIGHT;
-    private double s = 1, scroll, scrollMax, cost;
-    private int phase = -1, mode, voiceLevel;
-    private boolean briefed;
+    private double s = 1, uiScale = 1.0, scroll, scrollMax, cost, fps = 30;
+    private int phase = -1, mode, voiceLevel, renderQuality = 1;
+    private int prefW = 1180, prefH = 740, dragResW = 1180, dragResH = 740;
+    private boolean briefed, displayOpen;
     private Sheet sheet;
     private Point mouse = new Point(-99, -99);
+    private int lastHoverCell = -1, lastTipX = -99, lastTipY = -99;
+    private Rectangle2D scaleTrack, resTrack, dragTrack;
+    private BufferedImage gridCache;
+    private long gridSig = Long.MIN_VALUE;
+    private int cacheW, cacheH, gridBuilds;
     private Voice voice;
     private boolean[] ready = {};
     private long[] flash = {};
-    private long noteUntil, spokenAt;
+    private long noteUntil, spokenAt, lastFrameNs;
     private File folder;
-    private final Timer timer = new Timer(60, e -> tick());
+    private final Timer timer = new Timer(33, e -> tick());
 
     Cockpit() {
-        setPreferredSize(new Dimension(1180, 740));
+        loadUiPrefs();
+        dragResW = prefW;
+        dragResH = prefH;
+        setPreferredSize(new Dimension(prefW, prefH));
         setMinimumSize(new Dimension(760, 480));
+        setOpaque(true);
+        setDoubleBuffered(true);
         setFocusable(true);
         MouseAdapter m = new MouseAdapter() {
             @Override public void mouseMoved(MouseEvent e) { hover(e.getPoint()); }
 
-            @Override public void mouseDragged(MouseEvent e) { hover(e.getPoint()); }
+            @Override public void mouseDragged(MouseEvent e) {
+                if (!dragSlider.isEmpty()) {
+                    updateSliderAt(dragSlider, e.getX(), false);
+                    return;
+                }
+                hover(e.getPoint());
+            }
 
             @Override public void mouseExited(MouseEvent e) { hover(new Point(-99, -99)); }
 
             @Override public void mousePressed(MouseEvent e) {
                 requestFocusInWindow();
                 hover(e.getPoint());
+                if ("slider_escala".equals(over) || "slider_res".equals(over)) {
+                    dragSlider = over;
+                    dragTrack = "slider_escala".equals(over) ? scaleTrack : resTrack;
+                    pressed = "";
+                    updateSliderAt(dragSlider, e.getX(), false);
+                    return;
+                }
                 pressed = over;
             }
 
             @Override public void mouseReleased(MouseEvent e) {
+                if (!dragSlider.isEmpty()) {
+                    String active = dragSlider;
+                    updateSliderAt(active, e.getX(), true);
+                    dragSlider = "";
+                    dragTrack = null;
+                    hover(e.getPoint());
+                    return;
+                }
                 hover(e.getPoint());
                 if (!over.isEmpty() && over.equals(pressed)) press(over);
                 pressed = "";
             }
 
             @Override public void mouseWheelMoved(MouseWheelEvent e) {
+                Hit bg = hits.get("display_bg");
+                if (displayOpen && bg != null && bg.area.contains(e.getPoint())) return;
                 scroll = Math.max(0, Math.min(scrollMax, scroll + e.getPreciseWheelRotation() * 28 * s));
                 repaint();
             }
@@ -118,7 +172,10 @@ final class Cockpit extends JComponent {
         getInputMap(WHEN_IN_FOCUSED_WINDOW).put(KeyStroke.getKeyStroke("ESCAPE"), "fechar");
         getActionMap().put("fechar", new AbstractAction() {
             @Override public void actionPerformed(ActionEvent e) {
-                sheet = null;
+                dragSlider = "";
+                dragTrack = null;
+                if (sheet != null) sheet = null;
+                else if (displayOpen) displayOpen = false;
                 repaint();
             }
         });
@@ -130,6 +187,8 @@ final class Cockpit extends JComponent {
                 if (active != null) {
                     boolean wasArmed = active.view != null && active.view.armed;
                     sheet = null;
+                    dragSlider = "";
+                    dragTrack = null;
                     active.disarmNow("Acerto desligado pela tecla ESPAÇO (parada rápida).");
                     if (wasArmed) tell("ESPAÇO: acerto desligado imediatamente.");
                     repaint();
@@ -165,6 +224,8 @@ final class Cockpit extends JComponent {
     void closed() {
         leave();
         sheet = null;
+        dragSlider = "";
+        dragTrack = null;
         if (voice != null) voice.silence();
         voiceLevel = 0;
     }
@@ -199,15 +260,213 @@ final class Cockpit extends JComponent {
         return true;
     }
 
+    double uiScale() { return uiScale; }
+
+    int prefWidth() { return prefW; }
+
+    int prefHeight() { return prefH; }
+
+    int renderQuality() { return renderQuality; }
+
+    double frameCostMs() { return cost; }
+
+    int gridBuilds() { return gridBuilds; }
+
+    void setUiScale(double next, boolean save) {
+        double clamped = Math.rint(Math.max(SCALE_MIN, Math.min(SCALE_MAX, next)) * 20.0) / 20.0;
+        if (Math.abs(clamped - uiScale) > 1e-6) {
+            uiScale = clamped;
+            gridSig = Long.MIN_VALUE;
+            repaint();
+        }
+        if (save) saveUiPrefs();
+    }
+
+    void applyWindowSize(int w, int h) {
+        int cw = Math.max(RES_MIN_W, Math.min(RES_MAX_W, (int) Math.round(w / 20.0) * 20));
+        int ch = Math.max(500, Math.min(1120, (int) Math.round(h / 10.0) * 10));
+        Rectangle usable = usableScreenBounds();
+        if (usable != null) {
+            cw = Math.min(cw, Math.max(RES_MIN_W, usable.width - 24));
+            ch = Math.min(ch, Math.max(500, usable.height - 48));
+        }
+        prefW = dragResW = cw;
+        prefH = dragResH = ch;
+        setPreferredSize(new Dimension(cw, ch));
+        gridSig = Long.MIN_VALUE;
+        Window win = SwingUtilities.getWindowAncestor(this);
+        if (win != null) {
+            Insets ins = win.getInsets();
+            int ww = cw + ins.left + ins.right;
+            int wh = ch + ins.top + ins.bottom;
+            if (usable != null) {
+                ww = Math.min(ww, usable.width);
+                wh = Math.min(wh, usable.height);
+            }
+            win.setSize(ww, wh);
+            if (usable != null) {
+                int nx = Math.max(usable.x, Math.min(win.getX(), usable.x + usable.width - ww));
+                int ny = Math.max(usable.y, Math.min(win.getY(), usable.y + usable.height - wh));
+                if (nx != win.getX() || ny != win.getY()) win.setLocation(nx, ny);
+            }
+            win.revalidate();
+        } else {
+            revalidate();
+        }
+        saveUiPrefs();
+        repaint();
+    }
+
+    private void fitToScreen() {
+        Rectangle usable = usableScreenBounds();
+        if (usable == null) {
+            applyWindowSize(1360, 840);
+            return;
+        }
+        applyWindowSize((int) (usable.width * 0.92), (int) (usable.height * 0.90));
+        tell("Janela ajustada para a tela atual (" + prefW + "×" + prefH + ").");
+    }
+
+    private Rectangle usableScreenBounds() {
+        if (GraphicsEnvironment.isHeadless()) return null;
+        try {
+            GraphicsConfiguration gc = getGraphicsConfiguration();
+            if (gc == null) gc = GraphicsEnvironment.getLocalGraphicsEnvironment().getDefaultScreenDevice().getDefaultConfiguration();
+            Rectangle b = new Rectangle(gc.getBounds());
+            Insets in = Toolkit.getDefaultToolkit().getScreenInsets(gc);
+            b.x += in.left;
+            b.y += in.top;
+            b.width = Math.max(RES_MIN_W, b.width - in.left - in.right);
+            b.height = Math.max(500, b.height - in.top - in.bottom);
+            return b;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private void updateSliderAt(String id, int mx, boolean done) {
+        Rectangle2D track = (!dragSlider.isEmpty() && dragTrack != null)
+                ? dragTrack
+                : ("slider_escala".equals(id) ? scaleTrack : resTrack);
+        if (track == null || track.getWidth() <= 1) return;
+        double frac = Math.max(0.0, Math.min(1.0, (mx - track.getX()) / track.getWidth()));
+        if ("slider_escala".equals(id)) {
+            setUiScale(SCALE_MIN + frac * (SCALE_MAX - SCALE_MIN), done);
+        } else {
+            int rw = RES_MIN_W + (int) Math.round((frac * (RES_MAX_W - RES_MIN_W)) / 20.0) * 20;
+            int rh = Math.max(500, Math.min(1120, (int) Math.round((rw * RES_RATIO) / 10.0) * 10));
+            dragResW = rw;
+            dragResH = rh;
+            if (done) applyWindowSize(rw, rh);
+            else repaint();
+        }
+    }
+
+    private static Path uiPrefsPath() {
+        if (GraphicsEnvironment.isHeadless() || Boolean.getBoolean("m52copilot.noPersist")) return null;
+        return Paths.get(System.getProperty("user.home", "."), ".m52copilot", "ui.properties");
+    }
+
+    private void loadUiPrefs() {
+        Path p = uiPrefsPath();
+        if (p == null || !Files.isRegularFile(p)) return;
+        Properties props = new Properties();
+        try (InputStream in = Files.newInputStream(p)) {
+            props.load(in);
+            double sc = Double.parseDouble(props.getProperty("uiScale", "1.0"));
+            if (Double.isFinite(sc)) uiScale = Math.rint(Math.max(SCALE_MIN, Math.min(SCALE_MAX, sc)) * 20.0) / 20.0;
+            int w = Integer.parseInt(props.getProperty("prefW", "1180"));
+            int h = Integer.parseInt(props.getProperty("prefH", "740"));
+            prefW = Math.max(RES_MIN_W, Math.min(RES_MAX_W, w));
+            prefH = Math.max(500, Math.min(1120, h));
+            Rectangle usable = usableScreenBounds();
+            if (usable != null) {
+                prefW = Math.min(prefW, Math.max(RES_MIN_W, usable.width - 24));
+                prefH = Math.min(prefH, Math.max(500, usable.height - 48));
+            }
+            int rq = Integer.parseInt(props.getProperty("renderQuality", "1"));
+            renderQuality = Math.max(0, Math.min(QUALITIES.length - 1, rq));
+            if ("day".equals(props.getProperty("theme"))) ink = Ink.DAY;
+        } catch (Exception ignored) {
+            // fail-safe defaults
+        }
+    }
+
+    private void saveUiPrefs() {
+        Path p = uiPrefsPath();
+        if (p == null) return;
+        final long seq = PREFS_SEQ.incrementAndGet();
+        final Properties props = new Properties();
+        props.setProperty("uiScale", String.format(java.util.Locale.US, "%.2f", uiScale));
+        props.setProperty("prefW", String.valueOf(prefW));
+        props.setProperty("prefH", String.valueOf(prefH));
+        props.setProperty("renderQuality", String.valueOf(renderQuality));
+        props.setProperty("theme", ink == Ink.DAY ? "day" : "night");
+        Thread t = new Thread(() -> {
+            synchronized (PREFS_LOCK) {
+                if (seq != PREFS_SEQ.get()) return;
+                Path tmp = p.resolveSibling(p.getFileName().toString() + ".tmp");
+                try {
+                    Path dir = p.getParent();
+                    if (dir != null) Files.createDirectories(dir);
+                    try (OutputStream out = Files.newOutputStream(tmp)) {
+                        props.store(out, "M52-CoPilot UI preferences");
+                    }
+                    try {
+                        Files.move(tmp, p, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                    } catch (Exception moveFallback) {
+                        Files.move(tmp, p, StandardCopyOption.REPLACE_EXISTING);
+                    }
+                } catch (Exception ignored) {
+                    try { Files.deleteIfExists(tmp); } catch (Exception ignored2) { }
+                }
+            }
+        }, "m52-ui-prefs");
+        t.setDaemon(true);
+        t.start();
+    }
+
     private void hover(Point p) {
         mouse = p;
         String id = "";
         for (Map.Entry<String, Hit> e : hits.entrySet()) if (e.getValue().area.contains(p)) id = e.getKey();
-        if (!id.equals(over)) {
+        boolean changed = !id.equals(over);
+        if (changed) {
             over = id;
             setCursor(Cursor.getPredefinedCursor(id.isEmpty() || hits.get(id).run == null ? Cursor.DEFAULT_CURSOR : Cursor.HAND_CURSOR));
         }
-        repaint();
+        // Avoid 120 Hz mouseMoved repaint storms on macOS: repaint only when hover target, map cell, or active tooltip moves meaningfully.
+        if (changed) {
+            lastHoverCell = -1;
+            lastTipX = p.x;
+            lastTipY = p.y;
+            repaint();
+            return;
+        }
+        if ("mapa".equals(id)) {
+            Hit h = hits.get(id);
+            Session q = session();
+            Session.View v = q == null ? null : q.view;
+            if (h != null && v != null && v.rpm != null && v.load != null) {
+                int c = v.rpm.length, n = v.load.length;
+                int ci = Math.max(0, Math.min(c - 1, (int) ((p.x - h.area.getX()) / h.area.getWidth() * c)));
+                int cj = Math.max(0, Math.min(n - 1, (int) ((h.area.getMaxY() - p.y) / h.area.getHeight() * n)));
+                int cell = cj * c + ci;
+                if (cell != lastHoverCell || Math.abs(p.x - lastTipX) + Math.abs(p.y - lastTipY) >= 12) {
+                    lastHoverCell = cell;
+                    lastTipX = p.x;
+                    lastTipY = p.y;
+                    repaint();
+                }
+            }
+        } else if (!id.isEmpty()) {
+            Hit h = hits.get(id);
+            if (h != null && !h.tip.isEmpty() && Math.abs(p.x - lastTipX) + Math.abs(p.y - lastTipY) >= 12) {
+                lastTipX = p.x;
+                lastTipY = p.y;
+                repaint();
+            }
+        }
     }
 
     private void tell(String text) {
@@ -222,20 +481,24 @@ final class Cockpit extends JComponent {
 
     private void tick() {
         if (!isShowing()) return;
-        int pace = (int) Math.max(60, Math.min(300, cost * 8));        // on a slow laptop TunerStudio needs this thread more than we do
-        if (Math.abs(pace - timer.getDelay()) > 15) timer.setDelay(pace);
         Session q = session();
         Session.View v = q == null ? null : q.view;
+        boolean animating = !dragSlider.isEmpty() || displayOpen;
         if (v != null) {
             long t = System.currentTimeMillis();
             if (ready.length != v.settled.length) {
                 ready = v.settled.clone();
                 flash = new long[ready.length];
             }
-            for (int k = 0; k < ready.length; k++) if (v.settled[k] != ready[k]) {
-                ready[k] = v.settled[k];
-                if (ready[k]) flash[k] = t;
+            for (int k = 0; k < ready.length; k++) {
+                if (v.settled[k] != ready[k]) {
+                    ready[k] = v.settled[k];
+                    if (ready[k]) flash[k] = t;
+                }
+                if (t - flash[k] < 800) animating = true;
             }
+            if (v.connected && v.frame != null && v.frame.running()) animating = true;
+            if (v.kind == Session.Kind.LOG && !v.finished) animating = true;
             if (voiceLevel == 2 && v.kind != Session.Kind.LOG) {
                 Coach c = Coach.of(v, phase < 0 ? v.phase : phase);
                 if (!c.head.equals(spoken)) {
@@ -247,6 +510,9 @@ final class Cockpit extends JComponent {
                 }
             }
         }
+        // Smooth 30 FPS when live/animating with cached grid; graceful backoff only if frame > 12 ms, never 3 FPS slideshow.
+        int targetDelay = animating ? (cost > 18 ? 75 : cost > 10 ? 50 : 33) : 120;
+        if (timer.getDelay() != targetDelay) timer.setDelay(targetDelay);
         repaint();
     }
 
@@ -263,19 +529,26 @@ final class Cockpit extends JComponent {
             g.drawString("Erro ao desenhar: " + e, 20, 30);
         } finally {
             g.dispose();
-            cost += ((System.nanoTime() - begun) / 1e6 - cost) * .15;
+            long end = System.nanoTime();
+            double ms = (end - begun) / 1e6;
+            cost = cost <= 0 ? ms : cost + (ms - cost) * .20;
+            if (lastFrameNs > 0) {
+                double dt = (end - lastFrameNs) / 1e9;
+                if (dt > 0.005 && dt < 1.0) fps += ((1.0 / dt) - fps) * .15;
+            }
+            lastFrameNs = end;
         }
     }
 
     private void draw(Graphics2D g) {
-        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, renderQuality == 0 ? RenderingHints.VALUE_ANTIALIAS_OFF : RenderingHints.VALUE_ANTIALIAS_ON);
         g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-        g.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_ON);
-        g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
+        g.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_OFF);
+        g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_DEFAULT);
+        g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_SPEED);
         double w = getWidth(), h = getHeight();
-        Font base = UIManager.getFont("Label.font");
-        double wish = base == null ? 1 : Math.max(1, Math.min(2.2, base.getSize2D() / 13));
-        s = Math.max(.62, Math.min(Math.max(wish, Math.min(w / 1180, h / 740)), Math.min(w / 980, h / 620)));
+        double autoS = Math.max(.62, Math.min(1.35, Math.min(w / 1180.0, h / 740.0)));
+        s = Math.max(.58, Math.min(1.60, autoS * uiScale));
         ink.s = s;
         hits.clear();
         g.setColor(ink.back);
@@ -288,16 +561,21 @@ final class Cockpit extends JComponent {
             int p = phase < 0 ? v.phase : phase;
             q.focus = p;
             header(g, q, v, m, m, w - 2 * m, 50 * s);
-            double y = m + 58 * s, foot = 36 * s, side = Math.max(310 * s, Math.min(430 * s, w * .335));
+            double y = m + 58 * s, foot = 36 * s;
+            double side = Math.min(w * .42, Math.max(250 * s, Math.min(430 * s, w * .335)));
             rail(g, q, v, p, m, y, w - 2 * m, 40 * s);
             y += 50 * s;
-            double body = h - y - foot - 2 * m;
-            map(g, q, v, p, m, y, w - 2 * m - side - 10 * s, body);
+            double body = Math.max(180 * s, h - y - foot - 2 * m);
+            map(g, q, v, p, m, y, Math.max(300 * s, w - 2 * m - side - 10 * s), body);
             side(g, q, v, p, w - m - side, y, side, body);
             footer(g, q, v, m, h - m - foot, w - 2 * m, foot);
+            if (displayOpen && sheet == null) {
+                double barH = 92 * s;
+                displayBar(g, m, Math.max(m + 60 * s, h - m - foot - barH - 8 * s), w - 2 * m, barH);
+            }
         }
         if (sheet != null) sheet(g, v, w, h);
-        else tip(g, v, w, h);
+        else if (dragSlider.isEmpty()) tip(g, v, w, h);
     }
 
     private void blank(Graphics2D g, double w, double h) {
@@ -328,11 +606,12 @@ final class Cockpit extends JComponent {
 
     private void header(Graphics2D g, Session q, Session.View v, double x, double y, double w, double h) {
         stripes(g, x, y + 8 * s, 22 * s);
+        double leftW = Math.min(196 * s, w * .22);
         double a = x + 34 * s;
-        ink.put(g, "M52 Co-Pilot", a, y + 25 * s, 200 * s, 0, ink.head(20), ink.text);
+        ink.put(g, "M52 Co-Pilot", a, y + 25 * s, Math.max(60, leftW - 36 * s), 0, ink.head(20), ink.text);
         String tag = v.kind == Session.Kind.LIVE ? !v.connected ? "sem conexão" : v.replay ? "log em reprodução?" : "ao vivo" : v.kind == Session.Kind.PRACTICE ? "treino: carro virtual" : v.source.toLowerCase();
-        ink.put(g, tag, a, y + 41 * s, 150 * s, 0, ink.text(11, true), v.kind == Session.Kind.PRACTICE ? ink.rich : v.kind == Session.Kind.LOG ? ink.lean : v.replay ? ink.warn : v.connected ? ink.good : ink.soft);
-        double right = v.kind == Session.Kind.LOG ? 0 : 208 * s;
+        ink.put(g, tag, a, y + 41 * s, Math.max(60, leftW - 36 * s), 0, ink.text(11, true), v.kind == Session.Kind.PRACTICE ? ink.rich : v.kind == Session.Kind.LOG ? ink.lean : v.replay ? ink.warn : v.connected ? ink.good : ink.soft);
+        double right = v.kind == Session.Kind.LOG ? 0 : Math.min(208 * s, w * .25);
         Frame f = v.connected ? v.frame : null;
         String[] label = {"RPM", v.itb ? "carga ITB" : "MAP kPa", "pedal", "λ", "alvo λ", "água", "correção"};
         String[] value = new String[7];
@@ -344,22 +623,23 @@ final class Cockpit extends JComponent {
             if (f.running() && !f.dfco && !f.overrun()) c[3] = Math.abs(e) <= .03 ? ink.good : e > 0 ? ink.lean : ink.rich;
             c[5] = f.clt >= 100 ? ink.stop : f.clt >= 96 ? ink.warn : null;
         }
-        double from = x + 196 * s, step = (w - 196 * s - right) / 7;
+        double from = x + leftW, step = Math.max(28, (w - leftW - right) / 7);
+        Font valFont = ink.head(Math.min(23, Math.max(13, (step / s) * .38)));
         for (int i = 0; i < 7; i++) {
             double cx = from + step * (i + .5);
-            ink.put(g, value[i], cx, y + 27 * s, step, .5, ink.head(23), c[i] == null ? ink.text : c[i]);
-            ink.put(g, label[i], cx, y + 42 * s, step, .5, ink.text(10.5, false), ink.soft);
+            ink.put(g, value[i], cx, y + 27 * s, step - 4, .5, valFont, c[i] == null ? ink.text : c[i]);
+            ink.put(g, label[i], cx, y + 42 * s, step - 2, .5, ink.text(10.5, false), ink.soft);
         }
         if (right == 0) return;
-        double bx = x + w - 196 * s, bw = 196 * s;
+        double bw = Math.max(110, right - 12 * s), bx = x + w - bw;
         boolean hot = over.equals("acerto");
         Color fill = v.live ? ink.accent : ink.panel, edge = v.armed && !v.live ? ink.warn : ink.accent;
         ink.box(g, bx, y + 2 * s, bw, h - 6 * s, 10, hot ? Ink.mix(fill, ink.text, .08) : fill, edge, 2);
-        ink.put(g, v.live ? "ACERTANDO" : v.armed ? "EM PAUSA" : "LIGAR ACERTO", bx + bw / 2, y + 23 * s, bw - 16 * s, .5, ink.head(17), v.live ? ink.onAccent : v.armed ? ink.warn : ink.accent);
+        ink.put(g, v.live ? "ACERTANDO" : v.armed ? "EM PAUSA" : "LIGAR ACERTO", bx + bw / 2, y + 23 * s, bw - 14 * s, .5, ink.head(Math.min(17, bw / s * .10)), v.live ? ink.onAccent : v.armed ? ink.warn : ink.accent);
         String sub = v.live ? "toque para desligar"
                 : v.armed && !v.hold.isEmpty() ? (v.hold.startsWith("Conferindo a tabela: varie") ? "Conferindo VE " + v.proveHave + "/" + v.proveNeed : v.hold)
                 : v.armed ? "toque para desligar" : "corrige a VE em RAM";
-        ink.put(g, sub, bx + bw / 2, y + 38 * s, bw - 12 * s, .5, ink.text(10.5, false), v.live ? ink.onAccent : v.armed && !v.hold.isEmpty() ? ink.warn : ink.soft);
+        ink.put(g, sub, bx + bw / 2, y + 38 * s, bw - 10 * s, .5, ink.text(10.5, false), v.live ? ink.onAccent : v.armed && !v.hold.isEmpty() ? ink.warn : ink.soft);
         hit("acerto", bx, y + 2 * s, bw, h - 6 * s, () -> toggle(q, v), "");
     }
 
@@ -498,46 +778,16 @@ final class Cockpit extends JComponent {
                 fx += fw + 5 * s;
             }
         }
-        double left = x + 40 * s, top = y + (showFocusBar ? 62 : 40) * s, gw = w - 50 * s, gh = h - (showFocusBar ? 108 : 86) * s, cw = gw / c, ch = gh / n;
-        Font number = ink.text(Math.min(13.5, ch / s * .46), true), axis = ink.text(10.5, false);
-        double max = 0;
-        for (int k = 0; k < v.now.length; k++) {
-            int i = k % c, j = k / c;
-            double cx = left + i * cw, cy = top + (n - 1 - j) * ch;
-            boolean outOfFocus = v.regionFocus >= 0 && v.region[k] != v.regionFocus;
-            boolean inFocus = v.regionFocus >= 0 && v.region[k] == v.regionFocus;
-            Color cellCol = shade(v, k);
-            g.setColor(outOfFocus ? Ink.mix(cellCol, ink.panel, .48) : cellCol);
-            g.fill(new Rectangle2D.Double(cx + .8 * s, cy + .8 * s, cw - 1.6 * s, ch - 1.6 * s));
-            if (inFocus) {
-                g.setColor(Ink.clear(ink.warn, .45));
-                g.setStroke(new BasicStroke((float) (1.1 * s)));
-                g.draw(new Rectangle2D.Double(cx + 1.2 * s, cy + 1.2 * s, cw - 2.4 * s, ch - 2.4 * s));
-            }
-            double shown = v.kind == Session.Kind.LOG && mode == 2 ? v.wanted[k] / v.base[k] - 1 : mode == 0 ? 0 : mode == 1 ? v.need[k] : v.now[k] / v.base[k] - 1;
-            boolean blank = mode == 1 && v.seconds[k] < .15 || mode == 2 && Math.abs(shown) < .002;
-            String text = mode == 0 ? String.valueOf(Math.round(v.now[k])) : blank ? "·" : Math.abs(shown) < .005 ? "0" : String.format(Tuner.BR, "%+.0f", shown * 100);
-            ink.put(g, text, cx + cw / 2, cy + ch / 2 + number.getSize2D() * .36, cw, .5, number, (outOfFocus || (v.region[k] < 0 && v.seconds[k] < .15)) ? Ink.mix(ink.panel, ink.soft, .55) : ink.text);
-            if (v.lean[k] > .5 && !v.settled[k]) {
-                g.setColor(ink.lean);
-                g.fill(new Rectangle2D.Double(cx + 1.5 * s, cy + 1.5 * s, 3 * s, ch - 3 * s));
-            }
-            if (v.settled[k]) {
-                g.setColor(ink.good);
-                g.fill(new Ellipse2D.Double(cx + cw - 7 * s, cy + 3 * s, 4 * s, 4 * s));
-            }
-            max = Math.max(max, v.seconds[k]);
-        }
-        for (int j = 0; j < n; j++) ink.put(g, String.valueOf((int) v.load[j]), left - 7 * s, top + (n - 1 - j) * ch + ch / 2 + 3.6 * s, 34 * s, 1, axis, ink.soft);
-        for (int i = 0; i < c; i++) ink.put(g, String.valueOf((int) v.rpm[i]), left + i * cw + cw / 2, top + gh + 13 * s, cw + 4 * s, .5, axis, ink.soft);
+        double left = x + 40 * s, top = y + (showFocusBar ? 62 : 40) * s, gw = Math.max(60, w - 50 * s), gh = Math.max(60, h - (showFocusBar ? 108 : 86) * s), cw = gw / c, ch = gh / n;
+        drawCachedGrid(g, v, x + 2 * s, top - 2 * s, left, top, gw, gh, c, n, cw, ch);
         double phaseNow = (System.currentTimeMillis() % 1400) / 1400.0, pulse = .5 + .5 * Math.sin(phaseNow * 2 * Math.PI);
         for (int k = 0; k < flash.length && k < v.now.length; k++) {
             double age = (System.currentTimeMillis() - flash[k]) / 800.0;
             if (age >= 1) continue;
             double cx = left + (k % c + .5) * cw, cy = top + (n - .5 - k / c) * ch, r = (8 + 26 * age) * s;
             g.setColor(Ink.clear(ink.good, 1 - age));
-            g.setStroke(new BasicStroke((float) (3 * s)));
-            g.draw(new Ellipse2D.Double(cx - r, cy - r, 2 * r, 2 * r));
+            g.setStroke(ink.stroke(3.0));
+            g.drawOval((int) Math.round(cx - r), (int) Math.round(cy - r), (int) Math.round(2 * r), (int) Math.round(2 * r));
         }
         if (v.next >= 0 && !v.learning && v.verified) {
             double cx = left + v.next % c * cw, cy = top + (n - 1 - v.next / c) * ch, grow = 2 * s + pulse * 2.5 * s;
@@ -546,25 +796,26 @@ final class Cockpit extends JComponent {
         Frame f = v.frame;
         if (f != null && v.connected && f.running() && v.kind != Session.Kind.LOG) {
             Shape clip = g.getClip();
-            g.clip(new Rectangle2D.Double(left - 4 * s, top - 4 * s, gw + 8 * s, gh + 8 * s));
-            double px = -1, py = -1;
+            g.clipRect((int) (left - 4 * s), (int) (top - 4 * s), (int) (gw + 8 * s), (int) (gh + 8 * s));
+            int px = Integer.MIN_VALUE, py = 0;
+            g.setStroke(ink.stroke(2.4));
             for (int i = 0; i < v.trail.length; i++) {
-                double a = left + (index(v.rpm, v.trail[i][0]) + .5) * cw, b = top + (n - .5 - index(v.load, v.trail[i][1])) * ch;
-                if (px >= 0) {
+                int ax = (int) Math.round(left + (index(v.rpm, v.trail[i][0]) + .5) * cw);
+                int ay = (int) Math.round(top + (n - .5 - index(v.load, v.trail[i][1])) * ch);
+                if (px != Integer.MIN_VALUE) {
                     g.setColor(Ink.clear(ink.accent, .55 * i / v.trail.length));
-                    g.setStroke(new BasicStroke((float) (2.4 * s), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-                    g.draw(new java.awt.geom.Line2D.Double(px, py, a, b));
+                    g.drawLine(px, py, ax, ay);
                 }
-                px = a;
-                py = b;
+                px = ax;
+                py = ay;
             }
             double a = left + (index(v.rpm, f.rpm) + .5) * cw, b = top + (n - .5 - index(v.load, f.load)) * ch, r = (v.learning ? 9 + 2 * pulse : 8) * s;
             g.setColor(Ink.clear(v.learning ? ink.good : ink.accent, .3));
-            g.fill(new Ellipse2D.Double(a - r - 4 * s, b - r - 4 * s, 2 * r + 8 * s, 2 * r + 8 * s));
+            g.fillOval((int) Math.round(a - r - 4 * s), (int) Math.round(b - r - 4 * s), (int) Math.round(2 * (r + 4 * s)), (int) Math.round(2 * (r + 4 * s)));
             g.setColor(ink.back);
-            g.fill(new Ellipse2D.Double(a - r, b - r, 2 * r, 2 * r));
+            g.fillOval((int) Math.round(a - r), (int) Math.round(b - r), (int) Math.round(2 * r), (int) Math.round(2 * r));
             g.setColor(v.learning ? ink.good : ink.accent);
-            g.fill(new Ellipse2D.Double(a - r + 2.5 * s, b - r + 2.5 * s, 2 * r - 5 * s, 2 * r - 5 * s));
+            g.fillOval((int) Math.round(a - r + 2.5 * s), (int) Math.round(b - r + 2.5 * s), (int) Math.round(2 * (r - 2.5 * s)), (int) Math.round(2 * (r - 2.5 * s)));
             g.setClip(clip);
         }
         double lx = left, ly = y + h - 11 * s;
@@ -574,15 +825,124 @@ final class Cockpit extends JComponent {
             ink.box(g, lx, ly - 9 * s, 11 * s, 11 * s, 3, key[i] == ink.raised ? ink.raised : Ink.mix(ink.raised, key[i], .7), key[i] == ink.raised ? ink.line : null, 1);
             lx += 16 * s + ink.put(g, name[i], lx + 16 * s, ly, 200 * s, 0, ink.text(11, false), ink.soft) + 14 * s;
         }
-        ink.put(g, (v.itb ? "vertical: % de carga ITB" : "vertical: MAP em kPa") + " · horizontal: RPM", x + w - 14 * s, ly, w - (lx - x) - 20 * s, 1, ink.text(11, false), ink.soft);
+        ink.put(g, (v.itb ? "vertical: % de carga ITB" : "vertical: MAP em kPa") + " · horizontal: RPM", x + w - 14 * s, ly, Math.max(40, w - (lx - x) - 20 * s), 1, ink.text(11, false), ink.soft);
         hit("mapa", left, top, gw, gh, null, "");
     }
 
-    /** Continuous position on a table axis, 0..n-1. */
+    /** Renders the 16x16 VE grid and axis labels into a cached offscreen image; repaints only when data/layout changes. */
+    private void drawCachedGrid(Graphics2D g, Session.View v, double ox, double oy, double left, double top, double gw, double gh, int c, int n, double cw, double ch) {
+        double logicalW = Math.max(40, (left - ox) + gw + 8 * s);
+        double logicalH = Math.max(40, (top - oy) + gh + 18 * s);
+        double deviceScale = g.getTransform() != null ? Math.max(1.0, Math.min(2.0, g.getTransform().getScaleX())) : 1.0;
+        double bufScale = renderQuality == 0 ? 0.75 : renderQuality == 2 ? deviceScale : 1.0;
+        int bw = Math.max(16, (int) Math.ceil(logicalW * bufScale));
+        int bh = Math.max(16, (int) Math.ceil(logicalH * bufScale));
+        long sig = gridSignature(v, bw, bh, bufScale);
+        if (gridCache == null || cacheW != bw || cacheH != bh || sig != gridSig) {
+            if (gridCache == null || cacheW != bw || cacheH != bh) {
+                gridCache = new BufferedImage(bw, bh, BufferedImage.TYPE_INT_RGB);
+                cacheW = bw;
+                cacheH = bh;
+            }
+            Graphics2D cg = gridCache.createGraphics();
+            try {
+                cg.setRenderingHint(RenderingHints.KEY_ANTIALIASING, renderQuality == 0 ? RenderingHints.VALUE_ANTIALIAS_OFF : RenderingHints.VALUE_ANTIALIAS_ON);
+                cg.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+                cg.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_OFF);
+                cg.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_SPEED);
+                cg.scale(bufScale, bufScale);
+                cg.setColor(ink.panel);
+                cg.fillRect(0, 0, (int) Math.ceil(logicalW) + 2, (int) Math.ceil(logicalH) + 2);
+                double gx = left - ox, gy = top - oy;
+                Font number = ink.text(Math.min(13.5, Math.max(7.5, ch / s * .46)), true);
+                Font axis = ink.text(10.5, false);
+                Color dimText = Ink.mix(ink.panel, ink.soft, .55);
+                Color focusEdge = Ink.clear(ink.warn, .45);
+                for (int k = 0; k < v.now.length; k++) {
+                    int i = k % c, j = k / c;
+                    double cx = gx + i * cw, cy = gy + (n - 1 - j) * ch;
+                    boolean outOfFocus = v.regionFocus >= 0 && v.region[k] != v.regionFocus;
+                    boolean inFocus = v.regionFocus >= 0 && v.region[k] == v.regionFocus;
+                    Color cellCol = shade(v, k);
+                    cg.setColor(outOfFocus ? Ink.mix(cellCol, ink.panel, .48) : cellCol);
+                    int rx = (int) Math.round(cx + .8 * s), ry = (int) Math.round(cy + .8 * s);
+                    int rw = Math.max(1, (int) Math.round(cw - 1.6 * s)), rh = Math.max(1, (int) Math.round(ch - 1.6 * s));
+                    cg.fillRect(rx, ry, rw, rh);
+                    if (inFocus) {
+                        cg.setColor(focusEdge);
+                        cg.setStroke(ink.stroke(1.1));
+                        cg.drawRect(rx, ry, Math.max(1, rw - 1), Math.max(1, rh - 1));
+                    }
+                    double shown = v.kind == Session.Kind.LOG && mode == 2 ? v.wanted[k] / v.base[k] - 1 : mode == 0 ? 0 : mode == 1 ? v.need[k] : v.now[k] / v.base[k] - 1;
+                    boolean blank = mode == 1 && v.seconds[k] < .15 || mode == 2 && Math.abs(shown) < .002;
+                    String text = mode == 0 ? String.valueOf(Math.round(v.now[k])) : blank ? "·" : Math.abs(shown) < .005 ? "0" : String.format(Tuner.BR, "%+.0f", shown * 100);
+                    ink.put(cg, text, cx + cw / 2, cy + ch / 2 + number.getSize2D() * .36, cw, .5, number, (outOfFocus || (v.region[k] < 0 && v.seconds[k] < .15)) ? dimText : ink.text);
+                    if (v.lean[k] > .5 && !v.settled[k]) {
+                        cg.setColor(ink.lean);
+                        cg.fillRect((int) Math.round(cx + 1.5 * s), (int) Math.round(cy + 1.5 * s), Math.max(2, (int) Math.round(3 * s)), Math.max(1, (int) Math.round(ch - 3 * s)));
+                    }
+                    if (v.settled[k]) {
+                        cg.setColor(ink.good);
+                        int dr = Math.max(3, (int) Math.round(4 * s));
+                        cg.fillOval((int) Math.round(cx + cw - 7 * s), (int) Math.round(cy + 3 * s), dr, dr);
+                    }
+                }
+                for (int j = 0; j < n; j++) ink.put(cg, String.valueOf((int) v.load[j]), gx - 7 * s, gy + (n - 1 - j) * ch + ch / 2 + 3.6 * s, 34 * s, 1, axis, ink.soft);
+                for (int i = 0; i < c; i++) ink.put(cg, String.valueOf((int) v.rpm[i]), gx + i * cw + cw / 2, gy + gh + 13 * s, cw + 4 * s, .5, axis, ink.soft);
+            } finally {
+                cg.dispose();
+            }
+            gridSig = sig;
+            gridBuilds++;
+        }
+        g.drawImage(gridCache, (int) Math.round(ox), (int) Math.round(oy), (int) Math.round(logicalW), (int) Math.round(logicalH), null);
+    }
+
+    private long gridSignature(Session.View v, int bw, int bh, double bufScale) {
+        long h = 0xcbf29ce484222325L;
+        h = (h ^ bw) * 0x100000001b3L;
+        h = (h ^ bh) * 0x100000001b3L;
+        h = (h ^ (int) Math.round(bufScale * 100)) * 0x100000001b3L;
+        h = (h ^ (int) Math.round(s * 100)) * 0x100000001b3L;
+        h = (h ^ (ink == Ink.NIGHT ? 1 : 2)) * 0x100000001b3L;
+        h = (h ^ mode) * 0x100000001b3L;
+        h = (h ^ (v.regionFocus + 8)) * 0x100000001b3L;
+        h = (h ^ v.kind.ordinal()) * 0x100000001b3L;
+        h = (h ^ renderQuality) * 0x100000001b3L;
+        h = (h ^ v.rpm.length) * 0x100000001b3L;
+        h = (h ^ v.load.length) * 0x100000001b3L;
+        for (double r : v.rpm) h = (h ^ (int) Math.round(r * 10)) * 0x100000001b3L;
+        for (double l : v.load) h = (h ^ (int) Math.round(l * 10)) * 0x100000001b3L;
+        for (int k = 0; k < v.now.length; k++) {
+            int needQ = Math.max(0, Math.min(1023, (int) Math.round(v.need[k] * 100) + 512));
+            int secQ = Math.min(31, (int) (v.seconds[k] * 20));
+            int sdQ = Math.min(15, (int) Math.round(v.sd[k] * 50));
+            int packed = ((int) Math.round(v.now[k]) & 0x1ff)
+                    | (needQ << 9)
+                    | ((v.settled[k] ? 1 : 0) << 19)
+                    | ((v.lean[k] > .5 ? 1 : 0) << 20)
+                    | (((v.region[k] + 2) & 7) << 21)
+                    | ((v.seconds[k] >= .15 ? 1 : 0) << 24)
+                    | ((secQ & 7) << 25)
+                    | (sdQ << 28);
+            h = (h ^ packed) * 0x100000001b3L;
+            if (mode == 2) {
+                h = (h ^ (int) Math.round(v.base[k] * 10)) * 0x100000001b3L;
+                h = (h ^ (int) Math.round((v.kind == Session.Kind.LOG ? v.wanted[k] : v.now[k]) * 10)) * 0x100000001b3L;
+            }
+        }
+        return h;
+    }
+
+    /** Continuous position on a table axis, 0..n-1 (zero allocations, exact NaN parity with Learner.interp). */
     private static double index(double[] axis, double v) {
-        double[] i = new double[axis.length];
-        for (int k = 0; k < i.length; k++) i[k] = k;
-        return Learner.interp(axis, i, v);
+        int n = axis.length;
+        if (n <= 1 || !Double.isFinite(v) || v <= axis[0]) return 0;
+        if (v >= axis[n - 1]) return n - 1;
+        for (int k = 1; k < n; k++) {
+            if (v <= axis[k]) return (k - 1) + (v - axis[k - 1]) / Math.max(1e-9, axis[k] - axis[k - 1]);
+        }
+        return n - 1;
     }
 
     private void side(Graphics2D g, Session q, Session.View v, int p, double x, double y, double w, double h) {
@@ -700,50 +1060,166 @@ final class Cockpit extends JComponent {
     }
 
     private void footer(Graphics2D g, Session q, Session.View v, double x, double y, double w, double h) {
-        double a = x, gap = 7 * s;
-        if (v.kind == Session.Kind.LOG) {
-            a += button(g, "usar", "Usar no acerto ao vivo", a, y, h, 1, v.finished && live != null ? this::useLog : null, live == null ? "Precisa de um projeto aberto no TunerStudio" : "Soma o que este log mostrou ao mapa do carro") + gap;
-            a += button(g, "exportar", "Exportar VE sugerida", a, y, h, 0, v.finished ? () -> export(q, v) : null, "") + gap;
-            a += button(g, "resumo", "Copiar resumo", a, y, h, 0, () -> copy(v), "") + gap;
-            button(g, "sair", "Fechar log", a, y, h, 0, this::leave, "");
-        } else {
-            a += button(g, "desfazer", "Desfazer", a, y, h, 0, v.edited > 0 || v.revert ? () -> undo(q, v) : null, "Volta a VE ao início desta base") + gap;
-            a += button(g, "aceitar", v.limit > 0 ? "Aceitar base (" + v.limit + " no limite)" : "Aceitar base", a, y, h, v.limit > 0 ? 2 : 0, v.edited > 0 ? () -> accept(q, v) : null, "O mapa atual vira o novo ponto de partida, com mais 8% para cada lado") + 3 * gap;
-            if (v.kind == Session.Kind.PRACTICE) {
-                a += button(g, "pausar", q.paused ? "Continuar" : "Pausar", a, y, h, 0, () -> q.paused = !q.paused, "") + gap;
-                a += button(g, "ritmo", "Ritmo " + (int) q.speed + "×", a, y, h, 0, () -> q.speed = q.speed >= 20 ? 1 : q.speed >= 6 ? 20 : 6, "Velocidade do carro virtual") + gap;
-                button(g, "sair", "Sair do treino", a, y, h, 1, this::leave, "");
-            } else {
-                a += button(g, "treinar", "Treinar", a, y, h, 0, this::practice, "Carro virtual: não toca na sua ECU") + gap;
-                a += button(g, "abrir", "Abrir log", a, y, h, 0, this::chooseLog, "Log .mlg gravado pelo TunerStudio") + gap;
-                a += button(g, "exportar", "Exportar VE", a, y, h, 0, () -> export(q, v), "Salva um arquivo .table") + gap;
-                button(g, "resumo", "Copiar resumo", a, y, h, 0, () -> copy(v), "Texto com medições, eventos e ajustes") ;
-            }
-        }
+        boolean compact = w < 1060 * s;
+        boolean tight = w < 860 * s;
+        double gap = (tight ? 4 : compact ? 5 : 7) * s;
         double r = x + w;
-        r -= width(g, ink == Ink.NIGHT ? "Tela de dia" : "Tela de noite");
-        button(g, "tema", ink == Ink.NIGHT ? "Tela de dia" : "Tela de noite", r, y, h, 0, () -> ink = ink == Ink.NIGHT ? Ink.DAY : Ink.NIGHT, "");
-        r -= gap + width(g, VOICES[voiceLevel]);
-        button(g, "voz", VOICES[voiceLevel], r, y, h, 0, () -> {
+        String temaLbl = compact ? (ink == Ink.NIGHT ? "Dia" : "Noite") : (ink == Ink.NIGHT ? "Tela de dia" : "Tela de noite");
+        r -= width(g, temaLbl, tight);
+        button(g, "tema", temaLbl, r, y, h, 0, () -> {
+            ink = ink == Ink.NIGHT ? Ink.DAY : Ink.NIGHT;
+            gridSig = Long.MIN_VALUE;
+            saveUiPrefs();
+        }, "Alternar tema claro/escuro", tight);
+        String vozLbl = compact ? VOICES_SHORT[voiceLevel] : VOICES[voiceLevel];
+        r -= gap + width(g, vozLbl, tight);
+        button(g, "voz", vozLbl, r, y, h, 0, () -> {
             voiceLevel = (voiceLevel + 1) % 3;
             if (voice == null) voice = new Voice();
             if (voiceLevel == 0) voice.silence();
             else voice.on = true;
-        }, "");
+        }, "Alertas ou guia por voz", tight);
+        String telaLbl = (tight ? "" : "Tela ") + Math.round(uiScale * 100) + "%";
+        r -= gap + width(g, telaLbl, tight);
+        button(g, "tela", telaLbl, r, y, h, displayOpen ? 2 : 0, () -> {
+            displayOpen = !displayOpen;
+            dragResW = getWidth() >= RES_MIN_W ? getWidth() : prefW;
+            dragResH = getHeight() >= 500 ? getHeight() : prefH;
+        }, "Ajustar escala, resolução da janela e desempenho visual", tight);
+
+        double maxLeft = r - gap;
+        double a = x;
+        if (v.kind == Session.Kind.LOG) {
+            a += button(g, "usar", tight ? "Usar log" : "Usar no acerto ao vivo", a, y, h, 1, v.finished && live != null ? this::useLog : null, live == null ? "Precisa de um projeto aberto no TunerStudio" : "Soma o que este log mostrou ao mapa do carro", tight) + gap;
+            a += button(g, "exportar", compact ? "Exportar" : "Exportar VE sugerida", a, y, h, 0, v.finished ? () -> export(q, v) : null, "", tight) + gap;
+            if (a + width(g, compact ? "Resumo" : "Copiar resumo", tight) < maxLeft)
+                a += button(g, "resumo", compact ? "Resumo" : "Copiar resumo", a, y, h, 0, () -> copy(v), "", tight) + gap;
+            if (a + width(g, tight ? "Fechar" : "Fechar log", tight) <= maxLeft)
+                button(g, "sair", tight ? "Fechar" : "Fechar log", a, y, h, 0, this::leave, "", tight);
+        } else {
+            a += button(g, "desfazer", "Desfazer", a, y, h, 0, v.edited > 0 || v.revert ? () -> undo(q, v) : null, "Volta a VE ao início desta base", tight) + gap;
+            String accLbl = v.limit > 0 ? "Aceitar (" + v.limit + ")" : tight ? "Aceitar" : "Aceitar base";
+            a += button(g, "aceitar", accLbl, a, y, h, v.limit > 0 ? 2 : 0, v.edited > 0 ? () -> accept(q, v) : null, "O mapa atual vira o novo ponto de partida, com mais 8% para cada lado", tight) + (tight ? 1.2 : compact ? 1.5 : 2.5) * gap;
+            if (v.kind == Session.Kind.PRACTICE) {
+                a += button(g, "pausar", q.paused ? "Continuar" : "Pausar", a, y, h, 0, () -> q.paused = !q.paused, "", tight) + gap;
+                a += button(g, "ritmo", "Ritmo " + (int) q.speed + "×", a, y, h, 0, () -> q.speed = q.speed >= 20 ? 1 : q.speed >= 6 ? 20 : 6, "Velocidade do carro virtual", tight) + gap;
+                if (a + width(g, "Sair", tight) <= maxLeft) button(g, "sair", "Sair", a, y, h, 1, this::leave, "Sair do treino", tight);
+            } else {
+                a += button(g, "treinar", "Treinar", a, y, h, 0, this::practice, "Carro virtual: não toca na sua ECU", tight) + gap;
+                if (a + width(g, compact ? "Log" : "Abrir log", tight) <= maxLeft)
+                    a += button(g, "abrir", compact ? "Log" : "Abrir log", a, y, h, 0, this::chooseLog, "Log .mlg gravado pelo TunerStudio", tight) + gap;
+                if (a + width(g, compact ? "Exportar" : "Exportar VE", tight) <= maxLeft)
+                    a += button(g, "exportar", compact ? "Exportar" : "Exportar VE", a, y, h, 0, () -> export(q, v), "Salva um arquivo .table", tight) + gap;
+                if (a + width(g, compact ? "Resumo" : "Copiar resumo", tight) <= maxLeft)
+                    button(g, "resumo", compact ? "Resumo" : "Copiar resumo", a, y, h, 0, () -> copy(v), "Texto com medições, eventos e ajustes", tight);
+            }
+        }
     }
 
-    private double width(Graphics2D g, String label) {
-        g.setFont(ink.text(12.5, true));
-        return g.getFontMetrics().stringWidth(label) + 26 * s;
+    /** Non-blocking floating bar for live UI scale, window resolution slider/presets, and visual render quality. */
+    private void displayBar(Graphics2D g, double x, double y, double w, double h) {
+        ink.box(g, x, y, w, h, 12, Ink.mix(ink.panel, ink.raised, .35), ink.accent, 1.6);
+        hit("display_bg", x, y, w, h, null, "");
+        double pad = 12 * s, gap = 12 * s;
+        double halfW = (w - 2 * pad - gap) / 2.0;
+
+        // Row 1 Left: Scale slider (70% .. 150%) — updates live during drag
+        double sx = x + pad, sy = y + 22 * s;
+        double fracScale = (uiScale - SCALE_MIN) / (SCALE_MAX - SCALE_MIN);
+        double slblW = Math.min(118 * s, halfW * .42);
+        ink.put(g, "Escala: " + Math.round(uiScale * 100) + "%", sx, sy, slblW, 0, ink.text(12, true), ink.text);
+        scaleTrack = drawSlider(g, "slider_escala", sx + slblW + 6 * s, sy - 6 * s, Math.max(50 * s, halfW - slblW - 10 * s), fracScale,
+                "Arraste para ampliar ou reduzir fontes, botões e mapa em tempo real (70%–150%)");
+
+        // Row 1 Right: Resolution slider (800x500 .. 1920x1080) — live preview, resizes window on release
+        double rx = sx + halfW + gap;
+        int showW = "slider_res".equals(dragSlider) ? dragResW : Math.max(RES_MIN_W, getWidth() > 0 ? getWidth() : prefW);
+        int showH = "slider_res".equals(dragSlider) ? dragResH : Math.max(500, getHeight() > 0 ? getHeight() : prefH);
+        double fracRes = Math.max(0.0, Math.min(1.0, (showW - RES_MIN_W) / (double) (RES_MAX_W - RES_MIN_W)));
+        double rlblW = Math.min(144 * s, halfW * .48);
+        ink.put(g, "Resolução: " + showW + "×" + showH, rx, sy, rlblW, 0, ink.text(12, true), ink.text);
+        resTrack = drawSlider(g, "slider_res", rx + rlblW + 6 * s, sy - 6 * s, Math.max(50 * s, halfW - rlblW - 10 * s), fracRes,
+                "Arraste para redimensionar a janela do plugin (aplica ao soltar)");
+
+        // Row 2: Right-aligned Reset/Close first (collision-free), then Quality, Fit, Presets, and live FPS/ms readout
+        boolean tight = w < 960 * s;
+        double rowY = y + 52 * s, bh = 28 * s, bx = x + pad, bgap = (tight ? 4 : 6) * s;
+        double rightX = x + w - pad;
+        String closeLbl = "Fechar";
+        rightX -= width(g, closeLbl, tight);
+        button(g, "tela_fechar", closeLbl, rightX, rowY, bh, 0, () -> displayOpen = false, "Fechar ajustes de tela (ESC)", tight);
+        String resetLbl = tight ? "Reset" : "Reset 100%";
+        rightX -= bgap + width(g, resetLbl, tight);
+        button(g, "tela_reset", resetLbl, rightX, rowY, bh, 0, () -> {
+            uiScale = 1.0;
+            renderQuality = 1;
+            applyWindowSize(1180, 740);
+            tell("Escala e resolução restauradas (100% · 1180×740 · Normal).");
+        }, "Restaurar escala 100%, 1180×740 e qualidade Normal", tight);
+
+        double maxL = rightX - bgap;
+        String qLbl = "Render: " + QUALITIES[renderQuality];
+        if (bx + width(g, qLbl, tight) <= maxL) {
+            bx += button(g, "qualidade", qLbl, bx, rowY, bh, 2, () -> {
+                renderQuality = (renderQuality + 1) % QUALITIES.length;
+                gridSig = Long.MIN_VALUE;
+                saveUiPrefs();
+                tell("Qualidade visual: " + QUALITIES[renderQuality] + (renderQuality == 0 ? " (máxima fluidez)" : renderQuality == 2 ? " (HiDPI/Retina nítido)" : " (equilibrado)"));
+            }, "Turbo (mais rápido), Normal (padrão) ou Retina (HiDPI nítido)", tight) + bgap;
+        }
+        String fitLbl = tight ? "Ajustar" : "Ajustar tela";
+        if (bx + width(g, fitLbl, tight) <= maxL) {
+            bx += button(g, "res_fit", fitLbl, bx, rowY, bh, 0, this::fitToScreen, "Encaixar na tela atual com margem segura", tight) + bgap;
+        }
+        String[] presetIds = {"res_900", "res_1180", "res_1360", "res_1600"};
+        for (int i = 0; i < PRESETS.length; i++) {
+            int pw = PRESETS[i][0], ph = PRESETS[i][1];
+            String plbl = pw + "×" + ph;
+            if (bx + width(g, plbl, tight) > maxL) break;
+            boolean cur = Math.abs(showW - pw) <= 24 && Math.abs(showH - ph) <= 24;
+            bx += button(g, presetIds[i], plbl, bx, rowY, bh, cur ? 2 : 0, () -> applyWindowSize(pw, ph), "Redimensionar janela para " + plbl, tight) + bgap;
+        }
+
+        double perfSpace = maxL - bx - 4 * s;
+        if (perfSpace > 80 * s) {
+            String perf = String.format(Tuner.BR, "%.1f ms · %.0f fps", cost, Math.min(60, fps));
+            ink.put(g, perf, bx + 4 * s, rowY + bh / 2 + 4 * s, perfSpace, 0, ink.text(11, false), ink.soft);
+        }
+    }
+
+    private Rectangle2D drawSlider(Graphics2D g, String id, double x, double cy, double w, double frac, String tip) {
+        double clamped = Math.max(0.0, Math.min(1.0, frac));
+        double th = 6 * s;
+        ink.box(g, x, cy - th / 2, w, th, 3, ink.back, ink.line, 1.0);
+        if (clamped > 0.005) ink.box(g, x, cy - th / 2, Math.max(th, w * clamped), th, 3, ink.accent, null, 0);
+        double kx = x + w * clamped, kr = (id.equals(dragSlider) || id.equals(over) ? 8.5 : 7.0) * s;
+        g.setColor(ink.back);
+        g.fillOval((int) Math.round(kx - kr - 1.5 * s), (int) Math.round(cy - kr - 1.5 * s), (int) Math.round(2 * (kr + 1.5 * s)), (int) Math.round(2 * (kr + 1.5 * s)));
+        g.setColor(id.equals(dragSlider) ? ink.warn : ink.accent);
+        g.fillOval((int) Math.round(kx - kr), (int) Math.round(cy - kr), (int) Math.round(2 * kr), (int) Math.round(2 * kr));
+        Rectangle2D track = new Rectangle2D.Double(x, cy - 12 * s, w, 24 * s);
+        hit(id, track.getX() - 8 * s, track.getY(), track.getWidth() + 16 * s, track.getHeight(), () -> updateSliderAt(id, mouse.x, true), tip);
+        return track;
+    }
+
+    private double width(Graphics2D g, String label) { return width(g, label, false); }
+
+    private double width(Graphics2D g, String label, boolean tight) {
+        g.setFont(ink.text(tight ? 11.5 : 12.5, true));
+        return g.getFontMetrics().stringWidth(label) + (tight ? 14 : 26) * s;
     }
 
     /** style 0 quiet, 1 main, 2 outlined. A null action draws it disabled. */
     private double button(Graphics2D g, String id, String label, double x, double y, double h, int style, Runnable run, String tip) {
-        double w = width(g, label);
+        return button(g, id, label, x, y, h, style, run, tip, false);
+    }
+
+    private double button(Graphics2D g, String id, String label, double x, double y, double h, int style, Runnable run, String tip, boolean tight) {
+        double w = width(g, label, tight);
         boolean hot = over.equals(id) && run != null;
         Color fill = run == null ? ink.panel : style == 1 ? ink.accent : style == 2 ? ink.panel : ink.raised;
         ink.box(g, x, y, w, h, 8, hot ? Ink.mix(fill, ink.text, pressed.equals(id) ? .22 : .12) : fill, style == 2 && run != null ? ink.accent : null, 1.4);
-        ink.put(g, label, x + w / 2, y + h / 2 + 4.4 * s, w, .5, ink.text(12.5, true), run == null ? Ink.mix(ink.panel, ink.soft, .5) : style == 1 ? ink.onAccent : style == 2 ? ink.accent : ink.text);
+        ink.put(g, label, x + w / 2, y + h / 2 + 4.4 * s, w - 4 * s, .5, ink.text(tight ? 11.5 : 12.5, true), run == null ? Ink.mix(ink.panel, ink.soft, .5) : style == 1 ? ink.onAccent : style == 2 ? ink.accent : ink.text);
         hit(id, x, y, w, h, run, tip);
         return w;
     }
