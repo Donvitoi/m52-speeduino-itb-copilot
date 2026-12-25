@@ -561,6 +561,62 @@ public final class HostTest {
         check("v2.2: seletor Auto/Manual de etapas e faixa-alvo Cruzeiro funcionam na tela",
                 jumpCruise && focusedVe && manualTrans && focusedTrans && backAuto,
                 "cruise=" + jumpCruise + " ve=" + focusedVe + " trans=" + focusedTrans + " auto=" + backAuto);
+
+        // v2.3: Display Bar (Scale slider, Resolution slider/presets, Quality toggle, Reset) & VE grid cache perf
+        boolean openedDisp = press(rp, "tela");
+        draw(rp);
+        Cockpit cp = screen(rp);
+        boolean hasSliders = cp.hits.containsKey("display_bg") && cp.hits.containsKey("slider_escala") && cp.hits.containsKey("slider_res")
+                && cp.hits.containsKey("qualidade") && cp.hits.containsKey("res_1360") && cp.hits.containsKey("tela_reset");
+        // P1 regression: dragging slider_escala monotonically right must never jump backwards!
+        java.awt.geom.Rectangle2D sArea = cp.hits.get("slider_escala").area;
+        boolean monoScale = true;
+        int sx0 = (int) Math.round(sArea.getX() + 10), sx1 = (int) Math.round(sArea.getMaxX() - 10), sy0 = (int) Math.round(sArea.getCenterY());
+        final double[] prevS = {0.0};
+        final boolean[] monoArr = {true};
+        edt(() -> {
+            cp.dispatchEvent(new java.awt.event.MouseEvent(cp, java.awt.event.MouseEvent.MOUSE_PRESSED, System.currentTimeMillis(), 0, sx0, sy0, 1, false));
+            prevS[0] = cp.uiScale();
+            for (int mx = sx0; mx <= sx1; mx += 2) {
+                cp.dispatchEvent(new java.awt.event.MouseEvent(cp, java.awt.event.MouseEvent.MOUSE_DRAGGED, System.currentTimeMillis(), 0, mx, sy0, 0, false));
+                double curS = cp.uiScale();
+                if (curS + 1e-9 < prevS[0]) monoArr[0] = false;
+                prevS[0] = curS;
+                BufferedImage b = new BufferedImage(1180, 740, BufferedImage.TYPE_INT_RGB);
+                Graphics2D g = b.createGraphics();
+                cp.paint(g);
+                g.dispose();
+            }
+            cp.dispatchEvent(new java.awt.event.MouseEvent(cp, java.awt.event.MouseEvent.MOUSE_RELEASED, System.currentTimeMillis(), 0, sx1, sy0, 1, false));
+        });
+        monoScale = monoArr[0] && prevS[0] > 1.30;
+        edt(() -> cp.setUiScale(1.25, false));
+        boolean picked1360 = press(rp, "res_1360");
+        boolean cycledQual = press(rp, "qualidade");
+        boolean scaledOk = Math.abs(cp.uiScale() - 1.25) < 1e-6 && cp.prefWidth() == 1360 && cp.prefHeight() == 840 && cp.renderQuality() == 2;
+        // Stress-paint at 760x480 with 150% scale and verify zero crash/overlap + reset restores 100%/1180x740/Normal
+        edt(() -> {
+            cp.setUiScale(1.50, false);
+            cp.setSize(760, 480);
+            BufferedImage sb = new BufferedImage(760, 480, BufferedImage.TYPE_INT_RGB);
+            Graphics2D sg = sb.createGraphics();
+            cp.paint(sg);
+            sg.dispose();
+        });
+        boolean resetOk = press(rp, "tela_reset") && Math.abs(cp.uiScale() - 1.0) < 1e-6 && cp.prefWidth() == 1180 && cp.prefHeight() == 740 && cp.renderQuality() == 1;
+        press(rp, "tela_fechar");
+        // Performance check: freeze host stream briefly and paint 20 frames -> gridCache builds only once!
+        r.silent = true;
+        Thread.sleep(60);
+        draw(rp);
+        int buildsBefore = cp.gridBuilds();
+        long t0 = System.nanoTime();
+        for (int f = 0; f < 20; f++) draw(rp);
+        double avgMs = (System.nanoTime() - t0) / 20e6;
+        int buildsDelta = cp.gridBuilds() - buildsBefore;
+        check("v2.3: barra Tela/Escala/Resolução (arrasto monotônico, backdrop) e cache VE rápido",
+                openedDisp && hasSliders && monoScale && picked1360 && cycledQual && scaledOk && resetOk && buildsDelta == 0 && avgMs < 25.0,
+                String.format("sliders=%s mono=%s scaled=%s reset=%s cacheMiss=%d avg=%.2fms", hasSliders, monoScale, scaledOk, resetOk, buildsDelta, avgMs));
         edt(rp::close);
         r.run = false;
     }
