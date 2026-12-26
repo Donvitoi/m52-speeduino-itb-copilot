@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="ISO-8859-1"?>
 <msq xmlns="http://www.msefi.com/:msq">
-<bibliography author="TunerStudio MS 3.3.01 - EFI Analytics, Inc." tuneComment="" writeDate="Sun Dec 13 21:18:10 BRST 2026"/>
+<bibliography author="TunerStudio MS 3.3.01 - EFI Analytics, Inc." tuneComment="" writeDate="Sat Dec 26 19:13:55 BRST 2026"/>
 <versionInfo fileFormat="5.0" firmwareInfo="Speeduino+2025.01.6" nPages="15" signature="speeduino 202501"/>
 <page>
 <pcVariable name="tsCanId">"CAN ID 0"</pcVariable>
@@ -1867,8 +1867,8 @@
 <constant digits="1" name="knock_duration" units="Sec">0.2</constant>
 <constant digits="1" name="knock_recoveryStepTime" units="Sec">0.5</constant>
 <constant digits="0" name="knock_recoveryStep" units="Deg">1.0</constant>
-<constant name="fuel2Algorithm">"MAP"</constant>
-<constant name="fuel2Mode">"Off"</constant>
+<constant name="fuel2Algorithm">"TPS"</constant>
+<constant name="fuel2Mode">"Added"</constant>
 <constant name="fuel2SwitchVariable">"MAP"</constant>
 <constant digits="0" name="fuel2SwitchValue" units="kPa">200.0</constant>
 <constant name="fuel2InputPin">"3"</constant>
@@ -2003,23 +2003,23 @@
          7000.0 
          7500.0 
       </constant>
-<constant cols="1" digits="0" name="fuelLoad2Bins" rows="16" units="kPa">
-         26.0 
-         30.0 
-         40.0 
-         50.0 
+<constant cols="1" digits="1" name="fuelLoad2Bins" rows="16" units="% TPS">
+         6.5 
+         7.5 
+         10.0 
+         12.5 
+         15.0 
+         17.5 
+         20.0 
+         22.5 
+         25.0 
+         31.0 
+         37.0 
+         42.5 
+         48.5 
+         54.0 
+         56.5 
          60.0 
-         70.0 
-         80.0 
-         90.0 
-         100.0 
-         124.0 
-         148.0 
-         170.0 
-         194.0 
-         216.0 
-         226.0 
-         240.0 
       </constant>
 </page>
 <page number="11" size="192">
