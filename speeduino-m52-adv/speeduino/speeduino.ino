@@ -65,12 +65,14 @@ void setup(void)
 #if defined(M52_ADV_FORK) && defined(CORE_AVR)
   m52PaintFreeRam();
 #endif
+#if defined(M52_ADV_FORK)
+  m52AdvInit();
+#endif
   currentStatus.initialisationComplete = false; //Tracks whether the initialiseAll() function has run completely
   initialiseAll();
 #if defined(M52_ADV_FORK)
   static_assert(sizeof(struct config15) == 176U, "config15 size must remain 176 bytes");
   static_assert((PROTECT_CUT_IGN == M52_PROTECT_CUT_IGN) && (PROTECT_CUT_FUEL == M52_PROTECT_CUT_FUEL), "M52 catalyst interlock constants out of sync");
-  m52AdvInit();
 #endif
 }
 
@@ -255,7 +257,12 @@ void __attribute__((always_inline)) loop(void)
       #endif
 
       //Check for any outstanding EEPROM writes.
+#if defined(M52_ADV_FORK)
+      // M52 FW v3.1: hold deferred EEPROM writes during active brownout / cranking sag (allow USB < 1.5 V or >= 10.8 V).
+      if( (isEepromWritePending() == true) && (serialStatusFlag == SERIAL_INACTIVE) && (micros() > deferEEPROMWritesUntil) && ((currentStatus.battery10 < 15U) || (currentStatus.battery10 >= 108U)) ) { writeAllConfig(); }
+#else
       if( (isEepromWritePending() == true) && (serialStatusFlag == SERIAL_INACTIVE) && (micros() > deferEEPROMWritesUntil)) { writeAllConfig(); } 
+#endif
     }
     if (BIT_CHECK(LOOP_TIMER, BIT_TIMER_15HZ)) //Every 32 loops
     {
@@ -1327,7 +1334,8 @@ byte getVE1(void)
 #if defined(M52_ADV_FORK)
   if (m52UseItbForFuel(M52_CFG))
   {
-    currentStatus.fuelLoad = m52CalcITBLoad(M52_CFG, currentStatus.MAP, currentStatus.baro, currentStatus.RPM, currentStatus.TPS);
+    // FW v3.1: ITB load compares the mapped NL-TPS (m52State.nlTpsPct2) against itbSwitchTps; currentStatus.TPS stays linear globally.
+    currentStatus.fuelLoad = m52CalcITBLoad(M52_CFG, currentStatus.MAP, currentStatus.baro, currentStatus.RPM, m52State.nlTpsPct2);
   }
   else
 #endif

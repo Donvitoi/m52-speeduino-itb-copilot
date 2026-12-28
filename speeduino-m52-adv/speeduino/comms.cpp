@@ -69,7 +69,15 @@ static constexpr byte canId[] PROGMEM = {SERIAL_RC_OK, 0};
 //static constexpr byte codeVersion[] PROGMEM = { SERIAL_RC_OK, 's','p','e','e','d','u','i','n','o',' ','2','0','2','4','0','5','-','d','e','v'} ; //Note no null terminator in array and status variable at the start
 //static constexpr byte productString[] PROGMEM = { SERIAL_RC_OK, 'S', 'p', 'e', 'e', 'd', 'u', 'i', 'n', 'o', ' ', '2', '0', '2', '4', '.', '0', '5', '-', 'd', 'e', 'v'};
 static constexpr byte codeVersion[] PROGMEM = { SERIAL_RC_OK, 's','p','e','e','d','u','i','n','o',' ','2','0','2','5','0','1'} ; //Note no null terminator in array and status variable at the start
+#if defined(M52_ADV_FORK)
+  #if defined(STM32F407xx) || defined(CORE_STM32)
+    static constexpr byte productString[] PROGMEM = { SERIAL_RC_OK, 'S', 'p', 'e', 'e', 'd', 'u', 'i', 'n', 'o', ' ', '2', '0', '2', '5', '.', '0', '1', '.', '7', ' ', 'M', '5', '2', 'v', '3', '.', '1', '-', 'L', 'T', 'P', 'S', '-', 'S', 'T', 'M', '3', '2', '-', 'X', 'T', 'A', 'U' };
+  #else
+    static constexpr byte productString[] PROGMEM = { SERIAL_RC_OK, 'S', 'p', 'e', 'e', 'd', 'u', 'i', 'n', 'o', ' ', '2', '0', '2', '5', '.', '0', '1', '.', '7', ' ', 'M', '5', '2', 'v', '3', '.', '1', '-', 'L', 'T', 'P', 'S', '-', 'A', 'V', 'R' };
+  #endif
+#else
 static constexpr byte productString[] PROGMEM = { SERIAL_RC_OK, 'S', 'p', 'e', 'e', 'd', 'u', 'i', 'n', 'o', ' ', '2', '0', '2', '5', '.', '0', '1', '.','7'};
+#endif
 static constexpr byte testCommsResponse[] PROGMEM = { SERIAL_RC_OK, 255 };
 /// @}
 
@@ -503,30 +511,41 @@ void serialReceive(void)
     else
     {
       serialReceiveStartTime = millis();
+#if defined(M52_ADV_FORK)
+      // M52: never block loop() waiting for the 2nd header byte after a stray serial byte.
+      serialPayloadLength = 0U;
+      serialBytesRxTx = 0U;
+      serialStatusFlag = SERIAL_RECEIVE_INPROGRESS;
+#else
       serialPayloadLength = readSerialIntegralTimeout<uint16_t>();
       if (!isRxTimeout()) 
       {
-#if defined(M52_ADV_FORK)
-        if ((serialPayloadLength == 0U) || (serialPayloadLength > SERIAL_BUFFER_SIZE))
-        {
-          // M52: empty/oversize frame header (host bug, typing in a terminal, line noise, desync):
-          // never write past serialPayload and never replay the previous command.
-          flushRXbuffer();
-          sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);
-        }
-        else
-#endif
-        {
-          serialBytesRxTx = 0U;
-          serialStatusFlag = SERIAL_RECEIVE_INPROGRESS; //Flag the serial receive as being in progress
-        }
+        serialBytesRxTx = 0U;
+        serialStatusFlag = SERIAL_RECEIVE_INPROGRESS; //Flag the serial receive as being in progress
       }
+#endif
     }
   }
 
   //If there is a serial receive in progress, read as much from the buffer as possible or until we receive all bytes
   while( (primarySerial.available() > 0) && (serialStatusFlag == SERIAL_RECEIVE_INPROGRESS) )
   {
+#if defined(M52_ADV_FORK)
+    if (serialPayloadLength == 0U)
+    {
+      if (primarySerial.available() < (int)sizeof(serialPayloadLength)) { break; }
+      serialPayloadLength = readSerialIntegralTimeout<uint16_t>();
+      if (isRxTimeout()) { break; }
+      if ((serialPayloadLength == 0U) || (serialPayloadLength > SERIAL_BUFFER_SIZE))
+      {
+        serialStatusFlag = SERIAL_INACTIVE;
+        flushRXbuffer();
+        sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);
+        return;
+      }
+    }
+    else
+#endif
     if (serialBytesRxTx < serialPayloadLength )
     {
       serialPayload[serialBytesRxTx] = (byte)primarySerial.read();
@@ -534,6 +553,9 @@ void serialReceive(void)
     }
     else
     {
+#if defined(M52_ADV_FORK)
+      if (primarySerial.available() < (int)sizeof(crc_t)) { break; }
+#endif
       uint32_t incomingCrc = readSerialIntegralTimeout<uint32_t>();
       serialStatusFlag = SERIAL_INACTIVE; //The serial receive is now complete
 
@@ -551,12 +573,23 @@ void serialReceive(void)
           flushRXbuffer();
         }
       }
+#if defined(M52_ADV_FORK)
+      else
+      {
+        flushRXbuffer();
+        sendReturnCodeMsg(SERIAL_RC_TIMEOUT);
+      }
+#endif
       // else timeout - code below will kick in.
     }
   } //Data in serial buffer and serial receive in progress
 
   //Check for a timeout
+#if defined(M52_ADV_FORK)
+  if( (serialStatusFlag == SERIAL_RECEIVE_INPROGRESS) && isRxTimeout() )
+#else
   if( isRxTimeout() )
+#endif
   {
     serialStatusFlag = SERIAL_INACTIVE; //Reset the serial receive
 
@@ -605,6 +638,13 @@ void processSerialCommand(void)
       break;
 
     case 'b': // New EEPROM burn command to only burn a single page at a time 
+#if defined(M52_ADV_FORK)
+      // M52: guard EEPROM writes against active brownout / cranking voltage sag (allow USB < 1.5 V or >= 10.8 V).
+      if ( (currentStatus.battery10 >= 15U) && (currentStatus.battery10 < 108U) ) {
+        sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);
+        break;
+      }
+#endif
       if( (micros() > deferEEPROMWritesUntil)) { writeConfig(serialPayload[2]); } //Read the table number and perform burn. Note that byte 1 in the array is unused
       else { BIT_SET(currentStatus.status4, BIT_STATUS4_BURNPENDING); }
       
@@ -612,6 +652,12 @@ void processSerialCommand(void)
       break;
 
     case 'B': // Same as above, but for the comms compat mode. Slows down the burn rate and increases the defer time
+#if defined(M52_ADV_FORK)
+      if ( (currentStatus.battery10 >= 15U) && (currentStatus.battery10 < 108U) ) {
+        sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);
+        break;
+      }
+#endif
       BIT_SET(currentStatus.status4, BIT_STATUS4_COMMS_COMPAT); //Force the compat mode
       deferEEPROMWritesUntil += (EEPROM_DEFER_DELAY/4); //Add 25% more to the EEPROM defer time
       if( (micros() > deferEEPROMWritesUntil)) { writeConfig(serialPayload[2]); } //Read the table number and perform burn. Note that byte 1 in the array is unused
@@ -941,7 +987,8 @@ void processSerialCommand(void)
       uint16_t calibrationLength = word(serialPayload[5], serialPayload[6]); // Should be 256
 #if defined(M52_ADV_FORK)
       if ( (serialPayloadLength < 7U) || (((uint32_t)calibrationLength + 7U) > (uint32_t)serialPayloadLength) ||
-           ((cmd == O2_CALIBRATION_PAGE) && (((uint32_t)offset + (uint32_t)calibrationLength) > 1024UL)) )
+           ((cmd == O2_CALIBRATION_PAGE) && (((uint32_t)offset + (uint32_t)calibrationLength) > 1024UL)) ||
+           ((currentStatus.battery10 >= 15U) && (currentStatus.battery10 < 108U)) )
       {
         sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);
         break;

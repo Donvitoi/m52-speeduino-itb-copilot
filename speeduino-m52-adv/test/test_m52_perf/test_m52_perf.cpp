@@ -144,12 +144,36 @@ static void test_m52_avr_functional_sanity(void) {
     TEST_ASSERT_EQUAL_UINT8(62, m52CalcITBLoad(&c, 40, 92, 5500, 195));
     TEST_ASSERT_EQUAL_UINT8(24, m52CalcITBLoad(&c, 40, 92, 5500, 180));
 
-    c = s_cfg;                                              // L3: internal bin inversion -> MAP*100/baro
+    c = s_cfg;                                              // L3: internal bin inversion -> MAP-only load, 50 % switch load
     const uint8_t invBins[6] = { 8, 15, 12, 25, 40, 70 };
-    for (uint8_t i = 0; i < 6U; i++) { c.itbRpmBins[i] = invBins[i]; }
+    for (uint8_t i = 0; i < 6U; i++) { c.itbRpmBins[i] = invBins[i]; c.itbSwitchLoad[i] = 30U; }
     TEST_ASSERT_TRUE(m52UseItbForFuel(&c));
-    TEST_ASSERT_EQUAL_UINT8(50, m52CalcITBLoad(&c, 46, 92, 2500, 30));
+    TEST_ASSERT_EQUAL_UINT8(28, m52CalcITBLoad(&c, 46, 92, 2500, 30));
+    TEST_ASSERT_EQUAL_UINT8(75, m52CalcITBLoad(&c, 87, 92, 2500, 30));
     TEST_ASSERT_TRUE((m52State.statusFlags & M52_STAT_ITB_AN_ZONE) == 0U);
+
+    // v3.1: latched TPS fault. Same load as the healthy sensor at closed throttle up to 90 % of baro (82 kPa), then a
+    // ramp to 100 % at MAP = baro; the (synthetic) TPS is ignored.
+    c = s_cfg;
+    c.itbSwitchLoad[0] = 40U;                               // 800 rpm: 40 %, 1500 rpm and above: 50 %
+    TEST_ASSERT_EQUAL_UINT8(27, m52CalcITBLoad(&c, 45, 92, 2500, 0));
+    m52State.statusFlags |= M52_STAT_TPS_FAULT;
+    TEST_ASSERT_EQUAL_UINT8(27, m52CalcITBLoad(&c, 45, 92, 2500, 200));
+    TEST_ASSERT_EQUAL_UINT8(21, m52CalcITBLoad(&c, 45, 92, 800, 200));
+    TEST_ASSERT_EQUAL_UINT8(50, m52CalcITBLoad(&c, 82, 92, 2500, 0));
+    TEST_ASSERT_EQUAL_UINT8(75, m52CalcITBLoad(&c, 87, 92, 2500, 0));
+    TEST_ASSERT_EQUAL_UINT8(95, m52CalcITBLoad(&c, 91, 92, 2500, 0));
+    TEST_ASSERT_EQUAL_UINT8(100, m52CalcITBLoad(&c, 92, 92, 2500, 0));
+    TEST_ASSERT_EQUAL_UINT8(100, m52CalcITBLoad(&c, 65535U, 65535U, 2500, 0));
+    TEST_ASSERT_EQUAL_UINT8(75, m52CalcITBLoad(&c, 62258U, 65535U, 2500, 0));   // 32-bit ramp product
+    TEST_ASSERT_EQUAL_UINT8(90, m52CalcITBLoad(&c, 90, 92, 5500, 0));
+    c.itbBaroSwitchPct = 98U;                               // the ramp starts at 90 % of baro at the latest
+    TEST_ASSERT_EQUAL_UINT8(90, m52CalcITBLoad(&c, 90, 92, 5500, 0));
+    c.itbBaroSwitchPct = 100U;
+    TEST_ASSERT_EQUAL_UINT8(90, m52CalcITBLoad(&c, 90, 92, 5500, 0));
+    TEST_ASSERT_TRUE((m52State.statusFlags & M52_STAT_ITB_AN_ZONE) == 0U);
+    m52State.statusFlags &= (uint8_t)(~M52_STAT_TPS_FAULT);
+    TEST_ASSERT_EQUAL_UINT8(48, m52CalcITBLoad(&c, 90, 92, 5500, 0));          // working sensor: the setting counts in full
 
     c = s_cfg;                                              // widest blend (width 200) + 16/32-bit MAP branches
     for (uint8_t i = 0; i < 6U; i++) { c.itbSwitchTps[i] = 100U; }
@@ -206,6 +230,16 @@ static void test_m52_avr_perf_benchmarks(void) {
   }
   t.stop();
   emitPerf("m52CalcITBLoad", ITERS, t.duration_micros());
+
+  // Same load function with a latched TPS fault, MAP on the ramp (its most expensive branch).
+  m52State.statusFlags |= M52_STAT_TPS_FAULT;
+  t.start();
+  for (uint16_t i = 0; i < ITERS; i++) {
+    acc += m52CalcITBLoad(&s_cfg, (uint16_t)(83U + (i % 9U)), 92U, (uint16_t)(800U + (i * 55U)), 6U);
+  }
+  t.stop();
+  m52State.statusFlags &= (uint8_t)(~M52_STAT_TPS_FAULT);
+  emitPerf("m52CalcITBLoad_fault", ITERS, t.duration_micros());
 
   t.start();
   for (uint16_t i = 0; i < ITERS; i++) {

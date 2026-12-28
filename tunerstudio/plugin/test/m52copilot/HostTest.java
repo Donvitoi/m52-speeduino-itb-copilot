@@ -76,7 +76,7 @@ public final class HostTest {
                     f.load = 92;
                     f.pw = 0;
                 }
-                double[] v = {f.rpm, f.map, f.baro, f.tps, f.load, f.afr, f.target, f.ego, f.ve1, f.pw, f.ae, f.wue, f.clt + 40, f.iat + 40, f.volt, f.duty, f.advance, f.vvt, f.secl, f.syncLoss, f.engine, f.flags, f.dfco ? 1 : 0, f.sync ? 1 : 0, f.hard ? 1 : 0, f.clt * 1.8 + 32, 0};
+                double[] v = {f.rpm, f.map, f.baro, f.tps, f.load, f.afr, f.target, f.ego, f.ve1, f.pw, f.ae, f.wue, f.clt + 40, f.iat + 40, f.volt, f.duty, f.advance, f.vvt, f.secl, f.syncLoss, f.engine, f.flags, f.dfco ? 1 : 0, f.sync ? 1 : 0, f.hard ? 1 : 0, f.flags2, f.clt * 1.8 + 32, 0};
                 for (int i = 0; i < channels.size(); i++) {
                     if (changesOnly && v[i] == sent[i]) continue;
                     sent[i] = v[i];
@@ -403,21 +403,30 @@ public final class HostTest {
             Thread.sleep(600);
             check("recusa na " + (after + 1) + "ª gravação desfaz tudo", refused && h.updates > n + after && h.all().equals(before) && last(p).contains("Nada ficou alterado"), last(p));
         }
-        h.deaf = "taeThresh";
+        h.deaf = "egoMAPMax";
         int n = view(p).events.size();
         stageB(p);
-        check("ajuste que não pega desfaz tudo", wait(6, () -> view(p).events.size() > n) && h.all().equals(before) && last(p).contains("taeThresh"), last(p));
+        check("ajuste que não pega desfaz tudo", wait(6, () -> view(p).events.size() > n) && h.all().equals(before) && last(p).contains("egoMAPMax"), last(p));
         h.deaf = "";
         stageB(p);
         wait(6, () -> last(p).contains("ajuste(s) na RAM"));
         Map<String, Object> t = h.engine.tune;
-        check("Stage B completo", "Enabled".equals(t.get("m52ItbLoadEnable")) && "Disabled".equals(t.get("m52ItbIgnVvtEnable")) && "Enabled".equals(t.get("m52NlTpsEnable")) && t.get("dfcoTPSThresh").equals(2.5) && t.get("taeMinChange").equals(2.0) && t.get("taeThresh").equals(65.0) && ((double[]) t.get("taeBins"))[1] == 550 && t.get("egoMAPMax").equals(78.0), last(p));
+        check("Stage B completo", "Enabled".equals(t.get("m52ItbLoadEnable")) && "Disabled".equals(t.get("m52ItbIgnVvtEnable")) && "Enabled".equals(t.get("m52NlTpsEnable")) && t.get("dfcoTPSThresh").equals(1.0) && t.get("taeMinChange").equals(0.5) && t.get("taeThresh").equals(20.0) && t.get("egoMAPMax").equals(78.0), last(p));
         h.silent = true;
         check("conexão que cai logo depois é avisada", wait(6, () -> last(p).contains("reconecte")), last(p));
         h.silent = false;
         wait(4, () -> view(p).connected && view(p).revert && !view(p).turning());
         press(p, "desfazer");
         check("reverter devolve o Stage A inteiro", press(p, "sim") && wait(6, () -> h.all().equals(before)), last(p));
+        // SPACE kill-switch must disarm immediately even over an open confirmation Sheet
+        h.still = false;
+        wait(4, () -> view(p).verified);
+        press(p, "acerto");
+        press(p, "sim");
+        wait(4, () -> view(p).armed);
+        press(p, "desfazer"); // opens Sheet modal
+        edt(() -> screen(p).getActionMap().get("desarmar").actionPerformed(null));
+        check("ESPAÇO desarma sobre Sheet aberto", wait(3, () -> !view(p).armed), last(p));
         edt(p::close);
         h.run = false;
         // The window closes while the settings are being written.
@@ -429,6 +438,7 @@ public final class HostTest {
             c.still = true;
             wait(4, () -> !view(w).turning() && view(w).goals.get(2).stream().anyMatch(g -> g.action.startsWith("Montar")));
             Map<String, String> was = c.all();
+            int expected = view(w).goals.get(2).stream().filter(g -> g.action.startsWith("Montar")).findFirst().get().changes.size();
             stageB(w);
             Thread.sleep(i * 6);
             edt(w::close);
@@ -437,7 +447,7 @@ public final class HostTest {
             int moved = 0;
             for (String name : was.keySet()) if (!was.get(name).equals(now.get(name))) moved++;
             if (moved == 0) none++;
-            else if (moved >= 13) whole++;
+            else if (moved == expected) whole++;
             else torn++;
             c.run = false;
         }
@@ -448,11 +458,14 @@ public final class HostTest {
         k.still = true;
         wait(4, () -> !view(q).turning() && view(q).goals.get(2).stream().anyMatch(g -> g.action.startsWith("Montar")));
         Map<String, String> old = k.all();
-        k.deaf = "taeThresh";
+        k.deaf = "egoMAPMax";
         int n0 = k.updates;
         stageB(q);
-        boolean begun = wait(3, () -> k.updates > n0 + 10);
+        boolean begun = wait(3, () -> k.updates > n0 + 6);
+        long tClose0 = System.nanoTime();
         edt(q::close);
+        long closeMs = (System.nanoTime() - tClose0) / 1_000_000L;
+        check("fechar na EDT não bloqueia (< 500 ms)", closeMs < 500, closeMs + " ms");
         check("fechar antes de desfazer ainda desfaz", begun && wait(6, () -> k.all().equals(old)), k.updates - n0);
         k.run = false;
         check("fechar no meio nunca deixa pela metade", torn == 0 && whole > 0 && none > 0, whole + " completos, " + none + " intactos, " + torn + " pela metade");
@@ -493,7 +506,21 @@ public final class HostTest {
                     f.ve1 = k < 24 ? road.get(k).ve1 : 3;       // 60% match: below 85% threshold
                     noisy.add(f);
                 }
-                check("orientação exige 85% e 25 pontos", ecu.orient(noisy) == 0 && ecu.points() >= 25, ecu.orient(noisy) + " / " + ecu.points());
+                check("orientação exige 85% e >=10 pontos", ecu.orient(noisy) == 0 && ecu.points() >= 10 && ecu.orient(road.subList(0, 10)) == 1, ecu.orient(noisy) + " / " + ecu.points());
+                // P1 regression: 2-point RPM jitter (span < 300 RPM & < 10 kPa) must NEVER pass orientation
+                List<Frame> jitter = new ArrayList<>();
+                for (int k = 0; k < 25; k++) {
+                    Frame jf = new Frame();
+                    jf.rpm = (k % 2 == 0) ? 3480 : 3510;
+                    jf.load = 56;
+                    jf.ve1 = g.q8(jf.rpm, jf.load);
+                    jitter.add(jf);
+                }
+                check("orientação rejeita oscilação estreita sem faixa útil", ecu.orient(jitter) == 0, ecu.orient(jitter));
+            } else {
+                // P1 regression: mutating layout (way==2) requires >= 25 points (10 points cannot flip layout)
+                TsEcu freshEcu = new TsEcu(ControllerAccess.getInstance());
+                check("troca de orientação exige >=25 pontos (10 não viram layout)", freshEcu.orient(road.subList(0, 10)) == 0 && freshEcu.layout == 0, freshEcu.orient(road.subList(0, 10)) + " / " + freshEcu.layout);
             }
             edt(p::close);
             h.run = false;
@@ -519,6 +546,79 @@ public final class HostTest {
         check("canal que nunca chega é dito pelo nome", wait(6, () -> view(q).hold.contains("baro")), view(q).hold);
         edt(q::close);
         k.run = false;
+
+        // v2.2: Auto/Manual stage selector & VE region focus pills
+        Host r = new Host(15);
+        CoPilotPlugin rp = open(r);
+        wait(5, () -> view(rp).verified);
+        boolean jumpCruise = press(rp, "faixa1") && wait(3, () -> view(rp).regionFocus == 1);
+        draw(rp);
+        boolean focusedVe = screen(rp).session().focus == 3;
+        boolean manualTrans = press(rp, "etapa5");
+        draw(rp);
+        boolean focusedTrans = screen(rp).session().focus == 5;
+        boolean backAuto = press(rp, "modo_etapa") && wait(3, () -> view(rp).regionFocus == -1);
+        check("v2.2: seletor Auto/Manual de etapas e faixa-alvo Cruzeiro funcionam na tela",
+                jumpCruise && focusedVe && manualTrans && focusedTrans && backAuto,
+                "cruise=" + jumpCruise + " ve=" + focusedVe + " trans=" + focusedTrans + " auto=" + backAuto);
+
+        // v2.3: Display Bar (Scale slider, Resolution slider/presets, Quality toggle, Reset) & VE grid cache perf
+        boolean openedDisp = press(rp, "tela");
+        draw(rp);
+        Cockpit cp = screen(rp);
+        boolean hasSliders = cp.hits.containsKey("display_bg") && cp.hits.containsKey("slider_escala") && cp.hits.containsKey("slider_res")
+                && cp.hits.containsKey("qualidade") && cp.hits.containsKey("res_1360") && cp.hits.containsKey("tela_reset");
+        // P1 regression: dragging slider_escala monotonically right must never jump backwards!
+        java.awt.geom.Rectangle2D sArea = cp.hits.get("slider_escala").area;
+        boolean monoScale = true;
+        int sx0 = (int) Math.round(sArea.getX() + 10), sx1 = (int) Math.round(sArea.getMaxX() - 10), sy0 = (int) Math.round(sArea.getCenterY());
+        final double[] prevS = {0.0};
+        final boolean[] monoArr = {true};
+        edt(() -> {
+            cp.dispatchEvent(new java.awt.event.MouseEvent(cp, java.awt.event.MouseEvent.MOUSE_PRESSED, System.currentTimeMillis(), 0, sx0, sy0, 1, false));
+            prevS[0] = cp.uiScale();
+            for (int mx = sx0; mx <= sx1; mx += 2) {
+                cp.dispatchEvent(new java.awt.event.MouseEvent(cp, java.awt.event.MouseEvent.MOUSE_DRAGGED, System.currentTimeMillis(), 0, mx, sy0, 0, false));
+                double curS = cp.uiScale();
+                if (curS + 1e-9 < prevS[0]) monoArr[0] = false;
+                prevS[0] = curS;
+                BufferedImage b = new BufferedImage(1180, 740, BufferedImage.TYPE_INT_RGB);
+                Graphics2D g = b.createGraphics();
+                cp.paint(g);
+                g.dispose();
+            }
+            cp.dispatchEvent(new java.awt.event.MouseEvent(cp, java.awt.event.MouseEvent.MOUSE_RELEASED, System.currentTimeMillis(), 0, sx1, sy0, 1, false));
+        });
+        monoScale = monoArr[0] && prevS[0] > 1.30;
+        edt(() -> cp.setUiScale(1.25, false));
+        boolean picked1360 = press(rp, "res_1360");
+        boolean cycledQual = press(rp, "qualidade");
+        boolean scaledOk = Math.abs(cp.uiScale() - 1.25) < 1e-6 && cp.prefWidth() == 1360 && cp.prefHeight() == 840 && cp.renderQuality() == 2;
+        // Stress-paint at 760x480 with 150% scale and verify zero crash/overlap + reset restores 100%/1180x740/Normal
+        edt(() -> {
+            cp.setUiScale(1.50, false);
+            cp.setSize(760, 480);
+            BufferedImage sb = new BufferedImage(760, 480, BufferedImage.TYPE_INT_RGB);
+            Graphics2D sg = sb.createGraphics();
+            cp.paint(sg);
+            sg.dispose();
+        });
+        boolean resetOk = press(rp, "tela_reset") && Math.abs(cp.uiScale() - 1.0) < 1e-6 && cp.prefWidth() == 1180 && cp.prefHeight() == 740 && cp.renderQuality() == 1;
+        press(rp, "tela_fechar");
+        // Performance check: freeze host stream briefly and paint 20 frames -> gridCache builds only once!
+        r.silent = true;
+        Thread.sleep(60);
+        draw(rp);
+        int buildsBefore = cp.gridBuilds();
+        long t0 = System.nanoTime();
+        for (int f = 0; f < 20; f++) draw(rp);
+        double avgMs = (System.nanoTime() - t0) / 20e6;
+        int buildsDelta = cp.gridBuilds() - buildsBefore;
+        check("v2.3: barra Tela/Escala/Resolução (arrasto monotônico, backdrop) e cache VE rápido",
+                openedDisp && hasSliders && monoScale && picked1360 && cycledQual && scaledOk && resetOk && buildsDelta == 0 && avgMs < 25.0,
+                String.format("sliders=%s mono=%s scaled=%s reset=%s cacheMiss=%d avg=%.2fms", hasSliders, monoScale, scaledOk, resetOk, buildsDelta, avgMs));
+        edt(rp::close);
+        r.run = false;
     }
 
     public static void main(String[] a) throws Exception {

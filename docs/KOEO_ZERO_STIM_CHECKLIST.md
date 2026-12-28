@@ -11,13 +11,13 @@ Protocolo operacional sequencial para gravar **`Speeduino 2025.01.7 M52 v3`** (`
 | Artefato / Métrica | Valor Canônico |
 | :--- | :--- |
 | **Firmware `.hex`** | `dist/speeduino_m52_202501.7_pazi88.hex` |
-| **SHA-256 (`.hex`)** | `d3cfbf5e325915aeb7cc084829d61171540a64648f1e932fb2b7640111551ba1` |
-| **Definição INI** | `dist/speeduino_m52_adv.ini` (`signature = "speeduino 202501"`, `ochBlockSize = 134`) |
-| **Flash / SRAM / `m52State`** | `215.078 / 253.952 B` (`84.7%`) · `7.492 / 8.192 B` (`91.5%`, `700 B` livres; teto `<= 7.520 B`) · `22 B` (`<= 32 B`) · `M52_STACK = 95 B` |
-| **Corte de giro (catalisador)** | `engineProtectType = "Fuel Only"`, `hardCutType = "Full"`, Soft `6650 RPM` (`6600+50`), Hard `6800 RPM`, Histerese `120 RPM` |
-| **Tune inicial (Stage A)** | `dist/M52_StageA_ReadyToRun.msq` |
-| **Tune ITB (Stage B)** | `dist/M52_StageB_ITB_Blended.msq` (somente após `FASE 6`) |
-| **Co-Pilot EEPROM** | `auto_burn = False` (Burn estritamente manual) |
+| **SHA-256 (`.hex`)** | `137309df8a6ab309c355641dbd5439e56a394fa5e527e438fb8d33f9b6ff16c8` |
+| **Definição INI** | `dist/speeduino_m52_adv.ini` (`signature = "speeduino 202501"`, `ochBlockSize = 134`, `blockingFactor = 121`, `tableBlockingFactor = 64`, `m52FwTarget` PcVariable) |
+| **Flash / SRAM / `m52State`** | `216.426 / 253.952 B` (`85.2%`) · `7.457 / 8.192 B` (`91.0%`, `735 B` livres, `-35 B` vs v3.0; teto `<= 7.520 B`) · `22 B` (`<= 32 B`) · `M52_STACK = 94 B` |
+| **Corte de giro (catalisador)** | `engineProtectType = "Fuel Only"`, `hardCutType = "Full"`, Soft `6650 RPM` (`6600+50`, `SoftLimMax = 0.4 s` escala para corte duro em FW v3.1 inclusive sob `Coolant based`), Hard `6800 RPM` (`Coolant based`: `102 °C -> 4500`, `106 °C -> 3000`), Histerese `120 RPM` |
+| **Tune fallback (Stage A v3.0)** | `dist/M52_StageA_ReadyToRun.msq` (FW v3.1 `M52v3.1-LTPS-AVR`, `reqFuel = 13.4 ms`, `advTable2 = 0`/`spark2Mode = Off`, `ADCFILTER_TPS = 8`, `ADCFILTER_BARO = 48`, `afrProtectEnabled = Table mode`, `CrankAng = 11°`, `primePulse = [8,5,2.5,1] ms`, `MSDROID_COMPAT` off) |
+| **Tune ITB (Stage B v3.0)** | `dist/M52_StageB_ITB_Blended.msq` (FW v3.1 `M52v3.1-LTPS-AVR`, `reqFuel = 13.4 ms`, grade `NEW_R2 × NEW_L3` `10..100 %Load` todos pares, `itbSwitchTps = [27.5..54.0]`, VE física `29–106%` ajustada nos 31.813 frames de 26–27/12 com compensação `ChargeTemp`) |
+| **Plugin Co-Pilot v2.3.1** | `tunerstudio/M52-CoPilot.jar` (`VERSION = 2.3.1`, `auto_burn = False`, Burn estritamente manual, kill-switch `ESPAÇO`) |
 
 ---
 
@@ -29,12 +29,12 @@ Protocolo operacional sequencial para gravar **`Speeduino 2025.01.7 M52 v3`** (`
    ```
    - **PASSA:** exit code `0` e selo `=== LIBERADO PARA FLASH NO CARRO (PROSSIGA PARA O CHECKLIST KOEO) ===`.
    - **ABORTA:** qualquer check `FAIL`, exit code `!= 0` ou `release_ready = False`.
-2. Verificar o manifesto SHA-256 canônico dos 7 artefatos:
+2. Verificar o manifesto SHA-256 canônico dos 8 artefatos (incluindo `tunerstudio/M52-CoPilot.jar`):
    ```bash
    shasum -a 256 -c dist/RELEASE_SHA256.txt
    ```
    *(No Linux: `sha256sum -c dist/RELEASE_SHA256.txt`.)*
-   - **PASSA:** `7/7 OK`.
+   - **PASSA:** `8/8 OK`.
    - **ABORTA:** qualquer divergência de hash ou arquivo ausente.
 3. Conferir preparação física e backup:
    - Backup intacto do `CurrentTune.msq` anterior (`logs_and_tunes/`).
@@ -62,9 +62,11 @@ Protocolo operacional sequencial para gravar **`Speeduino 2025.01.7 M52 v3`** (`
 2. Gravar `dist/speeduino_m52_202501.7_pazi88.hex` (SpeedyLoader ou `avrdude`) com **verificação pós-gravação ativa**.
    - **PASSA:** gravação e leitura de verificação `100% OK`. · **ABORTA:** erro de sync/verificação (regravar antes de reconectar qualquer atuador).
 3. Abrir o TunerStudio MS com a definição `dist/speeduino_m52_adv.ini`:
-   - Confirmar `signature = "speeduino 202501"` e `Speeduino 2025.01.7` com **0 avisos** de constante/assinatura.
-   - Carregar `dist/M52_StageA_ReadyToRun.msq` e executar **Burn manual** inicial (motor desligado).
-   - Conferir `dfcoMinCLT >= 55 °C` (`55.0 °C`), `CTPSEnabled = "Off"`, `egoCount = 8`, `resetControl = "Serial Command"` e confirmar controle físico da ventoinha (`fanEnable = "Off"` com standby pré-endurecido `fanSP = 93 °C`, `fanHyster = 4 °C`, `fanWhenOff = "No"` — **não** habilitar `fanEnable = "On/Off"` sem confirmar fisicamente se há relé de eletroventilador em `pinFan = 47` além da ventoinha viscosa/cebolão).
+   - Confirmar em **Project → Project Properties → Settings** que **`MSDROID_COMPAT` está desativado** (mantém CRC-32 `msEnvelope_1.0` ativo) e que `blockingFactor = 121` / `tableBlockingFactor = 64` vêm do `.ini` atualizado.
+   - Confirmar `signature = "speeduino 202501"` e, **na barra de título do TunerStudio**, a string exata **`Speeduino 2025.01.7 M52v3.1-LTPS-AVR`** com **0 avisos** de constante/assinatura *(como `signature` foi mantida igual, a barra de título é a única confirmação visual de que o FW v3.1 está gravado antes de carregar o Stage B)*.
+   - Carregar `dist/M52_StageB_ITB_Blended.msq` (Stage B v3.0 — ou o fallback `dist/M52_StageA_ReadyToRun.msq` Stage A v3.0) e executar **Burn manual** inicial (motor desligado).
+   - **OBRIGATÓRIO (`reqFuel = 13.4 ms`, `init.cpp:281`):** Speeduino só relê `reqFuel` no **boot**. Carregue o `.msq` **sempre com o motor parado (KOEO)**, clique em **Burn**, **desligue a chave (OFF → aguarde 5 s → ON)**, e confirme em *Settings → Engine Constants* que **`Required Fuel = 13.4 ms`** (e **`m52FwTarget = M52v3.1-LTPS-AVR`**) antes de dar partida. **ABORTA:** nunca dê partida nem carregue este mapa com o motor ligado sem power-cycle (rodar VE metade com `reqFuel = 6.7 ms` antigo corta o combustível pela metade!).
+   - Conferir `dfcoMinCLT >= 55 °C` (`55.0 °C`), `CTPSEnabled = "Off"`, `egoCount = 8`, `egoKD = 0`, `spark2Mode = "Off"` (`advTable2 = 0`), `ADCFILTER_TPS = 8` (FW v3.1), `ADCFILTER_BARO = 48`, `afrProtectEnabled = "Table mode"` (FW v3.1), `CrankAng = 11°`, `resetControl = "Serial Command"` e confirmar controle físico da ventoinha (`fanEnable = "On/Off"` com `fanSP = 95 °C`, `fanHyster = 4 °C`, `fanWhenOff = "No"` em `pinFan = 47` — **não** manter `fanEnable = "On/Off"` sem confirmar fisicamente o relé de eletroventilador em `pinFan = 47`).
 4. **Power-Cycle de retenção EEPROM:** desligar a chave (OFF) por **10 segundos** → voltar para KOEO → reconectar TunerStudio e confirmar que Page 15 permanece intacta (`0` diferenças).
    - **PASSA:** assinatura `2025.01.7` OK, `0` erros e Page 15 retida após power-cycle.
    - **ABORTA:** mismatch de assinatura, perda da Page 15 ou erro de comunicação.
@@ -88,7 +90,7 @@ Verifique todos os 10 pontos com a chave em **KOEO** e bomba (`#18`) + bobinas a
 | **9** | M52 Co-Pilot no TunerStudio | Abre em Tools, mostra os canais e, com o motor funcionando, **Tabela da ECU conferida**; acerto desligado até você ligar | Canal ausente ou tabela que não confere |
 | **10** | Travas de catalisador & ignição | `engineProtectType = "Fuel Only"`, `hardCutType = "Full"`, Soft `6650 RPM`, Hard `6800 RPM`, Hyst `120 RPM`, `advTable1 <= 28°` em carga `>= 85%` | Qualquer valor `"Spark Only"`, `"Rolling"`, `"Both"`, limite acima ou `advTable1 > 28°` @ `>= 85%` |
 
-*(Nota opcional em KOEO: conferir que o Custom Filter do VEAL em `dist/veal_m52_preset.json` — `TPSdot`, `MAPdot`, `DFCOOn`, `coolant`, `dutyCycle`, `rpm >= 6650` — carrega sem erro de expressão.)*
+*(Nota opcional em KOEO: conferir que o Custom Filter do VEAL em `dist/veal_m52_preset.json` — `TPSdot`, `MAPdot`, `DFCOOn`, `coolant`, `dutyCycle > 84`, `rpm >= 5900` — carrega sem erro de expressão.)*
 
 ---
 
@@ -134,9 +136,13 @@ Com **bobinas COP desconectadas** e **fusível `#18` removido**, iniciar gravaç
    - Zero vazamentos, `syncLossCounter = 0`, `freeRAM >= 500 B`, `auto_burn = False`.
 2. **Progressão para Stage B (`ITB Blended`):**
    - Arquivar o `.mlg` pós-flash `2025.01.7` em `logs_and_tunes/` antes de trocar de mapa.
-   - Carregar `dist/M52_StageB_ITB_Blended.msq` (`m52NlTpsEnable = Enabled`, `m52ItbLoadEnable = Enabled`, `useExtBaro = Yes`, `itbSwitchTps = [8.0, 10.0, 13.0, 16.5, 20.0, 27.0]`).
+   - Carregar `dist/M52_StageB_ITB_Blended.msq` (`m52NlTpsEnable = Enabled`, `m52ItbLoadEnable = Enabled`, `useExtBaro = Yes`, `itbSwitchTps = [27.5, 32.0, 38.0, 45.5, 51.0, 54.0]`).
    - Manter `m52XTauEnable = Disabled` e `m52ItbIgnVvtEnable = Disabled` até fechar o erro médio de VE em **`<= 0.35 AFR`**.
    - Executar **Burn EEPROM estritamente manual** (com confirmação explícita, `freeRAM >= 250 B` e preferencialmente em marcha lenta estável ou KOEO).
+3. **Limite físico dos injetores (`Bosch 0 280 156 052 @ 5 bar`, E100, `dutyLim = 85%`):**
+   - **São Paulo (`~92 kPa`, `28 °C`):** seguro até `6800 RPM` (`87,3%` bruto em `6650 RPM` → `12,89 AFR / 0,877 λ` limitado a `85%`). Em **noite fria em SP (`15 °C`, Stage A)**, o teto de `85%` começa a atuar a partir de `~5.900 RPM` (chegando a `14,1–14,6 AFR` em `6.400–6.800 RPM`, podendo acionar `afrProtect` em `13,9`) — **abaixo de ~15 °C em SP, não passe de `5.900 RPM` em WOT**. **Campos (`83 kPa`, `18 °C`):** `82,1%` (`12,50 AFR`).
+   - **Nível do mar / praia (`~101,3 kPa`):** **NÃO ultrapasse `5.500 RPM` em WOT (`25 °C`)** ou **`5.200–5.300 RPM` em WOT (`15 °C`)** — a `6400 RPM` a demanda chega a `95,6%–98,6%` e o corte de `dutyLim = 85%` empobrece para `14,3–14,8 AFR`! **IMPORTANTE:** como o modo é `hardRevMode = "Coolant based"`, a ECU **ignora `HardRevLim`** — para viagens à praia, reduza as **4 primeiras células de `coolantProtRPM`** (`0, 40, 70, 98 °C`: de `6800` para **`5500`**, ou **`5300`** com ar frio `15 °C`, mantendo `102 °C = 4500` e `106 °C = 3000`) **e** `SoftRevLim` para **`5300`** (`5100` no frio; `+50 RPM` de offset fino), depois clique em **Burn**. **Nunca** suba `dutyLim > 85%` sem validar vazão real.
+   - **Aquecimento da sonda (`ego_sdelay = 40 s`):** em FW v3.1, o `afrProtect` permanece inativo nos primeiros `40 s` após a partida (enquanto a sonda aquece); evite WOT nessa janela.
 
 ---
 
@@ -147,7 +153,21 @@ Com **bobinas COP desconectadas** e **fusível `#18` removido**, iniciar gravaç
 | Bobina COP aquecendo em KOEO | **CHAVE OFF IMEDIATO** — não dar partida |
 | Vazamento de etanol | **CHAVE OFF IMEDIATO** — ventilar e eliminar antes de religar |
 | Luz de óleo não apaga (`> 2 s`) | **DESLIGAR MOTOR IMEDIATAMENTE** |
-| **`CLT >= 103 °C`** (alerta em **`100 °C`**) | **DESLIGAR MOTOR IMEDIATAMENTE** — auditar arrefecimento |
+| **`CLT >= 103 °C`** (alerta em **`100 °C`**) | **DESLIGAR MOTOR IMEDIATAMENTE** em parada segura — auditar arrefecimento |
 | `syncLossCounter > 0` ou reset de `secl` | **ABORTAR** — não ir para a rua |
 | `freeRAM < 250 B` ou assinatura `!= 2025.01.7` | **BLOQUEAR** qualquer escrita Page 15 / Burn EEPROM |
-| Qualquer alteração para `"Spark Only"` ou `advTable1 > 28°` @ `>= 85%` | **ABORTAR** — risco ao catalisador / detonação |
+| Qualquer alteração para `"Spark Only"` ou `advTable1 > 28°` @ `>= 70 kPa` | **ABORTAR** — risco ao catalisador / detonação |
+
+---
+
+## Protocolo de Emergência — Piloto Solo
+
+Regras obrigatórias ao rodar sem passageiro na BMW E36 (M52B28 ITB):
+
+1. **Desarme imediato com `ESPAÇO`:** a barra de espaço desarma o acerto ao vivo do Co-Pilot instantaneamente em qualquer aba ou janela de ajuste (`Sheet` aberto), sem precisar usar o mouse.
+2. **Burn estritamente manual:** mantenha **Auto-Burn** e **Burn on Close** desativados no TunerStudio (`auto_burn = False`). Nunca faça Burn com o carro em movimento; grave apenas parado, em marcha lenta estável ou KOEO com `freeRAM >= 250 B`.
+3. **Arrefecimento ramificado a `103 °C` (alerta em `100 °C`):**
+   - **`CLT >= 100 °C`:** o Co-Pilot pausa o aprendizado automaticamente. Alivie o acelerador, ligue o aquecedor da cabine no máximo (ventilador no talo) e prepare uma parada segura.
+   - **`CLT >= 103 °C` com recuo seguro imediato:** pare o carro em local seguro; mantenha em lenta por `10–20 s` somente se a temperatura estiver caindo com a ventoinha atuando. Se continuar subindo ou não cair, **desligue o motor imediatamente** e **nunca abra a tampa do reservatório quente**.
+   - **`CLT >= 103 °C` sem recuo imediato (trânsito/rodovia):** alivie a carga (marcha alta, pé leve, aquecedor no máximo), alcance o primeiro recuo seguro e só então desligue — **jamais gire a chave para OFF com o carro em movimento** (na E36 a trava mecânica de direção pode travar o volante, além de perder servo-freio e direção hidráulica).
+4. **Reversão segura (`Desfazer` / `Ctrl+Z` ou recarga do mapa base):** só execute reversões de mapa ou recarga de `.msq` com o carro completamente parado (preferencialmente com motor desligado em `0 RPM` / KOEO).

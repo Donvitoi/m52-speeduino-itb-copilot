@@ -1,8 +1,8 @@
 # M52 Co-Pilot & Speeduino M52 v3
 
-[![Firmware](https://img.shields.io/badge/Speeduino-202501.7%20M52%20v3-blue)](#1-downloads-prontos-para-o-carro)
-[![MCU](https://img.shields.io/badge/ATmega2560-Flash%2084.7%25%20%7C%20SRAM%20700B%20free-informational)](#4-especifica%C3%A7%C3%A3o-do-ve%C3%ADculo-e-hardware)
-[![Plugin](https://img.shields.io/badge/TunerStudio%20Plugin-M52%20Co--Pilot%20v1.0%20(Java%208)-brightgreen)](#2-m52-co-pilot-acerto-ao-vivo-no-tunerstudio)
+[![Firmware](https://img.shields.io/badge/Speeduino-202501.7%20M52%20v3.1-blue)](#1-downloads-prontos-para-o-carro)
+[![MCU](https://img.shields.io/badge/ATmega2560-Flash%2085.2%25%20%7C%20SRAM%20735B%20free-informational)](#4-especifica%C3%A7%C3%A3o-do-ve%C3%ADculo-e-hardware)
+[![Plugin](https://img.shields.io/badge/TunerStudio%20Plugin-M52%20Co--Pilot%20v2.3.1%20(Java%208)-brightgreen)](#2-m52-co-pilot-acerto-ao-vivo-no-tunerstudio)
 [![Safety](https://img.shields.io/badge/Catalyst%20Cut-Fuel%20Only%206650%2F6800%20RPM-orange)](#3-seguran%C3%A7a-o-que-foi-testado-vs-n%C3%A3o-testado)
 [![Hard Gates](https://img.shields.io/badge/Hard%20Gates-4%2F4%20PASS%20%7C%20Preflight%208%2F8-success)](#6-valida%C3%A7%C3%A3o-de-engenharia-e-build)
 
@@ -19,11 +19,17 @@ Baixe direto no Mac ou PC dedicado ao carro:
 | Artefato | Arquivo | Descrição |
 | :--- | :--- | :--- |
 | **Plugin M52 Co-Pilot** | [`tunerstudio/M52-CoPilot.jar`](tunerstudio/M52-CoPilot.jar) | Plugin oficial para TunerStudio MS registrado (3.3+). Acerto ao vivo em RAM, roteiro de 6 fases, treino offline e leitura de `.mlg`. **Nunca faz Burn.** |
-| **Mapa Stage A v2 (completo)** | [`dist/M52_StageA_ReadyToRun.msq`](dist/M52_StageA_ReadyToRun.msq) | VE v2 medida nos logs de 21–22/12/2026 (sem o vale pobre em 60–66 kPa) + eixo Y otimizado (`16..90 kPa`). Válido para `Baro 91–95 kPa`. |
-| **Apenas tabela VE Stage A v2** | [`tunes/M52_StageA_v2_VE.table`](tunes/M52_StageA_v2_VE.table) | Para importar só a VE Table caso já tenha alterado outros ajustes (backup anterior em [`tunes/M52_StageA_anterior_VE.table`](tunes/M52_StageA_anterior_VE.table)). |
-| **Mapa Stage B (ITB Blended)** | [`dist/M52_StageB_ITB_Blended.msq`](dist/M52_StageB_ITB_Blended.msq) | Conversão do Stage A v2 com a curva de virada medida e na unidade mapeada correta. **Apague qualquer Stage B anterior a 22/12/2026.** |
-| **Definição TunerStudio (`.ini`)** | [`dist/speeduino_m52_adv.ini`](dist/speeduino_m52_adv.ini) | `signature = "speeduino 202501"`, `ochBlockSize = 134`, canais M52 (`130..133`) e Page 15 (94 B). |
-| **Firmware `.hex` de produção** | [`dist/speeduino_m52_202501.7_pazi88.hex`](dist/speeduino_m52_202501.7_pazi88.hex) | `SHA-256: d3cfbf5e325915aeb7cc084829d61171540a64648f1e932fb2b7640111551ba1` (verificado em [`dist/RELEASE_SHA256.txt`](dist/RELEASE_SHA256.txt)). |
+| **Mapa Stage A v3 (fallback MAP)** | [`dist/M52_StageA_ReadyToRun.msq`](dist/M52_StageA_ReadyToRun.msq) | `FW v3.1`, `reqFuel = 13.4 ms` (VE física `27–106%`), `rpmBins = 600..6800`, eixo Y `16..90 kPa`, compensação barométrica `70..112 kPa`. |
+| **Apenas tabela VE Stage A v2** | [`tunes/M52_StageA_v2_VE.table`](tunes/M52_StageA_v2_VE.table) | Arquivo histórico (`reqFuel = 6.7 ms`); backup anterior em [`tunes/M52_StageA_anterior_VE.table`](tunes/M52_StageA_anterior_VE.table). |
+| **Mapa Stage B v3 (ITB Blended)** | [`dist/M52_StageB_ITB_Blended.msq`](dist/M52_StageB_ITB_Blended.msq) | `FW v3.1` (`M52v3.1-LTPS-AVR`), `reqFuel = 13.4 ms`, grade `NEW_R2 × NEW_L3` (`10..100 %Load`, todos pares), `itbSwitchTps = [27.5..54.0]` e VE física ajustada nos logs de 26–27/12/2026 (`MAE = 3,46%` holdout). |
+| **Definição TunerStudio (`.ini`)** | [`dist/speeduino_m52_adv.ini`](dist/speeduino_m52_adv.ini) | `signature = "speeduino 202501"`, `ochBlockSize = 134`, canais M52 (`130..133`), `m52FwTarget` e preset `ODG Dakar (0.2-4.8V = 8.6-17.3 AFR)`. |
+| **Firmware `.hex` de produção** | [`dist/speeduino_m52_202501.7_pazi88.hex`](dist/speeduino_m52_202501.7_pazi88.hex) | `M52v3.1-LTPS-AVR` · `SHA-256: 137309df8a6ab309c355641dbd5439e56a394fa5e527e438fb8d33f9b6ff16c8` (verificado em [`dist/RELEASE_SHA256.txt`](dist/RELEASE_SHA256.txt)). |
+
+> **Antes de carregar o Stage B v3:** como a assinatura base continua `"speeduino 202501"`, confirme **`Speeduino 2025.01.7 M52v3.1-LTPS-AVR`** na barra de título do TunerStudio após gravar o `.hex`, clique em **Burn** com o motor **parado**, faça **power-cycle (chave OFF 5–10 s → ON)** e confirme **`Required Fuel = 13.4 ms`** e **`m52FwTarget = M52v3.1-LTPS-AVR`**.
+>
+> **Injetores (`Bosch 0 280 156 052 @ 5 bar`, E100, `dutyLim = 85%`):** seguro até `6.800 RPM` em SP quente (`92 kPa, 28 °C`) e Campos (`83 kPa`); em **SP frio (`<= 15 °C`)** o teto de `85%` atua a partir de `~5.900 RPM` (podendo acionar `afrProtect` em `6.400–6.800 RPM`) — **abaixo de ~15 °C em SP, não passe de `5.900 RPM` em WOT**. **Ao nível do mar / praia (`~101,3 kPa`), limite WOT a `<= 5.500 RPM` (`25 °C`) ou `<= 5.200–5.300 RPM` (`15 °C`)** — reduza as **4 primeiras células de `coolantProtRPM`** (`0–98 °C`) e `SoftRevLim` (`HardRevLim` é ignorado em `Coolant based`) e **nunca** suba `dutyLim > 85%`. *(Evite WOT nos primeiros `40 s` após a partida: `afrProtect` aguarda `ego_sdelay = 40 s`.)*
+>
+> **Flex Fuel futuro (`flexEnabled = "Off"`):** `flexAdvAdj` já foi **zerado (`0°`)** e `fuelTempTable` **neutralizada (`100%`, bins `[0..100 °C]`)** nos `.msq`. Ao ativar `flexEnabled` no futuro, volte `reqFuel` de `13.4` para `8.5 ms` (mantendo a VE intacta) **e multiplique `taeRates` por `1,57`** (AE escala com `reqFuel`).
 
 ### Guias Essenciais
 - **[Instalar e usar o M52 Co-Pilot (`docs/CO_PILOT.md`)](docs/CO_PILOT.md)** — passo a passo completo, primeiro teste parado e solução de problemas.
@@ -48,7 +54,7 @@ Um único programa dentro do TunerStudio — sem navegador, sem Python e sem dis
 | :--- | :--- | :--- |
 | **1. Base MAP** | Conferir `VE1`, sensores KOEO, corte `Fuel Only`, CLT, altitude, reinícios e lenta | Valida orientação da tabela em 25 pontos reais e bloqueia escrita até bater com a ECU |
 | **2. Virada ITB** | Medir com quanto pedal o MAP atinge 90% do Baro por faixa de RPM | Extrai os pontos de virada dirigindo normalmente e converte para a curva NL-TPS |
-| **3. Montar ITB** | Converter o seu Stage A medido em Stage B (`16..100 %Load`) | Aplicação atômica em RAM (motor parado/KOEO), com lista prévia e **Desfazer** completo |
+| **3. Montar ITB** | Converter o seu Stage A medido em Stage B (`10..100 %Load`) | Aplicação atômica em RAM (motor parado/KOEO), com lista prévia e **Desfazer** completo |
 | **4. VE ao vivo** | Acertar a superfície VE em tempo real (kPa ou ITB) | Passos limitados a **±8% por base** (máx. 3% a cada 2 s), compensação de atraso da sonda e proteção de carga alta |
 | **5. Malha fechada** | Ajustar e validar EGO PID (`±10%`, 8 eventos, delay por RPM) | Verifica se o EGO atua dentro de `95%–105%` sem oscilar a lenta |
 | **6. Transientes** | Refinar AE (`aeTime` / `taeRates`) ou testar X-Tau | Mede 4 pisadas rápidas limpas (descartando pisadas com VE fora do alvo) e propõe 1 passo por vez |
@@ -64,8 +70,8 @@ Um único programa dentro do TunerStudio — sem navegador, sem Python e sem dis
 | Proteção / Escopo | Status | Evidência |
 | :--- | :--- | :--- |
 | **Limites de acerto ao vivo** | **Testado** | `±8%` inteiro por base, `<= 3%/2 s`, carga alta na rua nunca empobrece (`Modo pista` OFF), pausa em `CLT >= 100 °C` / `STOP >= 103 °C`, desarme e bloqueio de religação se sonda travar (3 s) ou ficar no limite pobre (20 s), `0` chamadas `burnData`. |
-| **Revisão independente do plugin** | **GO condicional** | 14 falhas encontradas e corrigidas em 2 rodadas adversariais; `EngineTest` `118/118` (+ 5 logs reais, `0` erros de `VE1` em 19.802 registros), `HostTest` `43/43`. |
-| **Firmware & ABI (Hard Gates 1–4)** | **PASS (`8/8`)** | Flash `215.078 / 253.952 B` (`84,7%`), SRAM `7.492 / 8.192 B` (`700 B` livres, `m52State = 22 B`), `simavr` ATmega2560 `11/11` + `15/15`, C++ UBSan + SIL + 65 testes Python. |
+| **Revisão independente do plugin** | **GO (v2.3.1)** | `EngineTest` `128/128`, `HostTest` `49/49`, `OfflineRunner` CLI e validação contra `TunerStudioPluginAPI.jar`. |
+| **Firmware & ABI (Hard Gates 1–6)** | **PASS** | Flash `216.426 / 253.952 B` (`85,2%`), SRAM `7.457 / 8.192 B` (`735 B` livres, `m52State = 22 B`, `M52_STACK = 94 B`), `simavr` ATmega2560 `11/11`, C++ UBSan + SIL + caos `45/45`. |
 | **TunerStudio 3.3.01 real, Mac e carro** | **NÃO testado** | **Obrigatório** executar o teste parado em marcha lenta (confirmar `Tabela da ECU conferida`, movimentação pequena na VE Table e `Desfazer`) antes de sair para a rua. |
 | **Detonação e partida `< 28 °C`** | **NÃO testado** | O plugin nunca altera ignição (permanece em MAP) e não lê sensor de detonação. |
 
@@ -106,7 +112,7 @@ Um único programa dentro do TunerStudio — sem navegador, sem Python e sem dis
 │   └── specs/                   # Especificações de engenharia do firmware (w02..w12, c3, c4)
 ├── firmware/                    # Módulo C++ isolado M52 v3 (m52_advanced.{h,cpp})
 ├── speeduino-m52-adv/           # Código-fonte completo do firmware Speeduino 202501.7 M52 v3
-├── patches/                     # Patch unificado reprodutível (14 arquivos)
+├── patches/                     # Patch unificado reprodutível (16 arquivos)
 ├── scripts/                     # 4 Hard Gates (gate1..4), preflight_car_check.py e validadores MSQ
 ├── tests/                       # Testes C++ UBSan, testes do plugin Java e regressão de protocolo
 ├── logs_and_tunes/              # Datalogs históricos e backups usados no Gate 3 (SIL)

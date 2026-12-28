@@ -391,7 +391,11 @@ uint16_t correctionAccel(void)
     else if(configPage2.aeMode == AE_MODE_TPS)
     {
       //Check for only very small movement. This not only means we can skip the lookup, but helps reduce false triggering around 0-2% throttle openings
+#if defined(M52_ADV_FORK)
+      if (((m52State.statusFlags & M52_STAT_TPS_FAULT) != 0U) || (abs(TPS_change) <= configPage2.taeMinChange))
+#else
       if (abs(TPS_change) <= configPage2.taeMinChange)
+#endif
       {
         accelValue = 100;
         currentStatus.tpsDOT = 0;
@@ -661,7 +665,11 @@ byte correctionAFRClosedLoop(void)
       AFRnextCycle = ignitionCount + configPage6.egoCount; //Set the target ignition event for the next calculation
         
       //Check all other requirements for closed loop adjustments
+#if defined(M52_ADV_FORK)
+      if( ((configPage2.canWBO != 0U) || m52EgoO2RailOk(M52_CFG, currentStatus.O2ADC)) && (currentStatus.coolant > (int)(configPage6.egoTemp - CALIBRATION_TEMPERATURE_OFFSET)) && (currentStatus.RPM > (unsigned int)(configPage6.egoRPM * 100)) && (currentStatus.TPS <= configPage6.egoTPSMax) && (currentStatus.O2 < configPage6.ego_max) && (currentStatus.O2 > configPage6.ego_min) && (currentStatus.runSecs > configPage6.ego_sdelay) &&  (BIT_CHECK(currentStatus.status1, BIT_STATUS1_DFCO) == 0) && ( currentStatus.MAP <= (configPage9.egoMAPMax * 2) ) && ( currentStatus.MAP >= (configPage9.egoMAPMin * 2) ) )
+#else
       if( (currentStatus.coolant > (int)(configPage6.egoTemp - CALIBRATION_TEMPERATURE_OFFSET)) && (currentStatus.RPM > (unsigned int)(configPage6.egoRPM * 100)) && (currentStatus.TPS <= configPage6.egoTPSMax) && (currentStatus.O2 < configPage6.ego_max) && (currentStatus.O2 > configPage6.ego_min) && (currentStatus.runSecs > configPage6.ego_sdelay) &&  (BIT_CHECK(currentStatus.status1, BIT_STATUS1_DFCO) == 0) && ( currentStatus.MAP <= (configPage9.egoMAPMax * 2) ) && ( currentStatus.MAP >= (configPage9.egoMAPMin * 2) ) )
+#endif
       {
 
 #if defined(M52_ADV_FORK)

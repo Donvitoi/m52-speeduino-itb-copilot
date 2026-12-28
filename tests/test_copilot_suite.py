@@ -5489,7 +5489,7 @@ def test_c4_t2_patch_roundtrip_and_upstream_cleanliness() -> None:
     for i in range(len(lines) - 1):
         if lines[i].startswith("--- speeduino-m52-adv/") and lines[i + 1].startswith("+++ speeduino-m52-adv/"):
             found_files.append(lines[i + 1][len("+++ speeduino-m52-adv/"):].split("\t", 1)[0])
-    assert len(found_files) == 14 and set(found_files) == set(pf.UPSTREAM_14_FILES), (
+    assert len(found_files) == len(pf.UPSTREAM_14_FILES) and set(found_files) == set(pf.UPSTREAM_14_FILES), (
         f"Patch file list mismatch: {found_files}"
     )
 
@@ -5654,7 +5654,8 @@ def test_c4_t4_preflight_fail_closed_negatives() -> None:
     orig_msq = stage_a.read_text(encoding="utf-8")
     ok_errs, ok_warns = pf.audit_msq_file(stage_a, profile="stage_a")
     assert ok_errs == [], f"Unexpected StageA audit errors: {ok_errs}"
-    assert any("FAN_DISABLED_CLT_AUDIT" in w for w in ok_warns)
+    if '<constant name="fanEnable">"Off"</constant>' in orig_msq:
+        assert any("FAN_DISABLED_CLT_AUDIT" in w for w in ok_warns)
 
     def replace_const(xml_text: str, name: str, new_val: str) -> str:
         pat = re.compile(rf'(<constant\b[^>]*\bname="{re.escape(name)}"[^>]*>)(.*?)(</constant>)', re.S)

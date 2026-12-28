@@ -110,6 +110,37 @@ uint8_t m52ProcessTPS(const struct m52_adv_config_t *cfg, uint8_t rawTpsAdc8, ui
   return out;
 }
 
+uint8_t m52ProcessTPSLinear(const struct m52_adv_config_t *cfg, uint8_t rawTpsAdc8,
+                            uint8_t linearTpsPct2, uint8_t prevLinearTpsPct2) {
+  const uint8_t lin = (linearTpsPct2 > 200U) ? 200U : linearTpsPct2;
+  const uint8_t prev = (prevLinearTpsPct2 > 200U) ? 200U : prevLinearTpsPct2;
+  const bool rawOk = m52TpsRawPlausible(cfg, rawTpsAdc8);
+
+  // Always run m52ProcessTPS so debounce counter, M52_STAT_TPS_FAULT and m52State.nlTpsPct2 stay canonical.
+  (void)m52ProcessTPS(cfg, rawTpsAdc8, lin);
+
+  if (m52CfgInvalidOrErased(cfg)) {
+    return lin;
+  }
+  if ((m52State.statusFlags & M52_STAT_TPS_FAULT) != 0U) {
+    uint8_t target = (cfg->tpsFailFallbackPct > 0U) ? cfg->tpsFailFallbackPct : M52_TPS_LIMP_PCT2;
+    if (target > 200U) { target = 200U; }
+    if (prev < target) {
+      uint8_t diff = (uint8_t)(target - prev);
+      return (uint8_t)(prev + ((diff > M52_TPS_SLEW_STEP) ? M52_TPS_SLEW_STEP : diff));
+    }
+    if (prev > target) {
+      uint8_t diff = (uint8_t)(prev - target);
+      return (uint8_t)(prev - ((diff > M52_TPS_SLEW_STEP) ? M52_TPS_SLEW_STEP : diff));
+    }
+    return prev;
+  }
+  if (!rawOk) {
+    return prev;  // Pre-debounce implausible sample: hold last good linear TPS
+  }
+  return lin;     // Healthy: 100% linear global TPS for all 9+1 thresholds & telemetry
+}
+
 // ITB RPM axis must be strictly increasing; otherwise switchpoints are discontinuous.
 static bool m52ItbBinsValid(const struct m52_adv_config_t *cfg) {
   for (uint8_t i = 0U; i < 5U; i++) {
@@ -128,10 +159,12 @@ static inline uint8_t m52CalcAnLoad(uint8_t tpsPct2, uint8_t swTps, uint8_t swLo
 }
 
 bool m52UseItbForFuel(const struct m52_adv_config_t *cfg) {
-  if (m52CfgInvalidOrErased(cfg)) {
-    return false;
+  const bool on = !m52CfgInvalidOrErased(cfg) && ((cfg->m52AdvFlags & M52_FLAG_ITB_LOAD) != 0U);
+  if (!on) {   // telemetry only: a live switch-off must not leave stale ITB load / Alpha-N bit on ch 130 / 133
+    m52State.itbLoad      = 0U;
+    m52State.statusFlags &= (uint8_t)(~M52_STAT_ITB_AN_ZONE);
   }
-  return ((cfg->m52AdvFlags & M52_FLAG_ITB_LOAD) != 0U);
+  return on;
 }
 
 bool m52UseItbForIgnAndVvt(const struct m52_adv_config_t *cfg) {
@@ -156,7 +189,7 @@ uint8_t m52CalcITBLoad(const struct m52_adv_config_t *cfg, uint16_t mapKpa, uint
                        uint16_t rpm, uint8_t tpsPct2) {
   if (baroKpa < 50U) { baroKpa = 100U; }
 
-  if (m52CfgInvalidOrErased(cfg)) {
+  if (m52CfgInvalidOrErased(cfg) || (cfg->m52AdvFlags == 0U)) {
     uint32_t sdOnly = ((uint32_t)mapKpa * 100U) / (uint32_t)baroKpa;
     if (sdOnly > 100U) { sdOnly = 100U; }
     m52State.statusFlags &= (uint8_t)(~M52_STAT_ITB_AN_ZONE);
@@ -164,20 +197,15 @@ uint8_t m52CalcITBLoad(const struct m52_adv_config_t *cfg, uint16_t mapKpa, uint
     return m52State.itbLoad;
   }
 
-  // L1: any latched TPS fault -> MAP-derived load (never a synthetic fallback TPS as load).
-  // L3: non-strictly-increasing ITB RPM axis -> same MAP-derived load (unit-consistent with the % table).
-  if (((m52State.statusFlags & M52_STAT_TPS_FAULT) != 0U) || !m52ItbBinsValid(cfg)) {
-    uint32_t sdOnly = ((uint32_t)mapKpa * 100U) / (uint32_t)baroKpa;
-    if (sdOnly > 100U) { sdOnly = 100U; }
-    m52State.statusFlags &= (uint8_t)(~M52_STAT_ITB_AN_ZONE);
-    m52State.itbLoad = (uint8_t)sdOnly;
-    return m52State.itbLoad;
-  }
+  // L1/L3: latched TPS fault or non-strictly-increasing RPM axis -> MAP-only on the %Load table scale:
+  // speed-density line up to min(baroSw, 90%) of baro, then linear ramp to 100% at MAP = baro so WOT stays reachable.
+  const bool axisOk  = m52ItbBinsValid(cfg);
+  const bool mapOnly = !axisOk || ((m52State.statusFlags & M52_STAT_TPS_FAULT) != 0U);
 
   uint8_t rpm100 = (rpm >= 25500U) ? 255U : (uint8_t)(rpm / 100U);
 
   uint8_t swTps  = m52InterpU8(rpm100, cfg->itbRpmBins, cfg->itbSwitchTps, 6U);
-  uint8_t swLoad = m52InterpU8(rpm100, cfg->itbRpmBins, cfg->itbSwitchLoad, 6U);
+  uint8_t swLoad = axisOk ? m52InterpU8(rpm100, cfg->itbRpmBins, cfg->itbSwitchLoad, 6U) : 50U;
 
   if (swLoad < 10U) { swLoad = 10U; }
   if (swLoad > 90U) { swLoad = 90U; }
@@ -193,12 +221,13 @@ uint8_t m52CalcITBLoad(const struct m52_adv_config_t *cfg, uint16_t mapKpa, uint
   uint8_t finalLoad;
 
   // Skip SD divisions entirely in pure Alpha-N zone (tpsPct2 >= highEdge).
-  if (tpsPct2 >= highEdge) {
+  if (!mapOnly && (tpsPct2 >= highEdge)) {
     finalLoad = m52CalcAnLoad(tpsPct2, swTps, swLoad);
     m52State.statusFlags |= M52_STAT_ITB_AN_ZONE;
   } else {
     uint8_t baroSw = (cfg->itbBaroSwitchPct >= 50U && cfg->itbBaroSwitchPct <= 100U)
                      ? cfg->itbBaroSwitchPct : 90U;
+    if (mapOnly && (baroSw > 90U)) { baroSw = 90U; }   // a later ramp start would read full load as switch load
     uint16_t mapSwitchKpa = (baroKpa <= 655U)
                             ? (uint16_t)((uint16_t)(baroKpa * (uint16_t)baroSw) / 100U)
                             : (uint16_t)(((uint32_t)baroKpa * (uint32_t)baroSw) / 100UL);
@@ -214,7 +243,16 @@ uint8_t m52CalcITBLoad(const struct m52_adv_config_t *cfg, uint16_t mapKpa, uint
       sdLoad = (uint8_t)(((uint32_t)mapKpa * (uint32_t)swLoad) / (uint32_t)mapSwitchKpa);
     }
 
-    if (tpsPct2 <= lowEdge) {
+    if (mapOnly) {
+      finalLoad = sdLoad;
+      if (mapKpa >= baroKpa) {
+        finalLoad = 100U;
+      } else if ((mapKpa > mapSwitchKpa) && (baroKpa > mapSwitchKpa)) {
+        finalLoad = (uint8_t)(swLoad + (uint8_t)(((uint32_t)(mapKpa - mapSwitchKpa) * (uint32_t)(100U - swLoad)) /
+                                                 (uint32_t)(baroKpa - mapSwitchKpa)));
+      }
+      m52State.statusFlags &= (uint8_t)(~M52_STAT_ITB_AN_ZONE);
+    } else if (tpsPct2 <= lowEdge) {
       finalLoad = sdLoad;
       m52State.statusFlags &= (uint8_t)(~M52_STAT_ITB_AN_ZONE);
     } else {
@@ -466,6 +504,13 @@ bool m52EgoHighLoadInhibit(const struct m52_adv_config_t *cfg, uint8_t loadPct) 
     m52State.statusFlags &= (uint8_t)(~M52_STAT_EGO_HILOAD);
   }
   return ((m52State.statusFlags & M52_STAT_EGO_HILOAD) != 0U);
+}
+
+bool m52EgoO2RailOk(const struct m52_adv_config_t *cfg, uint16_t o2Adc) {
+  if (m52CfgInvalidOrErased(cfg) || ((cfg->m52AdvFlags & M52_FLAG_EGO_DELAY) == 0U)) {
+    return true;
+  }
+  return (o2Adc > 3U) && (o2Adc < 1020U);
 }
 
 uint16_t m52GetEffectiveSoftRevLim(const struct m52_adv_config_t *cfg, uint16_t baseSoftLimRpm) {

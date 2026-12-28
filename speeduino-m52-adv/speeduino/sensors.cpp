@@ -227,6 +227,17 @@ void initialiseADC(void)
   //Sanity checks to ensure none of the filter values are set above 240 (Which would include the 255 value which is the default on a new arduino)
   //If an invalid value is detected, it's reset to the default the value and burned to EEPROM. 
   //Each sensor has it's own default value
+#if defined(M52_ADV_FORK)
+  // M52: clamp corrupt filter constants in RAM only during boot (never writeConfig() before battery voltage is verified).
+  if(configPage4.ADCFILTER_TPS  > 240U) { configPage4.ADCFILTER_TPS   = ADCFILTER_TPS_DEFAULT;  }
+  if(configPage4.ADCFILTER_CLT  > 240U) { configPage4.ADCFILTER_CLT   = ADCFILTER_CLT_DEFAULT;  }
+  if(configPage4.ADCFILTER_IAT  > 240U) { configPage4.ADCFILTER_IAT   = ADCFILTER_IAT_DEFAULT;  }
+  if(configPage4.ADCFILTER_O2   > 240U) { configPage4.ADCFILTER_O2    = ADCFILTER_O2_DEFAULT;   }
+  if(configPage4.ADCFILTER_BAT  > 240U) { configPage4.ADCFILTER_BAT   = ADCFILTER_BAT_DEFAULT;  }
+  if(configPage4.ADCFILTER_MAP  > 240U) { configPage4.ADCFILTER_MAP   = ADCFILTER_MAP_DEFAULT;  }
+  if(configPage4.ADCFILTER_BARO > 240U) { configPage4.ADCFILTER_BARO  = ADCFILTER_BARO_DEFAULT; }
+  if(configPage4.FILTER_FLEX    > 240U) { configPage4.FILTER_FLEX     = FILTER_FLEX_DEFAULT;    }
+#else
   if(configPage4.ADCFILTER_TPS  > 240U) { configPage4.ADCFILTER_TPS   = ADCFILTER_TPS_DEFAULT;   writeConfig(ignSetPage); }
   if(configPage4.ADCFILTER_CLT  > 240U) { configPage4.ADCFILTER_CLT   = ADCFILTER_CLT_DEFAULT;   writeConfig(ignSetPage); }
   if(configPage4.ADCFILTER_IAT  > 240U) { configPage4.ADCFILTER_IAT   = ADCFILTER_IAT_DEFAULT;   writeConfig(ignSetPage); }
@@ -235,6 +246,7 @@ void initialiseADC(void)
   if(configPage4.ADCFILTER_MAP  > 240U) { configPage4.ADCFILTER_MAP   = ADCFILTER_MAP_DEFAULT;   writeConfig(ignSetPage); }
   if(configPage4.ADCFILTER_BARO > 240U) { configPage4.ADCFILTER_BARO  = ADCFILTER_BARO_DEFAULT;  writeConfig(ignSetPage); }
   if(configPage4.FILTER_FLEX    > 240U) { configPage4.FILTER_FLEX     = FILTER_FLEX_DEFAULT;     writeConfig(ignSetPage); }
+#endif
 
   flexStartTime = micros();
 
@@ -541,6 +553,20 @@ uint32_t getMAPDeltaTime(void) {
 
 // ========================================== TPS ==========================================
 
+#if defined(M52_ADV_FORK)
+// M52 FW v3.1: rounded 8-bit IIR filter (+128) prevents upward truncation trap on inverted BMW TPS (e.g. ADC 239->240)
+// without changing upstream LOW_PASS_FILTER semantics expected by test_math.
+static inline uint8_t m52LowPassFilterU8Round(uint8_t input, uint8_t alpha, uint8_t prior)
+{
+  if (alpha == 0U) { return input; }
+  uint32_t acc = ((uint32_t)input * (uint32_t)(256U - (uint16_t)alpha))
+               + ((uint32_t)prior * (uint32_t)alpha)
+               + 128UL;
+  uint32_t res = acc >> 8U;
+  return (res > 255UL) ? 255U : (uint8_t)res;
+}
+#endif
+
 void readTPS(bool useFilter)
 {
   currentStatus.TPSlast = currentStatus.TPS;
@@ -551,7 +577,7 @@ void readTPS(bool useFilter)
   // sample (fault counter > 0) the filter restarts from the first plausible raw value (no filter-memory ghosts).
   if (m52TpsRawPlausible(M52_CFG, tempTPS))
   {
-    if ((useFilter == true) && (m52State.tpsFaultCounter == 0U)) { currentStatus.tpsADC = (uint8_t)LOW_PASS_FILTER((uint16_t)tempTPS, configPage4.ADCFILTER_TPS, (uint16_t)currentStatus.tpsADC); }
+    if ((useFilter == true) && (m52State.tpsFaultCounter == 0U)) { currentStatus.tpsADC = m52LowPassFilterU8Round(tempTPS, configPage4.ADCFILTER_TPS, currentStatus.tpsADC); }
     else { currentStatus.tpsADC = tempTPS; }
   }
 #else
@@ -582,7 +608,8 @@ void readTPS(bool useFilter)
   }
 
 #if defined(M52_ADV_FORK)
-  currentStatus.TPS = m52ProcessTPS(M52_CFG, tempTPS, currentStatus.TPS);
+  // FW v3.1: update m52State.nlTpsPct2 (mapped NL-TPS for ITB load) while keeping currentStatus.TPS strictly LINEAR globally.
+  currentStatus.TPS = m52ProcessTPSLinear(M52_CFG, tempTPS, currentStatus.TPS, currentStatus.TPSlast);
 #endif
 
   //Check whether the closed throttle position sensor is active
@@ -619,14 +646,19 @@ void readIAT(void)
 */
 static inline bool isValidBaro(uint8_t baro) 
 {
+#if defined(M52_ADV_FORK)
+  static constexpr uint16_t BARO_MIN = 70U; // Matches baroFuelBins[0] = 70 kPa in INI/MSQ
+#else
   static constexpr uint16_t BARO_MIN = 65U;
+#endif
   static constexpr uint16_t BARO_MAX = 108U;
 
   return (baro >= BARO_MIN) && (baro <= BARO_MAX);
 }
 
 #if defined(M52_ADV_FORK)
-// M52: true when a 10-bit external-baro ADC value maps to a physically plausible pressure (65..108 kPa).
+static uint8_t m52BaroFaultCnt = 0U; // Debounce counter for external Baro plausibility (reset in initialiseMAPBaro)
+// M52: true when a 10-bit external-baro ADC value maps to a physically plausible pressure (70..108 kPa).
 static inline bool m52BaroAdcPlausible(uint16_t adc)
 {
   int16_t kpa = fastMap10Bit(adc, configPage2.baroMin, configPage2.baroMax);
@@ -665,14 +697,19 @@ void readBaro(void)
   if ( configPage6.useExtBaro != 0U  ) 
   {
 #if defined(M52_ADV_FORK)
-    // M52: validate the RAW sample before filtering; never filter/store implausible samples;
-    // re-seed the filter when the previous baroADC was implausible (e.g. dead sensor at boot).
+    // M52 FW v3.1: validate RAW sample before filtering; debounce 3 consecutive implausible reads -> M52_STAT_BARO_FAULT (bit 7)
+    // while freezing the last valid currentStatus.baro (prevents wild altitude fueling on sensor open/short).
     uint16_t rawBaro = readMAPSensor(pinBaro);
     if (m52BaroAdcPlausible(rawBaro)) {
+      if (m52BaroFaultCnt > 0U) { m52BaroFaultCnt--; }
+      if (m52BaroFaultCnt == 0U) { m52State.statusFlags &= (uint8_t)(~M52_STAT_BARO_FAULT); }
       uint16_t nextBaro = m52BaroAdcPlausible(currentStatus.baroADC)
                           ? LOW_PASS_FILTER(rawBaro, configPage4.ADCFILTER_BARO, currentStatus.baroADC)
                           : rawBaro;
       setBaroFromSensorReading(nextBaro);
+    } else {
+      if (m52BaroFaultCnt < 6U) { m52BaroFaultCnt++; }
+      if (m52BaroFaultCnt >= 3U) { m52State.statusFlags |= M52_STAT_BARO_FAULT; }
     }
 #else
     // readings
@@ -695,11 +732,13 @@ void initialiseMAPBaro(void)
   if ( configPage6.useExtBaro != 0U  )
   {
 #if defined(M52_ADV_FORK)
-    // M52: seed a plausible baro first (EEPROM last good / 100 kPa, then MAP at key-on) so a dead external
-    // sensor at boot can never leave baro implausible (or 0 -> div/0 in PW() multiplyMAP=Baro).
+    // M52 FW v3.1: seed plausible baro in RAM without writing EEPROM (storeLastBaro) during boot voltage sag.
+    m52BaroFaultCnt = 0U;
+    m52State.statusFlags &= (uint8_t)(~M52_STAT_BARO_FAULT);
     uint8_t lastBaro = readLastBaro();
     currentStatus.baro = isValidBaro(lastBaro) ? lastBaro : 100U;
-    setBaroFromMAP();
+    uint16_t mapSeed = mapADCToMAP(readMAPSensor(pinMAP), configPage2.mapMin, configPage2.mapMax);
+    if ((mapSeed <= 255U) && isValidBaro((uint8_t)mapSeed)) { currentStatus.baro = (uint8_t)mapSeed; }
 #endif
     // Use raw unfiltered value initially
     setBaroFromSensorReading(readMAPSensor(pinBaro));

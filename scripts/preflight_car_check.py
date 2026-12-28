@@ -53,8 +53,10 @@ UPSTREAM_14_FILES: Tuple[str, ...] = (
     "speeduino/board_avr2560.cpp",
     "speeduino/board_avr2560.h",
     "speeduino/comms.cpp",
+    "speeduino/comms_legacy.cpp",
     "speeduino/corrections.cpp",
     "speeduino/engineProtection.cpp",
+    "speeduino/globals.cpp",
     "speeduino/globals.h",
     "speeduino/init.cpp",
     "speeduino/logger.cpp",
@@ -80,6 +82,7 @@ RELEASE_MANIFEST_FILES: Tuple[str, ...] = (
     "dist/speeduino_m52_adv.ini",
     "dist/veal_m52_preset.json",
     "patches/speeduino_202501.7_m52_v3.patch",
+    "tunerstudio/M52-CoPilot.jar",
 )
 
 ALLOWLISTED_IDENTIFIERS = frozenset(
@@ -441,7 +444,7 @@ def check_patch_roundtrip(root: Path = ROOT) -> Dict[str, Any]:
                 if cur_sha != orig_hashes[rel]:
                     errors.append(f"Round-trip patch divergiu em speeduino-m52-adv/{rel}")
 
-    details = "14/14 arquivos reverse+forward bit-exact (--fuzz=0, 0 .rej)" if not errors else f"{len(errors)} falha(s)"
+    details = f"{len(UPSTREAM_14_FILES)}/{len(UPSTREAM_14_FILES)} arquivos reverse+forward bit-exact (--fuzz=0, 0 .rej)" if not errors else f"{len(errors)} falha(s)"
     return _make_result("patch_roundtrip", errors, details=details)
 
 
@@ -693,6 +696,13 @@ def check_hard_gates_1_to_4(
         warnings.append("Gate 4 (simavr) pulado (release_ready=False).")
     else:
         gate_cmds.append(("gate4", [py, str(root / "scripts/gates/gate4_simavr_cycles.py")]))
+
+    gate5 = root / "scripts/gates/gate5_copilot_jar.py"
+    if gate5.is_file():
+        gate_cmds.append(("gate5", [py, str(gate5)]))
+    gate6 = root / "scripts/gates/gate6_stm32_rev3.py"
+    if gate6.is_file():
+        gate_cmds.append(("gate6", [py, str(gate6), "--target", "avr"]))
 
     for name, cmd in gate_cmds:
         res = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True)
