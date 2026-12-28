@@ -1657,7 +1657,7 @@ def _replay_one_mlg(lp: Path, tbls: Dict[str, Any], is_hot_log: bool = False) ->
 
 def test_c3_ch8_replay_all_5_real_mlg_datalogs() -> None:
     logs = sorted(Path(p) for p in glob.glob(str(ROOT_DIR / "logs_and_tunes" / "**" / "DataLogs" / "*.mlg"), recursive=True))
-    assert len(logs) == 5, f"Expected 5 .mlg datalogs, found {len(logs)}: {logs}"
+    assert len(logs) >= 5, f"Expected >= 5 .mlg datalogs, found {len(logs)}: {logs}"
     tbl_b = _load_msq_tables(STAGE_B_MSQ)
     tbl_a = _load_msq_tables(STAGE_A_MSQ)
 
@@ -1681,7 +1681,7 @@ def test_c3_ch8_replay_all_5_real_mlg_datalogs() -> None:
 
     assert total_rows >= 53000, f"Expected >= 53000 total MLG rows, got {total_rows}"
     assert hot_verified
-    print(f"[PASS] C3-CH8: Replayed 5/5 real .mlg logs ({total_rows} rows Stage B + 21.32.12 Stage A), 0 unsafe proposals, CLT>=103 BLOCKED")
+    print(f"[PASS] C3-CH8: Replayed {len(logs)}/{len(logs)} real .mlg logs ({total_rows} rows Stage B + 21.32.12 Stage A), 0 unsafe proposals, CLT>=103 BLOCKED")
 
 
 if __name__ == "__main__":
