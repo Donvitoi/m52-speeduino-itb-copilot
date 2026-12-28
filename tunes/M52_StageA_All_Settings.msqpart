@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="ISO-8859-1"?>
 <msq xmlns="http://www.msefi.com/:msq">
-<bibliography author="M52B28 ITB Advanced Fork v3 (Catalyst-Safe)" tuneComment="Stage A v2.3 | fwTarget=M52v3.0-AVR | R33 Catalyst-Safe Rev Limiter + Unified Baro + Atomic EGO + M52 Page 15" writeDate="Thu Dec 24 2026"/>
-<versionInfo fileFormat="5.0" firmwareInfo="Speeduino+2025.01.7+M52v3" nPages="15" signature="speeduino 202501"/>
+<bibliography author="M52B28 ITB Advanced Fork v3.1 (Catalyst-Safe)" tuneComment="Stage A v3.0 ReadyToRun (MAP/SD) | fwTarget=M52v3.1-LTPS-AVR | R33 Catalyst-Safe + Unified Baro + Atomic EGO + M52 Page 15" writeDate="Mon Dec 28 2026"/>
+<versionInfo fileFormat="5.0" firmwareInfo="Speeduino+2025.01.7+M52v3.1-LTPS-AVR" nPages="15" signature="speeduino 202501"/>
 <page number="0" size="128">
   <constant name="SoftLimitMode">"Relative "</constant>
   <constant name="hardCutType">"Full"</constant>
@@ -24,7 +24,8 @@
   <constant digits="0" name="SoftLimRetard" units="deg">6.0</constant>
   <constant digits="1" name="SoftLimMax" units="s">0.4</constant>
   <constant digits="0" name="hardRevLim" units="rpm">6800.0</constant>
-  <constant digits="0" name="ADCFILTER_TPS" units="/256">0.0</constant>
+  <constant digits="0" name="ADCFILTER_TPS" units="/256">8.0</constant>
+  <constant digits="0" name="ADCFILTER_BARO" units="/256">48.0</constant>
   <constant cols="1" digits="0" name="baroFuelBins" rows="8" units="kPa">
  70.0
 76.0
@@ -88,7 +89,7 @@
 102.0
 106.0
 </constant>
-  <constant name="afrProtectEnabled">"Off"</constant>
+  <constant name="afrProtectEnabled">"Table mode"</constant>
   <constant digits="0" name="afrProtectMAP" units="kPa">80.0</constant>
   <constant digits="0" name="afrProtectRPM" units="RPM">3500.0</constant>
   <constant digits="1" name="afrProtectTPS" units="%">60.0</constant>
@@ -159,12 +160,12 @@
 7000.0
 </constant>
   <constant cols="1" digits="1" name="itbSwitchTps" rows="6" units="%">
- 8.5
+ 9.0
 11.0
 14.5
-18.0
-20.5
-23.0
+18.5
+22.5
+25.5
 </constant>
   <constant cols="1" digits="0" name="itbSwitchLoad" rows="6" units="%Load">
  50.0

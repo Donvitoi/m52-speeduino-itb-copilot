@@ -10,8 +10,18 @@ A full copy of the license may be found in the projects root directory
 #include "decoders.h"
 #include "timers.h"
 
+#if defined(M52_ADV_FORK)
+static volatile uint16_t vvt1_pwm_value;
+static volatile uint16_t vvt2_pwm_value;
+static inline void m52WriteVvtPwm(volatile uint16_t *dst, uint16_t val) { ATOMIC() { *dst = val; } }
+#define M52_SET_VVT1_PWM(expr) m52WriteVvtPwm(&vvt1_pwm_value, (uint16_t)(expr))
+#define M52_SET_VVT2_PWM(expr) m52WriteVvtPwm(&vvt2_pwm_value, (uint16_t)(expr))
+#else
 static long vvt1_pwm_value;
 static long vvt2_pwm_value;
+#define M52_SET_VVT1_PWM(expr) (vvt1_pwm_value = (expr))
+#define M52_SET_VVT2_PWM(expr) (vvt2_pwm_value = (expr))
+#endif
 volatile unsigned int vvt1_pwm_cur_value;
 volatile unsigned int vvt2_pwm_cur_value;
 static long vvt_pid_target_angle;
@@ -503,8 +513,8 @@ void initialiseAuxPWM(void)
       }
     }
 
-    vvt1_pwm_value = 0;
-    vvt2_pwm_value = 0;
+    M52_SET_VVT1_PWM(0);
+    M52_SET_VVT2_PWM(0);
     ENABLE_VVT_TIMER(); //Turn on the B compare unit (ie turn on the interrupt)
     BIT_CLEAR(currentStatus.status4, BIT_STATUS4_VVT1_ERROR);
     BIT_CLEAR(currentStatus.status4, BIT_STATUS4_VVT2_ERROR);
@@ -524,8 +534,8 @@ void initialiseAuxPWM(void)
     #endif
     BIT_CLEAR(currentStatus.status4, BIT_STATUS4_WMI_EMPTY);
     currentStatus.wmiPW = 0;
-    vvt1_pwm_value = 0;
-    vvt2_pwm_value = 0;
+    M52_SET_VVT1_PWM(0);
+    M52_SET_VVT2_PWM(0);
     ENABLE_VVT_TIMER(); //Turn on the B compare unit (ie turn on the interrupt)
   }
 
@@ -805,7 +815,7 @@ void vvtControl(void)
         //VVT table can be used for controlling on/off switching. If this is turned on, then disregard any interpolation or non-binary values
         if( (configPage6.vvtMode == VVT_MODE_ONOFF) && (currentStatus.vvt1Duty < 200) ) { currentStatus.vvt1Duty = 0; }
 
-        vvt1_pwm_value = halfPercentage(currentStatus.vvt1Duty, vvt_pwm_max_count);
+        M52_SET_VVT1_PWM(halfPercentage(currentStatus.vvt1Duty, vvt_pwm_max_count));
 
         if (configPage10.vvt2Enabled == 1) // same for VVT2 if it's enabled
         {
@@ -814,7 +824,7 @@ void vvtControl(void)
           //VVT table can be used for controlling on/off switching. If this is turned on, then disregard any interpolation or non-binary values
           if( (configPage6.vvtMode == VVT_MODE_ONOFF) && (currentStatus.vvt2Duty < 200) ) { currentStatus.vvt2Duty = 0; }
 
-          vvt2_pwm_value = halfPercentage(currentStatus.vvt2Duty, vvt_pwm_max_count);
+          M52_SET_VVT2_PWM(halfPercentage(currentStatus.vvt2Duty, vvt_pwm_max_count));
         }
 
       } //Open loop
@@ -835,14 +845,14 @@ void vvtControl(void)
         if ( currentStatus.vvt1Angle <=  configPage10.vvtCLMinAng || currentStatus.vvt1Angle > configPage10.vvtCLMaxAng )
         {
           currentStatus.vvt1Duty = 0;
-          vvt1_pwm_value = halfPercentage(currentStatus.vvt1Duty, vvt_pwm_max_count);
+          M52_SET_VVT1_PWM(halfPercentage(currentStatus.vvt1Duty, vvt_pwm_max_count));
           BIT_SET(currentStatus.status4, BIT_STATUS4_VVT1_ERROR);
         }
         //Check that we're not already at the angle we want to be
         else if((configPage6.vvtCLUseHold > 0) && (currentStatus.vvt1TargetAngle == currentStatus.vvt1Angle) )
         {
           currentStatus.vvt1Duty = configPage10.vvtCLholdDuty;
-          vvt1_pwm_value = halfPercentage(currentStatus.vvt1Duty, vvt_pwm_max_count);
+          M52_SET_VVT1_PWM(halfPercentage(currentStatus.vvt1Duty, vvt_pwm_max_count));
           vvtPID.Initialize();
           BIT_CLEAR(currentStatus.status4, BIT_STATUS4_VVT1_ERROR);
         }
@@ -857,7 +867,7 @@ void vvtControl(void)
           //vvtPID.Compute2(currentStatus.vvt1TargetAngle, currentStatus.vvt1Angle, false);
           //vvt_pwm_target_value = percentage(40, vvt_pwm_max_count);
           //if (currentStatus.vvt1Angle > currentStatus.vvt1TargetAngle) { vvt_pwm_target_value = 0; }
-          if(PID_compute == true) { vvt1_pwm_value = halfPercentage(currentStatus.vvt1Duty, vvt_pwm_max_count); }
+          if(PID_compute == true) { M52_SET_VVT1_PWM(halfPercentage(currentStatus.vvt1Duty, vvt_pwm_max_count)); }
           BIT_CLEAR(currentStatus.status4, BIT_STATUS4_VVT1_ERROR);
         }
 
@@ -873,14 +883,14 @@ void vvtControl(void)
           if ( currentStatus.vvt2Angle <= configPage10.vvtCLMinAng || currentStatus.vvt2Angle > configPage10.vvtCLMaxAng )
           {
             currentStatus.vvt2Duty = 0;
-            vvt2_pwm_value = halfPercentage(currentStatus.vvt2Duty, vvt_pwm_max_count);
+            M52_SET_VVT2_PWM(halfPercentage(currentStatus.vvt2Duty, vvt_pwm_max_count));
             BIT_SET(currentStatus.status4, BIT_STATUS4_VVT2_ERROR);
           }
           //Check that we're not already at the angle we want to be
           else if((configPage6.vvtCLUseHold > 0) && (currentStatus.vvt2TargetAngle == currentStatus.vvt2Angle) )
           {
             currentStatus.vvt2Duty = configPage10.vvtCLholdDuty;
-            vvt2_pwm_value = halfPercentage(currentStatus.vvt2Duty, vvt_pwm_max_count);
+            M52_SET_VVT2_PWM(halfPercentage(currentStatus.vvt2Duty, vvt_pwm_max_count));
             vvt2PID.Initialize();
             BIT_CLEAR(currentStatus.status4, BIT_STATUS4_VVT2_ERROR);
           }
@@ -891,7 +901,7 @@ void vvtControl(void)
             vvt2_pid_current_angle = (long)currentStatus.vvt2Angle;
             //If not already at target angle, calculate new value from PID
             bool PID_compute = vvt2PID.Compute(true);
-            if(PID_compute == true) { vvt2_pwm_value = halfPercentage(currentStatus.vvt2Duty, vvt_pwm_max_count); }
+            if(PID_compute == true) { M52_SET_VVT2_PWM(halfPercentage(currentStatus.vvt2Duty, vvt_pwm_max_count)); }
             BIT_CLEAR(currentStatus.status4, BIT_STATUS4_VVT2_ERROR);
           }
         }
@@ -904,24 +914,34 @@ void vvtControl(void)
         if( (currentStatus.vvt1Duty == 0) && (currentStatus.vvt2Duty == 0) )
         {
           //Make sure solenoid is off (0% duty)
+#if defined(M52_ADV_FORK)
+          DISABLE_VVT_TIMER();
+#endif
           VVT1_PIN_OFF();
           VVT2_PIN_OFF();
           vvt1_pwm_state = false;
           vvt1_max_pwm = false;
           vvt2_pwm_state = false;
           vvt2_max_pwm = false;
+#if !defined(M52_ADV_FORK)
           DISABLE_VVT_TIMER();
+#endif
         }
         else if( (currentStatus.vvt1Duty >= 200) && (currentStatus.vvt2Duty >= 200) )
         {
           //Make sure solenoid is on (100% duty)
+#if defined(M52_ADV_FORK)
+          DISABLE_VVT_TIMER();
+#endif
           VVT1_PIN_ON();
           VVT2_PIN_ON();
           vvt1_pwm_state = true;
           vvt1_max_pwm = true;
           vvt2_pwm_state = true;
           vvt2_max_pwm = true;
+#if !defined(M52_ADV_FORK)
           DISABLE_VVT_TIMER();
+#endif
         }
         else
         {
@@ -936,9 +956,17 @@ void vvtControl(void)
         if( currentStatus.vvt1Duty == 0 )
         {
           //Make sure solenoid is off (0% duty)
+#if defined(M52_ADV_FORK)
+          ATOMIC() {
+            VVT1_PIN_OFF();
+            vvt1_pwm_state = false;
+            vvt1_max_pwm = false;
+          }
+#else
           VVT1_PIN_OFF();
           vvt1_pwm_state = false;
           vvt1_max_pwm = false;
+#endif
         }
         else if( currentStatus.vvt1Duty >= 200 )
         {
@@ -963,14 +991,23 @@ void vvtControl(void)
       // Disable timer channel
       DISABLE_VVT_TIMER();
       currentStatus.vvt2Duty = 0;
-      vvt2_pwm_value = 0;
+      M52_SET_VVT2_PWM(0);
       vvt2_pwm_state = false;
       vvt2_max_pwm = false;
     }
     currentStatus.vvt1Duty = 0;
+#if defined(M52_ADV_FORK)
+    ATOMIC() {
+      vvt1_pwm_value = 0U;
+      vvt1_pwm_state = false;
+      vvt1_max_pwm = false;
+      VVT1_PIN_OFF();
+    }
+#else
     vvt1_pwm_value = 0;
     vvt1_pwm_state = false;
     vvt1_max_pwm = false;
+#endif
     vvtTimeHold = false;
   } 
 }
@@ -1073,15 +1110,20 @@ void wmiControl(void)
     else { BIT_SET(currentStatus.status4, BIT_STATUS4_WMI_EMPTY); }
 
     currentStatus.wmiPW = wmiPW;
-    vvt2_pwm_value = halfPercentage(currentStatus.wmiPW, vvt_pwm_max_count);
+    M52_SET_VVT2_PWM(halfPercentage(currentStatus.wmiPW, vvt_pwm_max_count));
 
     if(wmiPW == 0)
     {
       // Make sure water pump is off
+#if defined(M52_ADV_FORK)
+      if( configPage6.vvtEnabled == 0 ) { DISABLE_VVT_TIMER(); }
+#endif
       VVT2_PIN_LOW();
       vvt2_pwm_state = false;
       vvt2_max_pwm = false;
+#if !defined(M52_ADV_FORK)
       if( configPage6.vvtEnabled == 0 ) { DISABLE_VVT_TIMER(); }
+#endif
       digitalWrite(pinWMIEnabled, LOW);
     }
     else
@@ -1149,9 +1191,16 @@ void boostDisable(void)
   void vvtInterrupt(void) //Most ARM chips can simply call a function
 #endif
 {
+#if defined(M52_ADV_FORK)
+  const uint16_t v1 = vvt1_pwm_value;
+  const uint16_t v2 = vvt2_pwm_value;
+#else
+  const long v1 = vvt1_pwm_value;
+  const long v2 = vvt2_pwm_value;
+#endif
   if ( ((vvt1_pwm_state == false) || (vvt1_max_pwm == true)) && ((vvt2_pwm_state == false) || (vvt2_max_pwm == true)) )
   {
-    if( (vvt1_pwm_value > 0) && (vvt1_max_pwm == false) ) //Don't toggle if at 0%
+    if( (v1 > 0) && (vvt1_max_pwm == false) ) //Don't toggle if at 0%
     {
       #if defined(CORE_TEENSY41)
       VVT1_PIN_OFF();
@@ -1160,7 +1209,7 @@ void boostDisable(void)
       #endif
       vvt1_pwm_state = true;
     }
-    if( (vvt2_pwm_value > 0) && (vvt2_max_pwm == false) ) //Don't toggle if at 0%
+    if( (v2 > 0) && (vvt2_max_pwm == false) ) //Don't toggle if at 0%
     {
       #if defined(CORE_TEENSY41)
       VVT2_PIN_OFF();
@@ -1170,19 +1219,19 @@ void boostDisable(void)
       vvt2_pwm_state = true;
     }
 
-    if( (vvt1_pwm_state == true) && ((vvt1_pwm_value <= vvt2_pwm_value) || (vvt2_pwm_state == false)) )
+    if( (vvt1_pwm_state == true) && ((v1 <= v2) || (vvt2_pwm_state == false)) )
     {
-      SET_COMPARE(VVT_TIMER_COMPARE, VVT_TIMER_COUNTER + vvt1_pwm_value);
-      vvt1_pwm_cur_value = vvt1_pwm_value;
-      vvt2_pwm_cur_value = vvt2_pwm_value;
-      if (vvt1_pwm_value == vvt2_pwm_value) { nextVVT = 2; } //Next event is for both PWM
+      SET_COMPARE(VVT_TIMER_COMPARE, VVT_TIMER_COUNTER + v1);
+      vvt1_pwm_cur_value = v1;
+      vvt2_pwm_cur_value = v2;
+      if (v1 == v2) { nextVVT = 2; } //Next event is for both PWM
       else { nextVVT = 0; } //Next event is for PWM0
     }
     else if( vvt2_pwm_state == true )
     {
-      SET_COMPARE(VVT_TIMER_COMPARE, VVT_TIMER_COUNTER + vvt2_pwm_value);
-      vvt1_pwm_cur_value = vvt1_pwm_value;
-      vvt2_pwm_cur_value = vvt2_pwm_value;
+      SET_COMPARE(VVT_TIMER_COMPARE, VVT_TIMER_COUNTER + v2);
+      vvt1_pwm_cur_value = v1;
+      vvt2_pwm_cur_value = v2;
       nextVVT = 1; //Next event is for PWM1
     }
     else { SET_COMPARE(VVT_TIMER_COMPARE, VVT_TIMER_COUNTER + vvt_pwm_max_count); } //Shouldn't ever get here
@@ -1191,7 +1240,7 @@ void boostDisable(void)
   {
     if(nextVVT == 0)
     {
-      if(vvt1_pwm_value < (long)vvt_pwm_max_count) //Don't toggle if at 100%
+      if(v1 < (uint16_t)vvt_pwm_max_count) //Don't toggle if at 100%
       {
         #if defined(CORE_TEENSY41)
         VVT1_PIN_ON();
@@ -1212,7 +1261,7 @@ void boostDisable(void)
     }
     else if (nextVVT == 1)
     {
-      if(vvt2_pwm_value < (long)vvt_pwm_max_count) //Don't toggle if at 100%
+      if(v2 < (uint16_t)vvt_pwm_max_count) //Don't toggle if at 100%
       {
         #if defined(CORE_TEENSY41)
         VVT2_PIN_ON();
@@ -1233,7 +1282,7 @@ void boostDisable(void)
     }
     else
     {
-      if(vvt1_pwm_value < (long)vvt_pwm_max_count) //Don't toggle if at 100%
+      if(v1 < (uint16_t)vvt_pwm_max_count) //Don't toggle if at 100%
       {
        #if defined(CORE_TEENSY41)
         VVT1_PIN_ON();
@@ -1245,7 +1294,7 @@ void boostDisable(void)
         SET_COMPARE(VVT_TIMER_COMPARE, VVT_TIMER_COUNTER + (vvt_pwm_max_count - vvt1_pwm_cur_value) );
       }
       else { vvt1_max_pwm = true; }
-      if(vvt2_pwm_value < (long)vvt_pwm_max_count) //Don't toggle if at 100%
+      if(v2 < (uint16_t)vvt_pwm_max_count) //Don't toggle if at 100%
       {
         #if defined(CORE_TEENSY41)
         VVT2_PIN_ON();

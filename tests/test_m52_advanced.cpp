@@ -2023,24 +2023,24 @@ static void testW3SensorSourceGuards() {
   const size_t gate = tps.find(
       "#ifdefined(M52_ADV_FORK)if(m52TpsRawPlausible(M52_CFG,tempTPS)){"
       "if((useFilter==true)&&(m52State.tpsFaultCounter==0U)){"
-      "currentStatus.tpsADC=(uint8_t)LOW_PASS_FILTER((uint16_t)tempTPS,configPage4.ADCFILTER_TPS,(uint16_t)currentStatus.tpsADC);}"
+      "currentStatus.tpsADC=m52LowPassFilterU8Round(tempTPS,configPage4.ADCFILTER_TPS,currentStatus.tpsADC);}"
       "else{currentStatus.tpsADC=tempTPS;}}"
       "#else"
       "if(useFilter==true){currentStatus.tpsADC=(uint8_t)LOW_PASS_FILTER((uint16_t)tempTPS,configPage4.ADCFILTER_TPS,(uint16_t)currentStatus.tpsADC);}"
       "else{currentStatus.tpsADC=tempTPS;}"
       "#endif");
   const size_t linMap = tps.find("uint8_ttempADC=currentStatus.tpsADC;");
-  const size_t process = tps.find("#ifdefined(M52_ADV_FORK)currentStatus.TPS=m52ProcessTPS(M52_CFG,tempTPS,currentStatus.TPS);#endif");
+  const size_t process = tps.find("#ifdefined(M52_ADV_FORK)currentStatus.TPS=m52ProcessTPSLinear(M52_CFG,tempTPS,currentStatus.TPS,currentStatus.TPSlast);#endif");
   M52_REQUIRE(rawRead != std::string::npos && gate != std::string::npos);
   M52_REQUIRE(linMap != std::string::npos && process != std::string::npos);
   M52_REQUIRE(rawRead < gate && gate < linMap && linMap < process);
   M52_REQUIRE(countOccurrences(tps, "currentStatus.tpsADC=") == 4U);       // 2 gated (M52) + 2 upstream (#else)
-  M52_REQUIRE(countOccurrences(s, "m52ProcessTPS(") == 1U);
+  M52_REQUIRE(countOccurrences(s, "m52ProcessTPSLinear(") == 1U);
   M52_REQUIRE(countOccurrences(s, "m52TpsRawPlausible(") == 1U);
   M52_REQUIRE(tps.find("currentStatus.TPSlast=currentStatus.TPS;") < rawRead);
 
-  // Baro limits untouched and single-sourced.
-  M52_REQUIRE(countOccurrences(s, "staticconstexpruint16_tBARO_MIN=65U;") == 1U);
+  // Baro limits single-sourced: FW v3.1 raises BARO_MIN to 70 kPa (matching baroFuelBins[0]).
+  M52_REQUIRE(countOccurrences(s, "#ifdefined(M52_ADV_FORK)staticconstexpruint16_tBARO_MIN=70U;#elsestaticconstexpruint16_tBARO_MIN=65U;#endif") == 1U);
   M52_REQUIRE(countOccurrences(s, "staticconstexpruint16_tBARO_MAX=108U;") == 1U);
   M52_REQUIRE(s.find("return(baro>=BARO_MIN)&&(baro<=BARO_MAX);") != std::string::npos);
 
@@ -2049,6 +2049,7 @@ static void testW3SensorSourceGuards() {
   // is verified on the host model below (testW3BaroRawGateModel) which mirrors them line by line.
   M52_REQUIRE(countOccurrences(s,
       "#ifdefined(M52_ADV_FORK)"
+      "staticuint8_tm52BaroFaultCnt=0U;"
       "staticinlineboolm52BaroAdcPlausible(uint16_tadc){"
       "int16_tkpa=fastMap10Bit(adc,configPage2.baroMin,configPage2.baroMax);"
       "return(kpa>=0)&&(kpa<=(int16_t)UINT8_MAX)&&isValidBaro((uint8_t)kpa);}"
@@ -2069,10 +2070,14 @@ static void testW3SensorSourceGuards() {
       "#ifdefined(M52_ADV_FORK)"
       "uint16_trawBaro=readMAPSensor(pinBaro);"
       "if(m52BaroAdcPlausible(rawBaro)){"
+      "if(m52BaroFaultCnt>0U){m52BaroFaultCnt--;}"
+      "if(m52BaroFaultCnt==0U){m52State.statusFlags&=(uint8_t)(~M52_STAT_BARO_FAULT);}"
       "uint16_tnextBaro=m52BaroAdcPlausible(currentStatus.baroADC)"
       "?LOW_PASS_FILTER(rawBaro,configPage4.ADCFILTER_BARO,currentStatus.baroADC)"
       ":rawBaro;"
       "setBaroFromSensorReading(nextBaro);}"
+      "else{if(m52BaroFaultCnt<6U){m52BaroFaultCnt++;}"
+      "if(m52BaroFaultCnt>=3U){m52State.statusFlags|=M52_STAT_BARO_FAULT;}}"
       "#else"
       "setBaroFromSensorReading(LOW_PASS_FILTER(readMAPSensor(pinBaro),configPage4.ADCFILTER_BARO,currentStatus.baroADC));"
       "#endif"
@@ -2080,21 +2085,24 @@ static void testW3SensorSourceGuards() {
   M52_REQUIRE(countOccurrences(s, "m52BaroAdcPlausible(") == 4U);        // definition + setter + 2 in readBaro()
 
   // No other writer of baro / baroADC may appear in sensors.cpp (each one would bypass the guard):
-  // setter (M52 + upstream #else), setBaroFromMAP (validated), 2 EEPROM/100 kPa seeds.
-  M52_REQUIRE(countOccurrences(s, "currentStatus.baro=") == 5U);
+  // setter (M52 + upstream #else), setBaroFromMAP (validated), 2 EEPROM/100 kPa seeds, 1 RAM-only MAP seed at boot.
+  M52_REQUIRE(countOccurrences(s, "currentStatus.baro=") == 6U);
   M52_REQUIRE(countOccurrences(s, "currentStatus.baroADC=") == 2U);
 
-  // initialiseMAPBaro(): plausible seed (EEPROM / 100 kPa, then MAP) BEFORE the first external reading.
+  // initialiseMAPBaro(): plausible RAM-only seed (no EEPROM write during boot sag) BEFORE the first external reading.
   const std::string baroInit = sliceBetween(s, "voidinitialiseMAPBaro(void){", "voidresetMAPcycleAndEvent(void)");
   const size_t ext = baroInit.find("if(configPage6.useExtBaro!=0U){");
-  const size_t seed = baroInit.find(
-      "#ifdefined(M52_ADV_FORK)uint8_tlastBaro=readLastBaro();"
-      "currentStatus.baro=isValidBaro(lastBaro)?lastBaro:100U;setBaroFromMAP();#endif");
+  const std::string seedStr =
+      "#ifdefined(M52_ADV_FORK)m52BaroFaultCnt=0U;m52State.statusFlags&=(uint8_t)(~M52_STAT_BARO_FAULT);"
+      "uint8_tlastBaro=readLastBaro();"
+      "currentStatus.baro=isValidBaro(lastBaro)?lastBaro:100U;"
+      "uint16_tmapSeed=mapADCToMAP(readMAPSensor(pinMAP),configPage2.mapMin,configPage2.mapMax);"
+      "if((mapSeed<=255U)&&isValidBaro((uint8_t)mapSeed)){currentStatus.baro=(uint8_t)mapSeed;}#endif";
+  const size_t seed = baroInit.find(seedStr);
   const size_t firstExt = baroInit.find("setBaroFromSensorReading(readMAPSensor(pinBaro));");
   M52_REQUIRE(ext != std::string::npos && seed != std::string::npos && firstExt != std::string::npos);
   M52_REQUIRE(ext < seed && seed < firstExt);
-  M52_REQUIRE(firstExt == seed + std::string("#ifdefined(M52_ADV_FORK)uint8_tlastBaro=readLastBaro();"
-                                              "currentStatus.baro=isValidBaro(lastBaro)?lastBaro:100U;setBaroFromMAP();#endif").size());
+  M52_REQUIRE(firstExt == seed + seedStr.size());
 
   // MAP-derived baro still validated before use / EEPROM store.
   M52_REQUIRE(s.find("if(isValidBaro(tempReading)){currentStatus.baro=tempReading;storeLastBaro(currentStatus.baro);}")
@@ -2416,28 +2424,39 @@ static M52ItbSpec specCalcItbLoad(const struct m52_adv_config_t *cfg, uint32_t m
   M52ItbSpec r;
   std::memset(&r, 0, sizeof(r));
   if (baroKpa < 50U) { baroKpa = 100U; }
-  bool binsOk = !cfgErasedOrNull(cfg);
-  for (int i = 0; binsOk && (i < 5); i++) {
-    if (cfg->itbRpmBins[i + 1] <= cfg->itbRpmBins[i]) { binsOk = false; }
-  }
-  if (!binsOk || tpsFault) {
+  if (cfgErasedOrNull(cfg) || (cfg->m52AdvFlags == 0U)) {
     r.sdOnly = true;
     r.load = sdOnlyLoad(mapKpa, baroKpa);
     return r;
   }
+  bool binsOk = true;
+  for (int i = 0; binsOk && (i < 5); i++) {
+    if (cfg->itbRpmBins[i + 1] <= cfg->itbRpmBins[i]) { binsOk = false; }
+  }
+  const bool mapOnly = !binsOk || tpsFault;
   const uint8_t rpm100 = (rpm >= 25500U) ? (uint8_t)255U : (uint8_t)(rpm / 100U);
   r.swTps  = m52InterpU8(rpm100, cfg->itbRpmBins, cfg->itbSwitchTps, 6U);
-  r.swLoad = m52InterpU8(rpm100, cfg->itbRpmBins, cfg->itbSwitchLoad, 6U);
+  r.swLoad = binsOk ? m52InterpU8(rpm100, cfg->itbRpmBins, cfg->itbSwitchLoad, 6U) : 50;
   if (r.swLoad < 10) { r.swLoad = 10; }
   if (r.swLoad > 90) { r.swLoad = 90; }
   if (r.swTps < 2) { r.swTps = 2; }
   if (r.swTps > 190) { r.swTps = 190; }
-  const uint32_t baroSw = ((cfg->itbBaroSwitchPct >= 50U) && (cfg->itbBaroSwitchPct <= 100U)) ? cfg->itbBaroSwitchPct : 90U;
+  uint32_t baroSw = ((cfg->itbBaroSwitchPct >= 50U) && (cfg->itbBaroSwitchPct <= 100U)) ? cfg->itbBaroSwitchPct : 90U;
+  if (mapOnly && (baroSw > 90U)) { baroSw = 90U; }
   uint64_t mapSwitch = ((uint64_t)baroKpa * baroSw) / 100U;
   if (mapSwitch < 20U) { mapSwitch = 20U; }
   uint64_t sd = ((uint64_t)mapKpa * (uint64_t)r.swLoad) / mapSwitch;
   if (sd > (uint64_t)r.swLoad) { sd = (uint64_t)r.swLoad; }
   r.sdLoad = (int)sd;
+  if (mapOnly) {
+    r.sdOnly = true;
+    if (mapKpa >= baroKpa) { r.load = 100U; }
+    else if ((mapKpa > mapSwitch) && (baroKpa > mapSwitch)) {
+      r.load = (uint8_t)(r.swLoad + (uint8_t)(((uint64_t)(mapKpa - mapSwitch) * (uint64_t)(100 - r.swLoad)) / (uint64_t)(baroKpa - mapSwitch)));
+    } else { r.load = (uint8_t)r.sdLoad; }
+    r.anZone = false;
+    return r;
+  }
 
   r.bandEff = cfg->itbBlendBand;
   if (r.bandEff < (int)M52_ITB_MIN_BAND) { r.bandEff = (int)M52_ITB_MIN_BAND; }
@@ -2531,7 +2550,7 @@ static void testW4TpsFaultUsesMapLoad() {
         for (uint16_t map = 10U; map <= 120U; map = (uint16_t)(map + 5U)) {
           for (int tps = 0; tps <= 200; tps += 10) {
             const int t = (tps == 0) ? (int)m52State.nlTpsPct2 : tps;      // incl. the synthetic limp / fallback TPS
-            M52_REQUIRE(itbStep(&cfg, map, baros[b], rpms[r], (uint8_t)t) == sdOnlyLoad(map, baros[b]));   // W4-I5
+            M52_REQUIRE(itbStep(&cfg, map, baros[b], rpms[r], (uint8_t)t) == specCalcItbLoad(&cfg, map, baros[b], rpms[r], t, true).load);   // W4-I5
             M52_REQUIRE(!itbAnZoneFlag());
           }
         }
@@ -2550,7 +2569,7 @@ static void testW4TpsFaultUsesMapLoad() {
     itbCheckAgainstSpec(&cfg, 60U, 100U, 2500U, m52State.nlTpsPct2);
     M52_REQUIRE(itbAnZoneFlag());
   }
-  std::cout << "[PASS] w04 W4-T2 (L1): latched TPS fault -> load = MAP*100/baro for fallback 0/20/100/200 (100 at WOT).\n";
+  std::cout << "[PASS] w04 W4-T2 (L1): latched TPS fault -> MAP-only ITB-scale ramp (100 at WOT) for fallback 0/20/100/200.\n";
 }
 
 // --- W4-T3 (L2) / W4-T5 (L4): effective blend band --------------------------------------------------
@@ -2628,7 +2647,7 @@ static void testW4BinsValidationAndBypass() {
         for (uint16_t map = 10U; map <= 120U; map = (uint16_t)(map + 5U)) {
           for (int tps = 0; tps <= 200; tps += 8) {
             m52State.statusFlags = (uint8_t)(m52State.statusFlags | M52_STAT_ITB_AN_ZONE);
-            M52_REQUIRE(itbStep(&cfg, map, 92U, rpm, (uint8_t)tps) == sdOnlyLoad(map, 92U));      // W4-I6
+            M52_REQUIRE(itbStep(&cfg, map, 92U, rpm, (uint8_t)tps) == specCalcItbLoad(&cfg, map, 92U, rpm, tps, false).load);      // W4-I6
             M52_REQUIRE(!itbAnZoneFlag());
           }
         }
@@ -2664,7 +2683,7 @@ static void testW4BinsValidationAndBypass() {
   }
   const struct m52_adv_config_t good = makeDefaultM52Cfg();
   M52_REQUIRE(m52UseItbForFuel(&good) == true && m52UseItbForIgnAndVvt(&good) == true);
-  std::cout << "[PASS] w04 W4-T4/T8 (L3): non-strictly-increasing RPM bins -> MAP*100/baro on the ITB % axis, AN flag cleared; bypass untouched.\n";
+  std::cout << "[PASS] w04 W4-T4/T8 (L3): non-strictly-increasing RPM bins -> MAP-only ITB-scale ramp (swLoad=50), AN flag cleared; bypass untouched.\n";
 }
 
 // --- W4-T6 / W4-T7 / W4-T9: monotonicity, continuity and extreme inputs under random configs -------
@@ -2775,7 +2794,9 @@ static void testW4AvrParityPoints() {
   struct m52_adv_config_t inv = cfg;
   static const uint8_t invBins[6] = { 8U, 15U, 12U, 25U, 40U, 70U };
   for (int i = 0; i < 6; i++) { inv.itbRpmBins[i] = invBins[i]; }
-  M52_REQUIRE(itbStep(&inv, 46U, 92U, 2500U, 30U) == 50U);
+  // FW v3.1: non-monotonic RPM bins -> MAP-only on the ITB % scale (swLoad=50, 46*50/82 = 28) and ramp to 100 at baro.
+  M52_REQUIRE(itbStep(&inv, 46U, 92U, 2500U, 30U) == 28U);
+  M52_REQUIRE(itbStep(&inv, 92U, 92U, 2500U, 30U) == 100U);
   struct m52_adv_config_t mid = cfg;
   for (int i = 0; i < 6; i++) { mid.itbSwitchTps[i] = 100U; }
   mid.itbBlendBand = 100U;                                         // width 200: largest alpha numerator
@@ -3934,13 +3955,18 @@ static void testW6SourceGuards() {
       "elseif(configPage9.hardRevMode==HARD_REV_COOLANT){"
       "currentLimitRPM=(int16_t)(table2D_getValue(&coolantProtectTable,currentStatus.coolant+CALIBRATION_TEMPERATURE_OFFSET));"
       "#ifdefined(M52_ADV_FORK)"
+      "constuint16_teffSoftLimRpm=m52GetEffectiveSoftRevLim(M52_CFG,(uint16_t)configPage4.SoftRevLim*100U);"
       "constboolm52Hyst=m52RevHystEnabled(M52_CFG);"
       "constboolm52Latch=m52EvalHardRevCut(M52_CFG,currentStatus.RPM,(uint16_t)((uint16_t)currentLimitRPM*100U));"
-      "if(m52Hyst?m52Latch:(currentStatus.RPMdiv100>currentLimitRPM))"
+      "constboolm52SoftEsc=(configPage4.SoftLimMax>0U)&&(softLimitTime>=configPage4.SoftLimMax)&&(currentStatus.RPM>=effSoftLimRpm);"
+      "if(m52Hyst?(m52Latch||m52SoftEsc):(currentStatus.RPMdiv100>currentLimitRPM))"
       "#else"
       "if(currentStatus.RPMdiv100>currentLimitRPM)"
       "#endif"
-      "{BIT_SET(currentStatus.engineProtectStatus,ENGINE_PROTECT_BIT_COOLANT);BIT_SET(currentStatus.status2,BIT_STATUS2_HRDLIM);"
+      "{#ifdefined(M52_ADV_FORK)if(m52Hyst?m52Latch:(currentStatus.RPMdiv100>currentLimitRPM))"
+      "{BIT_SET(currentStatus.engineProtectStatus,ENGINE_PROTECT_BIT_COOLANT);}"
+      "#elseBIT_SET(currentStatus.engineProtectStatus,ENGINE_PROTECT_BIT_COOLANT);#endif"
+      "BIT_SET(currentStatus.status2,BIT_STATUS2_HRDLIM);"
       "BIT_SET(currentStatus.engineProtectStatus,ENGINE_PROTECT_BIT_RPM);}}}returncurrentLimitRPM;}") == 1U);
   M52_REQUIRE(prot.find("bytecheckEngineProtect(void){byteprotectActive=0;if(checkBoostLimit()||checkOilPressureLimit()||checkAFRLimit()){"
                         "if(currentStatus.RPMdiv100>configPage4.engineProtectMaxRPM){protectActive=1;}}returnprotectActive;}") != std::string::npos);
@@ -4528,10 +4554,17 @@ static void testW7SourceGuards() {
       "#endif"
       "if(((uint16_t)(ignitionCount-AFRnextCycle))<UINT16_HALF_RANGE){"
       "AFRnextCycle=ignitionCount+configPage6.egoCount;"
+      "#ifdefined(M52_ADV_FORK)"
+      "if(((configPage2.canWBO!=0U)||m52EgoO2RailOk(M52_CFG,currentStatus.O2ADC))&&(currentStatus.coolant>(int)(configPage6.egoTemp-CALIBRATION_TEMPERATURE_OFFSET))&&(currentStatus.RPM>(unsignedint)(configPage6.egoRPM*100))"
+      "&&(currentStatus.TPS<=configPage6.egoTPSMax)&&(currentStatus.O2<configPage6.ego_max)&&(currentStatus.O2>configPage6.ego_min)"
+      "&&(currentStatus.runSecs>configPage6.ego_sdelay)&&(BIT_CHECK(currentStatus.status1,BIT_STATUS1_DFCO)==0)"
+      "&&(currentStatus.MAP<=(configPage9.egoMAPMax*2))&&(currentStatus.MAP>=(configPage9.egoMAPMin*2)))"
+      "#else"
       "if((currentStatus.coolant>(int)(configPage6.egoTemp-CALIBRATION_TEMPERATURE_OFFSET))&&(currentStatus.RPM>(unsignedint)(configPage6.egoRPM*100))"
       "&&(currentStatus.TPS<=configPage6.egoTPSMax)&&(currentStatus.O2<configPage6.ego_max)&&(currentStatus.O2>configPage6.ego_min)"
       "&&(currentStatus.runSecs>configPage6.ego_sdelay)&&(BIT_CHECK(currentStatus.status1,BIT_STATUS1_DFCO)==0)"
-      "&&(currentStatus.MAP<=(configPage9.egoMAPMax*2))&&(currentStatus.MAP>=(configPage9.egoMAPMin*2))){"
+      "&&(currentStatus.MAP<=(configPage9.egoMAPMax*2))&&(currentStatus.MAP>=(configPage9.egoMAPMin*2)))"
+      "#endif{"
       "#ifdefined(M52_ADV_FORK)"
       "if(!m52EgoStepAllowed(M52_CFG,currentStatus.RPM,millis())){AFRValue=currentStatus.egoCorrection;}else"
       "#endif"
@@ -4968,6 +5001,7 @@ static void testW8StackPaintSourceGuards() {
   M52_REQUIRE(countOccurrences(ino,
     "voidsetup(void){"
     "#ifdefined(M52_ADV_FORK)&&defined(CORE_AVR)m52PaintFreeRam();#endif"
+    "#ifdefined(M52_ADV_FORK)m52AdvInit();#endif"
     "currentStatus.initialisationComplete=false;initialiseAll();") == 1U);
   M52_REQUIRE(countOccurrences(ino, "voidsetup(void)") == 1U);
   // Exactly one call in the whole firmware (a second paint would reset the high-water mark): definition + prototype + call.
@@ -5574,7 +5608,7 @@ static void testW9EepromColdBoot() {
       const uint8_t lin = (in.linTps > 200U) ? 200U : in.linTps;
       M52_REQUIRE(m52TpsRawPlausible(&p, in.rawAdc));
       M52_REQUIRE(m52ProcessTPS(&p, in.rawAdc, in.linTps) == lin);
-      M52_REQUIRE(m52CalcITBLoad(&p, in.mapKpa, in.baroKpa, in.rpm, lin) == w9SdOnlyLoad(in.mapKpa, in.baroKpa));
+      M52_REQUIRE(m52CalcITBLoad(&p, in.mapKpa, in.baroKpa, in.rpm, lin) == specCalcItbLoad(&p, in.mapKpa, in.baroKpa, in.rpm, lin, false).load);
       M52_REQUIRE(m52CalcChargeTemp(&p, in.iat, in.clt, in.rpm, in.loadByte) == in.iat);
       const uint16_t base16 = (in.inter > 65000UL) ? 65000U : (uint16_t)in.inter;
       M52_REQUIRE(m52XTauFuelHook(&p, in.inter, in.allOff, in.clt, in.rpm, nowMs) == base16);
@@ -5605,7 +5639,7 @@ static void testW9EepromColdBoot() {
       nowMs += 1U + (w9Rng(rng) % 70U);
       const uint8_t lin = (in.linTps > 200U) ? 200U : in.linTps;
       M52_REQUIRE(m52ProcessTPS(&p, in.rawAdc, in.linTps) == lin);
-      M52_REQUIRE(m52CalcITBLoad(&p, in.mapKpa, in.baroKpa, in.rpm, lin) == w9SdOnlyLoad(in.mapKpa, in.baroKpa));
+      M52_REQUIRE(m52CalcITBLoad(&p, in.mapKpa, in.baroKpa, in.rpm, lin) == specCalcItbLoad(&p, in.mapKpa, in.baroKpa, in.rpm, lin, false).load);
       M52_REQUIRE(m52CalcChargeTemp(&p, in.iat, in.clt, in.rpm, in.loadByte) == in.iat);
       const uint16_t base16 = (in.inter > 65000UL) ? 65000U : (uint16_t)in.inter;
       M52_REQUIRE(m52XTauFuelHook(&p, in.inter, in.allOff, in.clt, in.rpm, nowMs) == base16);
@@ -5851,7 +5885,7 @@ static void testW10GateAndEnvGuards() {
     M52_REQUIRE(countOccurrences(avr, "staticvoid" + name + "(void)") == 1U);
     M52_REQUIRE(countOccurrences(gate, "\"" + name + "\",") == 1U);                   // and required by the gate
   }
-  M52_REQUIRE(countOccurrences(avr, "RUN_TEST_P(") == 18U);                            // 15 of Wave 10 + 3 of Wave 11 (W11-T3)
+  M52_REQUIRE(countOccurrences(avr, "RUN_TEST_P(") == 22U);                            // 15 of Wave 10 + 3 of Wave 11 + 4 of FW v3.1
   M52_REQUIRE(countOccurrences(avr, "RUN_TEST_P(test_m52i_I9_freeram_high_water);RUN_TEST_P(test_m52i_I6_coil_preload_going_low);") == 1U);  // I9 first
   // The AVR suite paints exactly like production and reports / enforces the same stack limit as the gate.
   M52_REQUIRE(countOccurrences(avr, "voidsetup(){#ifdefined(M52_ADV_FORK)&&defined(CORE_AVR)m52PaintFreeRam();#endif") == 1U);
@@ -6526,16 +6560,19 @@ static void testW11FirmwareSourceGuards() {
   const std::string comms = readFirmwareSourceStripped("speeduino-m52-adv/speeduino/comms.cpp");
   // F1 - receive header
   M52_REQUIRE(countOccurrences(comms,
-    "serialReceiveStartTime=millis();serialPayloadLength=readSerialIntegralTimeout<uint16_t>();if(!isRxTimeout()){"
-    "#ifdefined(M52_ADV_FORK)"
-    "if((serialPayloadLength==0U)||(serialPayloadLength>SERIAL_BUFFER_SIZE)){flushRXbuffer();sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);}else"
-    "#endif"
-    "{serialBytesRxTx=0U;serialStatusFlag=SERIAL_RECEIVE_INPROGRESS;}}}}"
+    "serialReceiveStartTime=millis();"
+    "#ifdefined(M52_ADV_FORK)serialPayloadLength=0U;serialBytesRxTx=0U;serialStatusFlag=SERIAL_RECEIVE_INPROGRESS;"
+    "#elseserialPayloadLength=readSerialIntegralTimeout<uint16_t>();if(!isRxTimeout()){serialBytesRxTx=0U;serialStatusFlag=SERIAL_RECEIVE_INPROGRESS;}#endif}}"
     "while((primarySerial.available()>0)&&(serialStatusFlag==SERIAL_RECEIVE_INPROGRESS)){"
+    "#ifdefined(M52_ADV_FORK)if(serialPayloadLength==0U){if(primarySerial.available()<(int)sizeof(serialPayloadLength)){break;}"
+    "serialPayloadLength=readSerialIntegralTimeout<uint16_t>();if(isRxTimeout()){break;}"
+    "if((serialPayloadLength==0U)||(serialPayloadLength>SERIAL_BUFFER_SIZE)){serialStatusFlag=SERIAL_INACTIVE;flushRXbuffer();sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);return;}}else#endif"
     "if(serialBytesRxTx<serialPayloadLength){serialPayload[serialBytesRxTx]=(byte)primarySerial.read();++serialBytesRxTx;}"
-    "else{uint32_tincomingCrc=readSerialIntegralTimeout<uint32_t>();serialStatusFlag=SERIAL_INACTIVE;"
+    "else{#ifdefined(M52_ADV_FORK)if(primarySerial.available()<(int)sizeof(crc_t)){break;}#endif"
+    "uint32_tincomingCrc=readSerialIntegralTimeout<uint32_t>();serialStatusFlag=SERIAL_INACTIVE;"
     "if(!isRxTimeout()){if(incomingCrc==CRC32_serial.crc32(serialPayload,serialPayloadLength)){processSerialCommand();"
-    "BIT_CLEAR(currentStatus.status4,BIT_STATUS4_ALLOW_LEGACY_COMMS);}else{sendReturnCodeMsg(SERIAL_RC_CRC_ERR);flushRXbuffer();}}}}") == 1U);
+    "BIT_CLEAR(currentStatus.status4,BIT_STATUS4_ALLOW_LEGACY_COMMS);}else{sendReturnCodeMsg(SERIAL_RC_CRC_ERR);flushRXbuffer();}}"
+    "#ifdefined(M52_ADV_FORK)else{flushRXbuffer();sendReturnCodeMsg(SERIAL_RC_TIMEOUT);}#endif}}") == 1U);
   M52_REQUIRE(countOccurrences(comms, "serialPayload[serialBytesRxTx]=") == 1U);       // the only store of received bytes
   // F2 - 'p'
   M52_REQUIRE(countOccurrences(comms,
@@ -6578,7 +6615,8 @@ static void testW11FirmwareSourceGuards() {
     "uint16_tcalibrationLength=word(serialPayload[5],serialPayload[6]);"
     "#ifdefined(M52_ADV_FORK)"
     "if((serialPayloadLength<7U)||(((uint32_t)calibrationLength+7U)>(uint32_t)serialPayloadLength)||"
-    "((cmd==O2_CALIBRATION_PAGE)&&(((uint32_t)offset+(uint32_t)calibrationLength)>1024UL)))"
+    "((cmd==O2_CALIBRATION_PAGE)&&(((uint32_t)offset+(uint32_t)calibrationLength)>1024UL))||"
+    "((currentStatus.battery10>=15U)&&(currentStatus.battery10<108U)))"
     "{sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);break;}"
     "#endif"
     "if(cmd==O2_CALIBRATION_PAGE){loadO2CalibrationChunk(offset,calibrationLength);sendReturnCodeMsg(SERIAL_RC_OK);primarySerial.flush();}"
@@ -6644,7 +6682,9 @@ static void testW11AvrSuiteGuards() {
   }
   // Last in the list (they repaint page 2), after the stack measurement of Wave 10.
   M52_REQUIRE(countOccurrences(avr, "RUN_TEST_P(test_m52i_I10_loop_stack);RUN_TEST_P(test_m52i_W11_frame_header);"
-                                    "RUN_TEST_P(test_m52i_W11_page_read_write);RUN_TEST_P(test_m52i_W11_calibration_and_reset);}}") == 1U);
+                                    "RUN_TEST_P(test_m52i_W11_page_read_write);RUN_TEST_P(test_m52i_W11_calibration_and_reset);"
+                                    "RUN_TEST_P(test_m52i_V31_serial_never_waits);RUN_TEST_P(test_m52i_V31_legacy_reset_guard);"
+                                    "RUN_TEST_P(test_m52i_V31_itb_off_clears_telemetry);RUN_TEST_P(test_m52i_V31_linear_tps_and_coolant_esc);}}") == 1U);
   // The real receiver is what runs, on the wire object, and the wire is taken away before any assertion prints.
   M52_REQUIRE(countOccurrences(avr, "Stream*constsaved=pPrimarySerial;pPrimarySerial=&s_m52iWire;if(fromIdle){serialStatusFlag=SERIAL_INACTIVE;}"
                                     "serialReceive();for(uint8_ti=0;(i<8U)&&serialTransmitInProgress();i++){serialTransmit();}pPrimarySerial=saved;") == 1U);
@@ -6716,7 +6756,14 @@ int main() {
   assert(m52ProcessTPS(&cfg, 230, 10) == 36);
   for (int i = 0; i < 5; i++) { m52ProcessTPS(&cfg, 255, 0); }
   assert((m52State.statusFlags & M52_STAT_TPS_FAULT) != 0);
-  assert(m52CalcITBLoad(&cfg, 65, 92, 2500, 0) == 70);
+  // FW v3.1: MAP-only fallback follows SD line (65*50/82 = 39) up to 90% baro, then ramps to 100 at MAP=baro
+  assert(m52CalcITBLoad(&cfg, 65, 92, 2500, 0) == 39);
+  assert(m52CalcITBLoad(&cfg, 92, 92, 2500, 0) == 100);
+  // FW v3.1 m52ProcessTPSLinear: keeps linear TPS while updating mapped nlTpsPct2; slews on fault at 4 counts/read
+  {
+    uint8_t linSlew = m52ProcessTPSLinear(&cfg, 255, 0, 40); // latched fault -> slew 40 -> 36
+    assert(linSlew == 36);
+  }
   for (int i = 0; i < 6; i++) { m52ProcessTPS(&cfg, 220, 10); }
   assert((m52State.statusFlags & M52_STAT_TPS_FAULT) == 0);
 
@@ -6865,6 +6912,37 @@ int main() {
   runW03TpsBaroSuite();
 
   // 11) w04_itb_load_axis: ITB blended load axis (fault -> MAP load, strict bins, effective band)
+  // FW v3.1: m52ProcessTPSLinear keeps global TPS strictly linear while updating mapped nlTpsPct2; holds pre-debounce; slews 4/read on fault; recovers cleanly.
+  {
+    m52AdvInit();
+    struct m52_adv_config_t lc = makeDefaultM52Cfg();
+    uint8_t lin = m52ProcessTPSLinear(&lc, 230U, 10U, 0U);
+    M52_REQUIRE(lin == 10U && m52State.nlTpsPct2 == 36U && !tpsFaultFlag());
+    // Single bad spike before debounce -> hold previous linear TPS (10)
+    uint8_t held = m52ProcessTPSLinear(&lc, 255U, 180U, 10U);
+    M52_REQUIRE(held == 10U && !tpsFaultFlag());
+    // 4 more bad reads latch fault; 5th read slews 10 -> 6 (4 counts/read toward M52_TPS_LIMP_PCT2=6)
+    for (int i = 0; i < 4; i++) { held = m52ProcessTPSLinear(&lc, 255U, 180U, held); }
+    M52_REQUIRE(tpsFaultFlag() && held == 6U);
+    // Custom fallback 100 -> slews 6 -> 10 (+4/read)
+    lc.tpsFailFallbackPct = 100U;
+    M52_REQUIRE(m52ProcessTPSLinear(&lc, 255U, 0U, 6U) == 10U);
+    // Map-only ramp clamp when baroSw=98 (>90): must start at 90% baro (90 kPa of 100)
+    lc.itbBaroSwitchPct = 98U;
+    M52_REQUIRE(m52CalcITBLoad(&lc, 95U, 100U, 2500U, 0U) == 75U);
+    M52_REQUIRE(m52CalcITBLoad(&lc, 100U, 100U, 2500U, 0U) == 100U);
+    // m52UseItbForFuel(false) clears stale itbLoad and AN_ZONE
+    lc.m52AdvFlags = (uint8_t)(lc.m52AdvFlags & ~M52_FLAG_ITB_LOAD);
+    m52State.itbLoad = 77U;
+    m52State.statusFlags |= M52_STAT_ITB_AN_ZONE;
+    M52_REQUIRE(!m52UseItbForFuel(&lc) && m52State.itbLoad == 0U && ((m52State.statusFlags & M52_STAT_ITB_AN_ZONE) == 0U));
+    // m52EgoO2RailOk: reject rail 0..3 / 1020..1023 when active; bypass when EGO_DELAY off or NULL/erased
+    M52_REQUIRE(!m52EgoO2RailOk(&lc, 0U) && !m52EgoO2RailOk(&lc, 3U) && m52EgoO2RailOk(&lc, 4U) &&
+                m52EgoO2RailOk(&lc, 1019U) && !m52EgoO2RailOk(&lc, 1020U) && !m52EgoO2RailOk(&lc, 1023U));
+    lc.m52AdvFlags &= (uint8_t)(~M52_FLAG_EGO_DELAY);
+    M52_REQUIRE(m52EgoO2RailOk(&lc, 0U) && m52EgoO2RailOk(NULL, 1023U));
+    std::cout << "[PASS] fw_v3.1: m52ProcessTPSLinear isolation/hold/slew, baroSw<=90 map-only ramp, live ITB-off telemetry clear, O2 rail guard.\n";
+  }
   runW04ItbLoadSuite();
 
   // 12) w05_charge_temp_airden: charge-temp blend (WOT never leaner than IAT, CLT ceiling, load proxy)

@@ -368,6 +368,9 @@ void legacySerialCommand(void)
       break;
 
     case 'U': //User wants to reset the Arduino (probably for FW update)
+#if defined(M52_ADV_FORK)
+      if (currentStatus.RPM > 0U) { break; } // M52: never block loop / reset with the engine turning
+#endif
       if (resetControl != RESET_CONTROL_DISABLED)
       {
       #ifndef SMALL_FLASH_MODE
@@ -535,7 +538,11 @@ void legacySerialHandler(byte cmd, Stream &targetPort, SerialStatus &targetStatu
       if (targetPort.available() >= 2)
       {
         targetPort.read(); //Ignore the first table value, it's always 0
+#if defined(M52_ADV_FORK)
+        (void)targetPort.read(); // M52 FW v3.1: disable legacy unframed burn (use CRC-32 comms.cpp; saves stack)
+#else
         writeConfig(targetPort.read());
+#endif
         targetStatusFlag = SERIAL_INACTIVE;
       }
       break;
@@ -546,7 +553,11 @@ void legacySerialHandler(byte cmd, Stream &targetPort, SerialStatus &targetStatu
       if (targetPort.available() >= 2)
       {
         targetPort.read(); //Ignore the first table value, it's always 0
+#if defined(M52_ADV_FORK)
+        (void)targetPort.read(); // M52 FW v3.1: disable legacy unframed burn (use CRC-32 comms.cpp; saves stack)
+#else
         writeConfig(targetPort.read());
+#endif
         targetStatusFlag = SERIAL_INACTIVE;
       }
       break;
@@ -675,7 +686,15 @@ void legacySerialHandler(byte cmd, Stream &targetPort, SerialStatus &targetStatu
       break;
 
     case 'S': // send code version
+#if defined(M52_ADV_FORK)
+      #if defined(STM32F407xx) || defined(CORE_STM32)
+        targetPort.print(F("Speeduino 2025.01.7 M52v3.1-LTPS-STM32-XTAU"));
+      #else
+        targetPort.print(F("Speeduino 2025.01.7 M52v3.1-LTPS-AVR"));
+      #endif
+#else
       targetPort.print(F("Speeduino 2025.01.7"));
+#endif
       break;
   }
 }

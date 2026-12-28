@@ -38,7 +38,6 @@ final class TsEcu implements Ecu, OutputChannelClient {
     private final ControllerParameterServer params;
     private final OutputChannelServer channels;
     private final Set<String> names;
-    private final FirmwareCaps detectedCaps;
     private volatile Map<String, Integer> index = new HashMap<>();
     private final double[] value = new double[Frame.CHANNELS.length], offset = new double[value.length];
     private final boolean[] seen = new boolean[value.length], ever = new boolean[value.length];
@@ -63,7 +62,6 @@ final class TsEcu implements Ecu, OutputChannelClient {
         for (String k : new String[] {"veTable", "rpmBins", "fuelLoadBins"}) {
             if (!names.contains(k)) throw new IllegalStateException("O projeto não tem " + k + ". Use a definição speeduino_m52_adv.ini.");
         }
-        detectedCaps = detectCaps();
     }
 
     private FirmwareCaps detectCaps() {
@@ -80,7 +78,7 @@ final class TsEcu implements Ecu, OutputChannelClient {
         return FirmwareCaps.UNKNOWN;
     }
 
-    @Override public FirmwareCaps caps() { return detectedCaps; }
+    @Override public FirmwareCaps caps() { return detectCaps(); }
 
     boolean same(ControllerAccess access) {
         String[] all = access.getEcuConfigurationNames();

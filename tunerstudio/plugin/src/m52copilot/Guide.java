@@ -81,8 +81,8 @@ final class Guide {
         }
     }
 
-    /** Pedal opening at 90 % of Baro measured in the owner's 21-22 Dec logs; 5500 and 7000 RPM are extrapolated. */
-    static final double[] LOGGED_KNEE = {8.5, 11, 14.5, 18, 20.5, 23};
+    /** Pedal opening at 90 % of Baro consolidated from the owner's 22-27 Dec logs (200k frames; 7000 RPM extrapolated). */
+    static final double[] LOGGED_KNEE = {9.0, 11.0, 14.5, 18.5, 22.5, 25.5};
 
     static String sweep(SwitchFinder.Result r, int i) {
         double tps = r.tps > 0 ? r.tps : LOGGED_KNEE[i];
@@ -369,7 +369,7 @@ final class Guide {
                 for (int i = 0; i < 5; i++) if (r[i].solid()) fresh++;
                 if (fresh >= 3) for (int i = 0; i < 6; i++) knee[i] = r[i].tps;
                 Goal b = new Goal(State.TODO, "Montar o Stage B com o seu Stage A",
-                        fresh >= 3 ? "virada medida nesta sessão" : "virada dos seus logs de 21–22/12",
+                        fresh >= 3 ? "virada medida nesta sessão" : "virada dos seus logs de 22–27/12",
                         "Uso a VE medida em kPa, os alvos atuais e a virada " + join(knee).replace(" / ", "/") + "% de pedal. Todos os limiares globais permanecem lineares (FW v3.1); apenas itbSwitchTps vai mapeado. "
                                 + (q.proven ? "Salve o tune antes e revise as tabelas antes de ligar o motor."
                                             : "Antes, ligue o motor uma vez: preciso conferir com a ECU que leio a tabela do jeito certo."));

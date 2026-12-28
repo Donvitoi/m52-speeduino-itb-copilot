@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
 patch_current_tune_msq.py
-Aplica todas as configuracoes canonicas v2.2 (Consenso 34 Rodadas R33) do projeto M52B28 ITB
+Aplica todas as configuracoes canonicas v3.1 (Consenso 34 Rodadas R33 + auditoria Red-Team 28/12) do projeto M52B28 ITB
 (Escape com Catalisador, Pazi88 MS41 rev 1.3 ATmega2560 -> rev 3.0 STM32F407) sobre um CurrentTune.msq
 em kPa, gerando:
 
-  1) M52_StageA_ReadyToRun.msq (default --fw-target v3.0: pronto para a rev 1.3 ATmega2560 atual)
+  1) M52_StageA_ReadyToRun.msq (default --fw-target v3.1 para FW v3.1 / M52v3.1-LTPS-AVR; usar --fw-target v3.0 para v3.0 legado)
      - Remove MSDROID_COMPAT (habilita msEnvelope_1.0 + CRC-32)
      - Corte seguro p/ catalisador + protecao termica: Fuel Only, Full, hardRevMode="Coolant based",
        coolantProtTemp=[0,40,70,98,102,106], coolantProtRPM=[6800,6800,6800,6800,4500,3000],
@@ -28,10 +28,10 @@ em kPa, gerando:
      - Todos os 9+1 limiares globais de TPS estritamente LINEARES (dfcoTPSThresh=1.0, idleAdvTPS=1.0,
        taeMinChange=0.5, taeThresh=20.0, taeBins=[10,260,480,850], egoTPSMax=70.0, tpsflood=80.0,
        afrProtectTPS=60.0, afrProtectReactivationTPS=4.5, mapBins2 linear)
-     - Apenas itbSwitchTps mapeado [26.5,32.0,38.0,44.5,48.5,51.5]
-     - Eixo Y ITB_LOAD_BINS_FLOAT = [10,16,22,28,34,40,46,50,54,58,62,68,74,82,90,100]
+     - Apenas itbSwitchTps mapeado [27.5,32.0,38.0,45.5,51.0,54.0]
+     - Eixo Y ITB_LOAD_BINS_FLOAT = [10,14,18,22,28,34,40,46,50,54,58,62,68,76,86,100] (todos pares: fuelLoadRes = 2.0)
 
-  3) M52_StageA_All_Settings.msqpart (regenerado automaticamente a partir do Stage A v2.2)
+  3) M52_StageA_All_Settings.msqpart (regenerado automaticamente a partir do Stage A, incluindo ADCFILTER_BARO)
 
 Uso:
     python3 scripts/patch_current_tune_msq.py /caminho/para/CurrentTune.msq [pasta_saida] \
@@ -84,12 +84,12 @@ PAGE15_M52_STAGE_A = """  <constant name="m52NlTpsEnable">"Disabled"</constant>
 7000.0
 </constant>
   <constant cols="1" digits="1" name="itbSwitchTps" rows="6" units="%">
- 8.5
+ 9.0
 11.0
 14.5
-18.0
-20.5
-23.0
+18.5
+22.5
+25.5
 </constant>
   <constant cols="1" digits="0" name="itbSwitchLoad" rows="6" units="%Load">
  50.0
@@ -181,14 +181,15 @@ PAGE15_M52_STAGE_A = """  <constant name="m52NlTpsEnable">"Disabled"</constant>
   <constant cols="1" digits="0" name="Unused15_200_255" rows="56" units="%">
 """ + "\n".join(["0.0"] * 56) + "\n</constant>"
 
-# Canonical R33 hybrid load rows (identical to StageB.LOAD in M52-CoPilot v2.0).
+# Canonical v3.1 hybrid load rows (identical to StageB.LOAD in M52-CoPilot v2.3.1).
 ITB_LOAD_BINS_FLOAT = [
-    10.0, 16.0, 22.0, 28.0, 34.0, 40.0, 46.0, 50.0,
-    54.0, 58.0, 62.0, 68.0, 74.0, 82.0, 90.0, 100.0,
+    10.0, 14.0, 18.0, 22.0, 28.0, 34.0, 40.0, 46.0,
+    50.0, 54.0, 58.0, 62.0, 68.0, 76.0, 86.0, 100.0,
 ]
 KNEE_RPM = [800.0, 1500.0, 2500.0, 4000.0, 5500.0, 7000.0]
-KNEE_PEDAL = [8.5, 11.0, 14.5, 18.0, 20.5, 23.0]
+KNEE_PEDAL = [9.0, 11.0, 14.5, 18.5, 22.5, 25.5]
 BARO_KPA = 92.0
+FLEX_FUEL_ADJ_V31 = [100.0, 108.0, 117.0, 128.0, 141.0, 157.0]
 
 BARO_BINS_V22 = [70.0, 76.0, 82.0, 88.0, 92.0, 98.0, 104.0, 112.0]
 BARO_VALUES_V22 = [76.0, 83.0, 89.0, 96.0, 100.0, 107.0, 113.0, 122.0]
@@ -317,7 +318,7 @@ def _sanitize_ve_table(xml_txt: str) -> str:
                     changed = True
 
     for c in range(16):
-        if rpms[c] <= 7000.0 and ve[14][c] >= 120.0 and ve[15][c] < 0.85 * ve[14][c]:
+        if rpms[c] <= 7000.0 and ve[14][c] >= 60.0 and ve[15][c] < 0.85 * ve[14][c]:
             ve[15][c] = float(int(round(max(ve[15][c], ve[14][c]))))
             changed = True
 
@@ -373,10 +374,20 @@ def _strip_msdroid_compat(xml_txt: str) -> str:
 
 def _update_tune_comment(xml_txt: str, stage_b: bool, fw_target: str) -> str:
     token = FW_TOKENS[fw_target]
-    label = "Stage B v2.3 ITB Blended" if stage_b else "Stage A v2.3 ReadyToRun (MAP/SD)"
+    label = "Stage B v3.0 ITB Blended" if stage_b else "Stage A v3.0 ReadyToRun (MAP/SD)"
     comment = f"{label} | fwTarget={token} | R33 Catalyst-Safe"
     pat = re.compile(r'(<bibliography\b[^>]*\btuneComment=")([^"]*)(")', re.S)
     res, n = pat.subn(lambda m: m.group(1) + comment + m.group(3), xml_txt, count=1)
+    return res if n else xml_txt
+
+
+def _upsert_pc_variable(xml_txt: str, name: str, value: str) -> str:
+    pat = re.compile(rf'(<pcVariable\b[^>]*\bname="{re.escape(name)}"[^>]*>)(.*?)(</pcVariable>)', re.S)
+    res, n = pat.subn(lambda m: m.group(1) + value + m.group(3), xml_txt, count=1)
+    if n:
+        return res
+    anchor = re.compile(r'(<pcVariable\b[^>]*\bname="tsCanId"[^>]*>.*?</pcVariable>)', re.S)
+    res, n = anchor.subn(lambda m: m.group(1) + f'\n<pcVariable name="{name}">{value}</pcVariable>', xml_txt, count=1)
     return res if n else xml_txt
 
 
@@ -388,19 +399,21 @@ def apply_common_v3(
     baro_kpa: float = BARO_KPA,
 ) -> str:
     if fw_target is None:
-        fw_target = "v3.1" if stage_b else "v3.0"
+        fw_target = "v3.1"
     if fw_target not in FW_TOKENS:
         raise ValueError(f"fw_target invalido: {fw_target!r} (esperado v3.0, v3.1 ou stm32)")
     if stage_b and fw_target == "v3.0":
         raise ValueError("Stage B exige --fw-target v3.1 ou stm32 (FW v3.0 usa Stage A em kPa).")
 
-    # Update firmwareInfo header to match M52 v3 2025.01.7 (0 TunerStudio mismatch warnings)
+    token = FW_TOKENS[fw_target]
+    fw_info_str = "Speeduino+2025.01.7+M52v3" if fw_target == "v3.0" else f"Speeduino+2025.01.7+{token}"
     pat_ver = re.compile(r'(<versionInfo\b[^>]*\bfirmwareInfo=")([^"]*)(")', re.S)
-    xml_txt, n_ver = pat_ver.subn(r'\g<1>Speeduino+2025.01.7+M52v3\g<3>', xml_txt, count=1)
+    xml_txt, n_ver = pat_ver.subn(lambda m: m.group(1) + fw_info_str + m.group(3), xml_txt, count=1)
     if n_ver == 0:
         raise ValueError("Tag <versionInfo ... firmwareInfo=...> nao encontrada no .msq.")
 
     xml_txt = _update_tune_comment(xml_txt, stage_b=stage_b, fw_target=fw_target)
+    xml_txt = _upsert_pc_variable(xml_txt, "m52FwTarget", f'"{token}"')
     xml_txt = _strip_msdroid_compat(xml_txt)
 
     # Catalyst-Safe Rev Limiter + Coolant-Based Thermal Protection (6650 Soft / 6800 Hard Fuel Cut / 120 Hyst)
@@ -447,7 +460,9 @@ def apply_common_v3(
         xml_txt = replace_scalar(xml_txt, "afrProtectEnabled", '"Off"')
     else:
         xml_txt = replace_scalar(xml_txt, "ADCFILTER_TPS", "8.0")
+        xml_txt = replace_scalar(xml_txt, "ADCFILTER_BARO", "48.0", required=False)
         xml_txt = replace_scalar(xml_txt, "afrProtectEnabled", '"Table mode"')
+    xml_txt = replace_scalar(xml_txt, "flexFuelAdj", _fmt_1d(FLEX_FUEL_ADJ_V31, digits=1), required=False)
     xml_txt = replace_scalar(xml_txt, "afrProtectMAP", "80.0", required=False)
     xml_txt = replace_scalar(xml_txt, "afrProtectRPM", "3500.0", required=False)
     xml_txt = replace_scalar(xml_txt, "afrProtectTPS", "60.0", required=False)
@@ -477,6 +492,12 @@ def apply_common_v3(
 
     # Zero unused cylinder 5..8 trims (were 50% in stock Speeduino base)
     xml_txt = _zero_unused_fuel_trims(xml_txt)
+
+    # Neutralize latent Flex Fuel spark & fuel-temperature tables while flexEnabled="Off" (N2):
+    # stock flexAdvAdj adds +10 deg at E100 (28 -> 38 deg WOT!) and uninitialized fuelTempTable spans 12-213%.
+    xml_txt = replace_scalar(xml_txt, "flexAdvAdj", _fmt_1d([0.0] * 6, digits=1), required=False)
+    xml_txt = replace_scalar(xml_txt, "fuelTempBins", _fmt_1d([0.0, 20.0, 40.0, 60.0, 80.0, 100.0], digits=1), required=False)
+    xml_txt = replace_scalar(xml_txt, "fuelTempValues", _fmt_1d([100.0] * 6, digits=1), required=False)
 
     # Sanitize VE spikes & top-row WOT cliff BEFORE any Stage B load-axis resample
     xml_txt = _sanitize_ve_table(xml_txt)
@@ -555,7 +576,7 @@ def generate_stage_a_msqpart(stage_a_xml: str) -> str:
         return "  " + m.group(1).strip()
 
     p0 = "\n".join(grab(k) for k in ("SoftLimitMode", "hardCutType", "dfcoMinCLT", "CTPSEnabled", "fanWhenOff", "fanWhenCranking", "crkngAddCLTAdv", "primePulse"))
-    p3 = "\n".join(grab(k) for k in ("resetControl", "CrankAng", "SoftRevLim", "SoftLimRetard", "SoftLimMax", "hardRevLim", "ADCFILTER_TPS", "baroFuelBins", "baroFuelValues"))
+    p3 = "\n".join(grab(k) for k in ("resetControl", "CrankAng", "SoftRevLim", "SoftLimRetard", "SoftLimMax", "hardRevLim", "ADCFILTER_TPS", "ADCFILTER_BARO", "baroFuelBins", "baroFuelValues"))
     p5 = "\n".join(grab(k) for k in ("engineProtectType", "useExtBaro", "baroPin", "egoKD", "egoCount", "egoLimit", "ego_min_afr", "ego_min_lambda", "ego_max_afr", "ego_max_lambda", "egoRPM", "egoTPSMax", "fanSP", "fanHyster", "fanPWMBins"))
     p8 = "\n".join(grab(k) for k in (
         "secondarySerialProtocol", "egoMAPMax", "hardRevMode", "coolantProtRPM", "coolantProtTemp",
@@ -575,10 +596,14 @@ def generate_stage_a_msqpart(stage_a_xml: str) -> str:
         "tpsFailMinAdc", "tpsFailMaxAdc", "tpsFailFallbackPct", "m52SoftLimFineRpm", "m52RevLimHystRpm",
     )
     p14 = "\n".join(grab(k) for k in p14_names)
+    m_c = re.search(r'<bibliography\b[^>]*\btuneComment="([^"]*)"', stage_a_xml, re.S)
+    m_f = re.search(r'<versionInfo\b[^>]*\bfirmwareInfo="([^"]*)"', stage_a_xml, re.S)
+    comment = m_c.group(1) if m_c else "Stage A v3.0 | fwTarget=M52v3.1-LTPS-AVR | R33 Catalyst-Safe"
+    fw_info = m_f.group(1) if m_f else "Speeduino+2025.01.7+M52v3.1-LTPS-AVR"
     out = f"""<?xml version="1.0" encoding="ISO-8859-1"?>
 <msq xmlns="http://www.msefi.com/:msq">
-<bibliography author="M52B28 ITB Advanced Fork v3 (Catalyst-Safe)" tuneComment="Stage A v2.3 | fwTarget=M52v3.0-AVR | R33 Catalyst-Safe Rev Limiter + Unified Baro + Atomic EGO + M52 Page 15" writeDate="Thu Dec 24 2026"/>
-<versionInfo fileFormat="5.0" firmwareInfo="Speeduino+2025.01.7+M52v3" nPages="15" signature="speeduino 202501"/>
+<bibliography author="M52B28 ITB Advanced Fork v3.1 (Catalyst-Safe)" tuneComment="{comment} + Unified Baro + Atomic EGO + M52 Page 15" writeDate="Mon Dec 28 2026"/>
+<versionInfo fileFormat="5.0" firmwareInfo="{fw_info}" nPages="15" signature="speeduino 202501"/>
 <page number="0" size="128">
 {p0}
 </page>
@@ -610,7 +635,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Gera Stage A v2.2 (FW v3.0), Stage B v2.2 (FW v3.1) e msqpart.")
     ap.add_argument("input_msq", help="Caminho para CurrentTune.msq em kPa (Stage A).")
     ap.add_argument("out_dir", nargs="?", default=None, help="Pasta de saida (default: pasta do input_msq).")
-    ap.add_argument("--fw-target", choices=("v3.0", "v3.1", "stm32"), default="v3.0", help="Target de firmware para Stage A (default: v3.0).")
+    ap.add_argument("--fw-target", choices=("v3.0", "v3.1", "stm32"), default="v3.1", help="Target de firmware para Stage A (default: v3.1).")
     ap.add_argument("--preserve-page15", action="store_true", help="Nao sobrescreve os valores existentes da Page 15.")
     ap.add_argument("--baro-kpa", type=float, default=BARO_KPA, help="Baro de referencia para conversao Stage B (default: 92.0 kPa).")
     ap.add_argument("--write-msqpart", action="store_true", help="Regenera tambem M52_StageA_All_Settings.msqpart.")

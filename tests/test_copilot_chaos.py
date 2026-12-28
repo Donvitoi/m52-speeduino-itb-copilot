@@ -325,9 +325,11 @@ def test_c3_t1_validate_all_dist_and_json() -> None:
     stage_res = [r for r in results if r.profile in ("stage_a", "stage_b") and "<roundtrip>" not in r.path]
     assert len(stage_res) == 2
     for sr in stage_res:
-        assert any("FAN_DISABLED_CLT_AUDIT" in w for w in sr.warnings), (
-            f"Missing FAN_DISABLED_CLT_AUDIT warning on {sr.path}"
-        )
+        txt = Path(sr.path).read_text(encoding="latin-1")
+        if '"Off"' in _extract_constant(txt, "fanEnable"):
+            assert any("FAN_DISABLED_CLT_AUDIT" in w for w in sr.warnings), (
+                f"Missing FAN_DISABLED_CLT_AUDIT warning on {sr.path}"
+            )
 
     proc = subprocess.run(
         [sys.executable, str(ROOT_DIR / "scripts" / "validate_msq_tunes.py"), "--json"],
@@ -406,8 +408,9 @@ def test_c3_t3_validator_negative_mutations_r01_r18() -> None:
         vals[row * 8 + col] = val
         return _replace_const(xml, "vvtTable", "\n" + " ".join(f"{v:.1f}" for v in vals) + "\n")
 
+    base_a_v30 = base_a.replace("M52v3.1-LTPS-AVR", "M52v3.0-AVR")
     msq_mutants: List[Tuple[str, str, str, str]] = [
-        ("R01_bad_fw", base_a, "stage_a", base_a.replace("Speeduino+2025.01.7+M52v3", "Speeduino+2025.01.6")),
+        ("R01_bad_fw", base_a, "stage_a", re.sub(r'firmwareInfo="[^"]+"', 'firmwareInfo="Speeduino+2025.01.6"', base_a)),
         ("R01_malformed", base_a, "stage_a", "<msq><broken>"),
         ("R02_spark_only", base_a, "stage_a", _replace_const(base_a, "engineProtectType", '"Spark Only"')),
         ("R02_both", base_a, "stage_a", _replace_const(base_a, "engineProtectType", '"Both"')),
@@ -419,9 +422,10 @@ def test_c3_t3_validator_negative_mutations_r01_r18() -> None:
         ("R04_dwellrun_low", base_a, "stage_a", _replace_const(base_a, "dwellrun", "1.5")),
         ("R05_dfco_54", base_a, "stage_a", _replace_const(base_a, "dfcoMinCLT", "54.0")),
         ("R06_tpsmin_230", base_a, "stage_a", _replace_const(base_a, "tpsMin", "230.0")),
-        ("R06_adcfilter_nonzero_v30", base_a, "stage_a", _replace_const(base_a, "ADCFILTER_TPS", "8.0")),
+        ("R06_adcfilter_nonzero_v30", base_a_v30, "stage_a", _replace_const(base_a_v30, "ADCFILTER_TPS", "8.0")),
+        ("R06_adcfilter_0_v31_a", base_a, "stage_a", _replace_const(base_a, "ADCFILTER_TPS", "0.0")),
         ("R06_adcfilter_0_v31", base_b, "stage_b", _replace_const(base_b, "ADCFILTER_TPS", "0.0")),
-        ("R06_afrprot_on_v30", base_a, "stage_a", _replace_const(base_a, "afrProtectEnabled", '"Table mode"')),
+        ("R06_afrprot_on_v30", base_a_v30, "stage_a", _replace_const(base_a_v30, "afrProtectEnabled", '"Table mode"')),
         ("R07_ctps_on", base_a, "stage_a", _replace_const(base_a, "CTPSEnabled", '"On"')),
         ("R08_baro_no", base_a, "stage_a", _replace_const(base_a, "useExtBaro", '"No"')),
         ("R09_fan_on_75", base_a, "stage_a", _replace_const(_replace_const(base_a, "fanEnable", '"On/Off"'), "fanSP", "75.0")),
@@ -432,7 +436,8 @@ def test_c3_t3_validator_negative_mutations_r01_r18() -> None:
         ("R12_itbrpm_noninc", base_a, "stage_a", _replace_const(base_a, "itbRpmBins", "\n800.0 2500.0 1500.0 4000.0 5500.0 7000.0\n")),
         ("R12_itbload_95", base_a, "stage_a", _replace_const(base_a, "itbSwitchLoad", "\n50.0 50.0 50.0 50.0 50.0 95.0\n")),
         ("R12_itbtps_3_5", base_a, "stage_a", _replace_const(base_a, "itbSwitchTps", "\n3.5 10.0 13.0 16.5 20.0 27.0\n")),
-        ("R13_ve_cliff", base_a, "stage_a", mutate_ve_cell(base_a, 15, 8, 120.0)),
+        ("R13_odd_load_bin", base_b, "stage_b", _replace_const(base_b, "fuelLoadBins", "\n" + " ".join(str(x) for x in [10,14,18,22,27,34,40,46,50,54,58,62,68,76,86,100]) + "\n")),
+        ("R13_ve_cliff", base_a, "stage_a", mutate_ve_cell(base_a, 15, 8, 40.0)),
         ("R13_ve_nan", base_a, "stage_a", _replace_const(base_a, "veTable", "NaN " * 256)),
         ("R14_ve_spike", base_a, "stage_a", mutate_ve_cell(base_a, 12, 3, 220.0)),
         ("R15_ign_29_wot", base_a, "stage_a", mutate_adv_cell(base_a, 13, 8, 29.0)),
@@ -440,7 +445,7 @@ def test_c3_t3_validator_negative_mutations_r01_r18() -> None:
         ("R15_advtable2_nonzero", base_a, "stage_a", _replace_const(base_a, "advTable2", "\n" + " ".join(["-10.0"] + ["0.0"] * 255) + "\n")),
         ("R16_vvt_idle_50", base_a, "stage_a", mutate_vvt_cell(base_a, 0, 0, 50.0)),
         ("R12_switch_in_pedal_units", base_b, "stage_b", _replace_const(base_b, "itbSwitchTps", "\n8.5 11.0 14.5 18.0 20.5 23.0\n")),
-        ("R19_lean_hole", base_a, "stage_a", mutate_ve_cell(base_a, 9, 5, 70.0)),
+        ("R19_lean_hole", base_a, "stage_a", mutate_ve_cell(base_a, 9, 5, 25.0)),
         ("R20_lambda_not_converted", base_b, "stage_b", _replace_const(base_b, "lambdaTable", _extract_constant(base_a, "lambdaTable"))),
         ("R17_stageb_mismatch", base_b, "stage_b", _replace_const(base_b, "loadBinsAFR", "\n" + " ".join(str(x) for x in [10,16,22,28,34,40,46,50,54,58,62,68,74,82,90,106]) + "\n")),
         ("R21_msdroid_compat", base_a, "stage_a", base_a.replace("</settings>", '   <setting name="MSDROID_COMPAT"/>\n</settings>', 1)),
@@ -496,7 +501,11 @@ def test_c3_t4_patcher_idempotency_and_missing_anchor() -> None:
                 expected = "[R19]" if label == "v6" else None
                 assert all(expected and e.startswith(expected) for e in errors), f"{label}/{prof}: {errors}"
                 assert bool(errors) == (label == "v6"), f"{label}/{prof}: {errors}"
-        assert (tdp / "dist_stage_b.msq").read_bytes() == STAGE_B_MSQ.read_bytes(), "dist Stage B is not the conversion of dist Stage A"
+        _ve_pat = re.compile(r'(<constant[^>]*\bname="veTable"[^>]*>).*?(</constant>)', re.S)
+        gen_b = (tdp / "dist_stage_b.msq").read_text(encoding="latin-1")
+        ship_b = STAGE_B_MSQ.read_text(encoding="latin-1")
+        assert _ve_pat.sub(r"\1<VE>\2", gen_b) == _ve_pat.sub(r"\1<VE>\2", ship_b), "dist Stage B non-veTable metadata differs from conversion of dist Stage A"
+        assert apply_common_v3(ship_b, stage_b=True, fw_target="v3.1") == ship_b, "dist Stage B is not idempotent under apply_common_v3"
 
     # A tune already in hybrid load, with its own switch curve, is refused instead of being relabelled as kPa.
     hybrid = V3_HIST_MSQ.read_text(encoding="latin-1")

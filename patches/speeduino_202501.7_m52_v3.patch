@@ -1,4 +1,4 @@
---- speeduino-m52-adv/platformio.ini.orig
+--- speeduino-m52-adv/platformio.ini
 +++ speeduino-m52-adv/platformio.ini
 @@ -186,4 +186,34 @@
  debug_build_flags = -std=gnu++11 -O0 -g3
@@ -37,9 +37,50 @@
 +  -DUSBCON
 +  -DHAL_CAN_MODULE_ENABLED
 +lib_ldf_mode = deep+
---- speeduino-m52-adv/speeduino/auxiliaries.cpp.orig
+--- speeduino-m52-adv/speeduino/auxiliaries.cpp
 +++ speeduino-m52-adv/speeduino/auxiliaries.cpp
-@@ -795,9 +795,12 @@
+@@ -10,8 +10,18 @@
+ #include "decoders.h"
+ #include "timers.h"
+ 
++#if defined(M52_ADV_FORK)
++static volatile uint16_t vvt1_pwm_value;
++static volatile uint16_t vvt2_pwm_value;
++static inline void m52WriteVvtPwm(volatile uint16_t *dst, uint16_t val) { ATOMIC() { *dst = val; } }
++#define M52_SET_VVT1_PWM(expr) m52WriteVvtPwm(&vvt1_pwm_value, (uint16_t)(expr))
++#define M52_SET_VVT2_PWM(expr) m52WriteVvtPwm(&vvt2_pwm_value, (uint16_t)(expr))
++#else
+ static long vvt1_pwm_value;
+ static long vvt2_pwm_value;
++#define M52_SET_VVT1_PWM(expr) (vvt1_pwm_value = (expr))
++#define M52_SET_VVT2_PWM(expr) (vvt2_pwm_value = (expr))
++#endif
+ volatile unsigned int vvt1_pwm_cur_value;
+ volatile unsigned int vvt2_pwm_cur_value;
+ static long vvt_pid_target_angle;
+@@ -503,8 +513,8 @@
+       }
+     }
+ 
+-    vvt1_pwm_value = 0;
+-    vvt2_pwm_value = 0;
++    M52_SET_VVT1_PWM(0);
++    M52_SET_VVT2_PWM(0);
+     ENABLE_VVT_TIMER(); //Turn on the B compare unit (ie turn on the interrupt)
+     BIT_CLEAR(currentStatus.status4, BIT_STATUS4_VVT1_ERROR);
+     BIT_CLEAR(currentStatus.status4, BIT_STATUS4_VVT2_ERROR);
+@@ -524,8 +534,8 @@
+     #endif
+     BIT_CLEAR(currentStatus.status4, BIT_STATUS4_WMI_EMPTY);
+     currentStatus.wmiPW = 0;
+-    vvt1_pwm_value = 0;
+-    vvt2_pwm_value = 0;
++    M52_SET_VVT1_PWM(0);
++    M52_SET_VVT2_PWM(0);
+     ENABLE_VVT_TIMER(); //Turn on the B compare unit (ie turn on the interrupt)
+   }
+ 
+@@ -795,33 +805,37 @@
  
        if( (configPage6.vvtMode == VVT_MODE_OPEN_LOOP) || (configPage6.vvtMode == VVT_MODE_ONOFF) )
        {
@@ -55,7 +96,9 @@
  
          //VVT table can be used for controlling on/off switching. If this is turned on, then disregard any interpolation or non-binary values
          if( (configPage6.vvtMode == VVT_MODE_ONOFF) && (currentStatus.vvt1Duty < 200) ) { currentStatus.vvt1Duty = 0; }
-@@ -806,9 +809,7 @@
+ 
+-        vvt1_pwm_value = halfPercentage(currentStatus.vvt1Duty, vvt_pwm_max_count);
++        M52_SET_VVT1_PWM(halfPercentage(currentStatus.vvt1Duty, vvt_pwm_max_count));
  
          if (configPage10.vvt2Enabled == 1) // same for VVT2 if it's enabled
          {
@@ -66,7 +109,11 @@
  
            //VVT table can be used for controlling on/off switching. If this is turned on, then disregard any interpolation or non-binary values
            if( (configPage6.vvtMode == VVT_MODE_ONOFF) && (currentStatus.vvt2Duty < 200) ) { currentStatus.vvt2Duty = 0; }
-@@ -819,9 +820,12 @@
+ 
+-          vvt2_pwm_value = halfPercentage(currentStatus.vvt2Duty, vvt_pwm_max_count);
++          M52_SET_VVT2_PWM(halfPercentage(currentStatus.vvt2Duty, vvt_pwm_max_count));
+         }
+ 
        } //Open loop
        else if( (configPage6.vvtMode == VVT_MODE_CLOSED_LOOP) )
        {
@@ -82,7 +129,31 @@
  
          if( (vvtCounter & 31) == 1) { vvtPID.SetTunings(configPage10.vvtCLKP, configPage10.vvtCLKI, configPage10.vvtCLKD);  //This only needs to be run very infrequently, once every 32 calls to vvtControl(). This is approx. once per second
          vvtPID.SetControllerDirection(configPage6.vvtPWMdir); }
-@@ -859,8 +863,7 @@
+@@ -831,14 +845,14 @@
+         if ( currentStatus.vvt1Angle <=  configPage10.vvtCLMinAng || currentStatus.vvt1Angle > configPage10.vvtCLMaxAng )
+         {
+           currentStatus.vvt1Duty = 0;
+-          vvt1_pwm_value = halfPercentage(currentStatus.vvt1Duty, vvt_pwm_max_count);
++          M52_SET_VVT1_PWM(halfPercentage(currentStatus.vvt1Duty, vvt_pwm_max_count));
+           BIT_SET(currentStatus.status4, BIT_STATUS4_VVT1_ERROR);
+         }
+         //Check that we're not already at the angle we want to be
+         else if((configPage6.vvtCLUseHold > 0) && (currentStatus.vvt1TargetAngle == currentStatus.vvt1Angle) )
+         {
+           currentStatus.vvt1Duty = configPage10.vvtCLholdDuty;
+-          vvt1_pwm_value = halfPercentage(currentStatus.vvt1Duty, vvt_pwm_max_count);
++          M52_SET_VVT1_PWM(halfPercentage(currentStatus.vvt1Duty, vvt_pwm_max_count));
+           vvtPID.Initialize();
+           BIT_CLEAR(currentStatus.status4, BIT_STATUS4_VVT1_ERROR);
+         }
+@@ -853,14 +867,13 @@
+           //vvtPID.Compute2(currentStatus.vvt1TargetAngle, currentStatus.vvt1Angle, false);
+           //vvt_pwm_target_value = percentage(40, vvt_pwm_max_count);
+           //if (currentStatus.vvt1Angle > currentStatus.vvt1TargetAngle) { vvt_pwm_target_value = 0; }
+-          if(PID_compute == true) { vvt1_pwm_value = halfPercentage(currentStatus.vvt1Duty, vvt_pwm_max_count); }
++          if(PID_compute == true) { M52_SET_VVT1_PWM(halfPercentage(currentStatus.vvt1Duty, vvt_pwm_max_count)); }
+           BIT_CLEAR(currentStatus.status4, BIT_STATUS4_VVT1_ERROR);
+         }
  
          if (configPage10.vvt2Enabled == 1) // same for VVT2 if it's enabled
          {
@@ -92,7 +163,224 @@
  
            if( (vvtCounter & 31) == 1) { vvt2PID.SetTunings(configPage10.vvtCLKP, configPage10.vvtCLKI, configPage10.vvtCLKD);  //This only needs to be run very infrequently, once every 32 calls to vvtControl(). This is approx. once per second
            vvt2PID.SetControllerDirection(configPage4.vvt2PWMdir); }
---- speeduino-m52-adv/speeduino/board_avr2560.cpp.orig
+@@ -870,14 +883,14 @@
+           if ( currentStatus.vvt2Angle <= configPage10.vvtCLMinAng || currentStatus.vvt2Angle > configPage10.vvtCLMaxAng )
+           {
+             currentStatus.vvt2Duty = 0;
+-            vvt2_pwm_value = halfPercentage(currentStatus.vvt2Duty, vvt_pwm_max_count);
++            M52_SET_VVT2_PWM(halfPercentage(currentStatus.vvt2Duty, vvt_pwm_max_count));
+             BIT_SET(currentStatus.status4, BIT_STATUS4_VVT2_ERROR);
+           }
+           //Check that we're not already at the angle we want to be
+           else if((configPage6.vvtCLUseHold > 0) && (currentStatus.vvt2TargetAngle == currentStatus.vvt2Angle) )
+           {
+             currentStatus.vvt2Duty = configPage10.vvtCLholdDuty;
+-            vvt2_pwm_value = halfPercentage(currentStatus.vvt2Duty, vvt_pwm_max_count);
++            M52_SET_VVT2_PWM(halfPercentage(currentStatus.vvt2Duty, vvt_pwm_max_count));
+             vvt2PID.Initialize();
+             BIT_CLEAR(currentStatus.status4, BIT_STATUS4_VVT2_ERROR);
+           }
+@@ -888,7 +901,7 @@
+             vvt2_pid_current_angle = (long)currentStatus.vvt2Angle;
+             //If not already at target angle, calculate new value from PID
+             bool PID_compute = vvt2PID.Compute(true);
+-            if(PID_compute == true) { vvt2_pwm_value = halfPercentage(currentStatus.vvt2Duty, vvt_pwm_max_count); }
++            if(PID_compute == true) { M52_SET_VVT2_PWM(halfPercentage(currentStatus.vvt2Duty, vvt_pwm_max_count)); }
+             BIT_CLEAR(currentStatus.status4, BIT_STATUS4_VVT2_ERROR);
+           }
+         }
+@@ -901,24 +914,34 @@
+         if( (currentStatus.vvt1Duty == 0) && (currentStatus.vvt2Duty == 0) )
+         {
+           //Make sure solenoid is off (0% duty)
++#if defined(M52_ADV_FORK)
++          DISABLE_VVT_TIMER();
++#endif
+           VVT1_PIN_OFF();
+           VVT2_PIN_OFF();
+           vvt1_pwm_state = false;
+           vvt1_max_pwm = false;
+           vvt2_pwm_state = false;
+           vvt2_max_pwm = false;
++#if !defined(M52_ADV_FORK)
+           DISABLE_VVT_TIMER();
++#endif
+         }
+         else if( (currentStatus.vvt1Duty >= 200) && (currentStatus.vvt2Duty >= 200) )
+         {
+           //Make sure solenoid is on (100% duty)
++#if defined(M52_ADV_FORK)
++          DISABLE_VVT_TIMER();
++#endif
+           VVT1_PIN_ON();
+           VVT2_PIN_ON();
+           vvt1_pwm_state = true;
+           vvt1_max_pwm = true;
+           vvt2_pwm_state = true;
+           vvt2_max_pwm = true;
++#if !defined(M52_ADV_FORK)
+           DISABLE_VVT_TIMER();
++#endif
+         }
+         else
+         {
+@@ -933,9 +956,17 @@
+         if( currentStatus.vvt1Duty == 0 )
+         {
+           //Make sure solenoid is off (0% duty)
++#if defined(M52_ADV_FORK)
++          ATOMIC() {
++            VVT1_PIN_OFF();
++            vvt1_pwm_state = false;
++            vvt1_max_pwm = false;
++          }
++#else
+           VVT1_PIN_OFF();
+           vvt1_pwm_state = false;
+           vvt1_max_pwm = false;
++#endif
+         }
+         else if( currentStatus.vvt1Duty >= 200 )
+         {
+@@ -960,14 +991,23 @@
+       // Disable timer channel
+       DISABLE_VVT_TIMER();
+       currentStatus.vvt2Duty = 0;
+-      vvt2_pwm_value = 0;
++      M52_SET_VVT2_PWM(0);
+       vvt2_pwm_state = false;
+       vvt2_max_pwm = false;
+     }
+     currentStatus.vvt1Duty = 0;
++#if defined(M52_ADV_FORK)
++    ATOMIC() {
++      vvt1_pwm_value = 0U;
++      vvt1_pwm_state = false;
++      vvt1_max_pwm = false;
++      VVT1_PIN_OFF();
++    }
++#else
+     vvt1_pwm_value = 0;
+     vvt1_pwm_state = false;
+     vvt1_max_pwm = false;
++#endif
+     vvtTimeHold = false;
+   } 
+ }
+@@ -1070,15 +1110,20 @@
+     else { BIT_SET(currentStatus.status4, BIT_STATUS4_WMI_EMPTY); }
+ 
+     currentStatus.wmiPW = wmiPW;
+-    vvt2_pwm_value = halfPercentage(currentStatus.wmiPW, vvt_pwm_max_count);
++    M52_SET_VVT2_PWM(halfPercentage(currentStatus.wmiPW, vvt_pwm_max_count));
+ 
+     if(wmiPW == 0)
+     {
+       // Make sure water pump is off
++#if defined(M52_ADV_FORK)
++      if( configPage6.vvtEnabled == 0 ) { DISABLE_VVT_TIMER(); }
++#endif
+       VVT2_PIN_LOW();
+       vvt2_pwm_state = false;
+       vvt2_max_pwm = false;
++#if !defined(M52_ADV_FORK)
+       if( configPage6.vvtEnabled == 0 ) { DISABLE_VVT_TIMER(); }
++#endif
+       digitalWrite(pinWMIEnabled, LOW);
+     }
+     else
+@@ -1146,9 +1191,16 @@
+   void vvtInterrupt(void) //Most ARM chips can simply call a function
+ #endif
+ {
++#if defined(M52_ADV_FORK)
++  const uint16_t v1 = vvt1_pwm_value;
++  const uint16_t v2 = vvt2_pwm_value;
++#else
++  const long v1 = vvt1_pwm_value;
++  const long v2 = vvt2_pwm_value;
++#endif
+   if ( ((vvt1_pwm_state == false) || (vvt1_max_pwm == true)) && ((vvt2_pwm_state == false) || (vvt2_max_pwm == true)) )
+   {
+-    if( (vvt1_pwm_value > 0) && (vvt1_max_pwm == false) ) //Don't toggle if at 0%
++    if( (v1 > 0) && (vvt1_max_pwm == false) ) //Don't toggle if at 0%
+     {
+       #if defined(CORE_TEENSY41)
+       VVT1_PIN_OFF();
+@@ -1157,7 +1209,7 @@
+       #endif
+       vvt1_pwm_state = true;
+     }
+-    if( (vvt2_pwm_value > 0) && (vvt2_max_pwm == false) ) //Don't toggle if at 0%
++    if( (v2 > 0) && (vvt2_max_pwm == false) ) //Don't toggle if at 0%
+     {
+       #if defined(CORE_TEENSY41)
+       VVT2_PIN_OFF();
+@@ -1167,19 +1219,19 @@
+       vvt2_pwm_state = true;
+     }
+ 
+-    if( (vvt1_pwm_state == true) && ((vvt1_pwm_value <= vvt2_pwm_value) || (vvt2_pwm_state == false)) )
++    if( (vvt1_pwm_state == true) && ((v1 <= v2) || (vvt2_pwm_state == false)) )
+     {
+-      SET_COMPARE(VVT_TIMER_COMPARE, VVT_TIMER_COUNTER + vvt1_pwm_value);
+-      vvt1_pwm_cur_value = vvt1_pwm_value;
+-      vvt2_pwm_cur_value = vvt2_pwm_value;
+-      if (vvt1_pwm_value == vvt2_pwm_value) { nextVVT = 2; } //Next event is for both PWM
++      SET_COMPARE(VVT_TIMER_COMPARE, VVT_TIMER_COUNTER + v1);
++      vvt1_pwm_cur_value = v1;
++      vvt2_pwm_cur_value = v2;
++      if (v1 == v2) { nextVVT = 2; } //Next event is for both PWM
+       else { nextVVT = 0; } //Next event is for PWM0
+     }
+     else if( vvt2_pwm_state == true )
+     {
+-      SET_COMPARE(VVT_TIMER_COMPARE, VVT_TIMER_COUNTER + vvt2_pwm_value);
+-      vvt1_pwm_cur_value = vvt1_pwm_value;
+-      vvt2_pwm_cur_value = vvt2_pwm_value;
++      SET_COMPARE(VVT_TIMER_COMPARE, VVT_TIMER_COUNTER + v2);
++      vvt1_pwm_cur_value = v1;
++      vvt2_pwm_cur_value = v2;
+       nextVVT = 1; //Next event is for PWM1
+     }
+     else { SET_COMPARE(VVT_TIMER_COMPARE, VVT_TIMER_COUNTER + vvt_pwm_max_count); } //Shouldn't ever get here
+@@ -1188,7 +1240,7 @@
+   {
+     if(nextVVT == 0)
+     {
+-      if(vvt1_pwm_value < (long)vvt_pwm_max_count) //Don't toggle if at 100%
++      if(v1 < (uint16_t)vvt_pwm_max_count) //Don't toggle if at 100%
+       {
+         #if defined(CORE_TEENSY41)
+         VVT1_PIN_ON();
+@@ -1209,7 +1261,7 @@
+     }
+     else if (nextVVT == 1)
+     {
+-      if(vvt2_pwm_value < (long)vvt_pwm_max_count) //Don't toggle if at 100%
++      if(v2 < (uint16_t)vvt_pwm_max_count) //Don't toggle if at 100%
+       {
+         #if defined(CORE_TEENSY41)
+         VVT2_PIN_ON();
+@@ -1230,7 +1282,7 @@
+     }
+     else
+     {
+-      if(vvt1_pwm_value < (long)vvt_pwm_max_count) //Don't toggle if at 100%
++      if(v1 < (uint16_t)vvt_pwm_max_count) //Don't toggle if at 100%
+       {
+        #if defined(CORE_TEENSY41)
+         VVT1_PIN_ON();
+@@ -1242,7 +1294,7 @@
+         SET_COMPARE(VVT_TIMER_COMPARE, VVT_TIMER_COUNTER + (vvt_pwm_max_count - vvt1_pwm_cur_value) );
+       }
+       else { vvt1_max_pwm = true; }
+-      if(vvt2_pwm_value < (long)vvt_pwm_max_count) //Don't toggle if at 100%
++      if(v2 < (uint16_t)vvt_pwm_max_count) //Don't toggle if at 100%
+       {
+         #if defined(CORE_TEENSY41)
+         VVT2_PIN_ON();
+--- speeduino-m52-adv/speeduino/board_avr2560.cpp
 +++ speeduino-m52-adv/speeduino/board_avr2560.cpp
 @@ -97,6 +97,35 @@
    Returns how much free dynamic memory exists (between heap and stack)
@@ -138,7 +426,7 @@
  
  void doSystemReset(void) { return; }
  void jumpToBootloader(void) { return; }
---- speeduino-m52-adv/speeduino/board_avr2560.h.orig
+--- speeduino-m52-adv/speeduino/board_avr2560.h
 +++ speeduino-m52-adv/speeduino/board_avr2560.h
 @@ -31,6 +31,9 @@
    #endif
@@ -168,9 +456,25 @@
    #define secondarySerial_AVAILABLE
  #endif
  #define SECONDARY_SERIAL_T HardwareSerial
---- speeduino-m52-adv/speeduino/comms.cpp.orig
+--- speeduino-m52-adv/speeduino/comms.cpp
 +++ speeduino-m52-adv/speeduino/comms.cpp
-@@ -100,6 +100,9 @@
+@@ -69,7 +69,15 @@
+ //static constexpr byte codeVersion[] PROGMEM = { SERIAL_RC_OK, 's','p','e','e','d','u','i','n','o',' ','2','0','2','4','0','5','-','d','e','v'} ; //Note no null terminator in array and status variable at the start
+ //static constexpr byte productString[] PROGMEM = { SERIAL_RC_OK, 'S', 'p', 'e', 'e', 'd', 'u', 'i', 'n', 'o', ' ', '2', '0', '2', '4', '.', '0', '5', '-', 'd', 'e', 'v'};
+ static constexpr byte codeVersion[] PROGMEM = { SERIAL_RC_OK, 's','p','e','e','d','u','i','n','o',' ','2','0','2','5','0','1'} ; //Note no null terminator in array and status variable at the start
++#if defined(M52_ADV_FORK)
++  #if defined(STM32F407xx) || defined(CORE_STM32)
++    static constexpr byte productString[] PROGMEM = { SERIAL_RC_OK, 'S', 'p', 'e', 'e', 'd', 'u', 'i', 'n', 'o', ' ', '2', '0', '2', '5', '.', '0', '1', '.', '7', ' ', 'M', '5', '2', 'v', '3', '.', '1', '-', 'L', 'T', 'P', 'S', '-', 'S', 'T', 'M', '3', '2', '-', 'X', 'T', 'A', 'U' };
++  #else
++    static constexpr byte productString[] PROGMEM = { SERIAL_RC_OK, 'S', 'p', 'e', 'e', 'd', 'u', 'i', 'n', 'o', ' ', '2', '0', '2', '5', '.', '0', '1', '.', '7', ' ', 'M', '5', '2', 'v', '3', '.', '1', '-', 'L', 'T', 'P', 'S', '-', 'A', 'V', 'R' };
++  #endif
++#else
+ static constexpr byte productString[] PROGMEM = { SERIAL_RC_OK, 'S', 'p', 'e', 'e', 'd', 'u', 'i', 'n', 'o', ' ', '2', '0', '2', '5', '.', '0', '1', '.','7'};
++#endif
+ static constexpr byte testCommsResponse[] PROGMEM = { SERIAL_RC_OK, 255 };
+ /// @}
+ 
+@@ -100,6 +108,9 @@
  static uint32_t SDreadCompletedSectors = 0;
  #endif
  static uint8_t serialPayload[SERIAL_BUFFER_SIZE]; //!< Serial payload buffer
@@ -180,7 +484,7 @@
  static uint16_t serialPayloadLength = 0; //!< How many bytes in serialPayload were received or sent
  Stream* pPrimarySerial;
  
-@@ -318,7 +321,11 @@
+@@ -318,7 +329,11 @@
   */
  static bool updatePageValues(uint8_t pageNum, uint16_t offset, const byte *buffer, uint16_t length)
  {
@@ -192,30 +496,110 @@
    {
      for(uint16_t i = 0; i < length; i++)
      {
-@@ -499,8 +506,20 @@
+@@ -496,18 +511,41 @@
+     else
+     {
+       serialReceiveStartTime = millis();
++#if defined(M52_ADV_FORK)
++      // M52: never block loop() waiting for the 2nd header byte after a stray serial byte.
++      serialPayloadLength = 0U;
++      serialBytesRxTx = 0U;
++      serialStatusFlag = SERIAL_RECEIVE_INPROGRESS;
++#else
        serialPayloadLength = readSerialIntegralTimeout<uint16_t>();
        if (!isRxTimeout()) 
        {
--        serialBytesRxTx = 0U;
--        serialStatusFlag = SERIAL_RECEIVE_INPROGRESS; //Flag the serial receive as being in progress
-+#if defined(M52_ADV_FORK)
-+        if ((serialPayloadLength == 0U) || (serialPayloadLength > SERIAL_BUFFER_SIZE))
-+        {
-+          // M52: empty/oversize frame header (host bug, typing in a terminal, line noise, desync):
-+          // never write past serialPayload and never replay the previous command.
-+          flushRXbuffer();
-+          sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);
-+        }
-+        else
-+#endif
-+        {
-+          serialBytesRxTx = 0U;
-+          serialStatusFlag = SERIAL_RECEIVE_INPROGRESS; //Flag the serial receive as being in progress
-+        }
+         serialBytesRxTx = 0U;
+         serialStatusFlag = SERIAL_RECEIVE_INPROGRESS; //Flag the serial receive as being in progress
        }
++#endif
      }
    }
-@@ -674,6 +693,15 @@
+ 
+   //If there is a serial receive in progress, read as much from the buffer as possible or until we receive all bytes
+   while( (primarySerial.available() > 0) && (serialStatusFlag == SERIAL_RECEIVE_INPROGRESS) )
+   {
++#if defined(M52_ADV_FORK)
++    if (serialPayloadLength == 0U)
++    {
++      if (primarySerial.available() < (int)sizeof(serialPayloadLength)) { break; }
++      serialPayloadLength = readSerialIntegralTimeout<uint16_t>();
++      if (isRxTimeout()) { break; }
++      if ((serialPayloadLength == 0U) || (serialPayloadLength > SERIAL_BUFFER_SIZE))
++      {
++        serialStatusFlag = SERIAL_INACTIVE;
++        flushRXbuffer();
++        sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);
++        return;
++      }
++    }
++    else
++#endif
+     if (serialBytesRxTx < serialPayloadLength )
+     {
+       serialPayload[serialBytesRxTx] = (byte)primarySerial.read();
+@@ -515,6 +553,9 @@
+     }
+     else
+     {
++#if defined(M52_ADV_FORK)
++      if (primarySerial.available() < (int)sizeof(crc_t)) { break; }
++#endif
+       uint32_t incomingCrc = readSerialIntegralTimeout<uint32_t>();
+       serialStatusFlag = SERIAL_INACTIVE; //The serial receive is now complete
+ 
+@@ -532,12 +573,23 @@
+           flushRXbuffer();
+         }
+       }
++#if defined(M52_ADV_FORK)
++      else
++      {
++        flushRXbuffer();
++        sendReturnCodeMsg(SERIAL_RC_TIMEOUT);
++      }
++#endif
+       // else timeout - code below will kick in.
+     }
+   } //Data in serial buffer and serial receive in progress
+ 
+   //Check for a timeout
++#if defined(M52_ADV_FORK)
++  if( (serialStatusFlag == SERIAL_RECEIVE_INPROGRESS) && isRxTimeout() )
++#else
+   if( isRxTimeout() )
++#endif
+   {
+     serialStatusFlag = SERIAL_INACTIVE; //Reset the serial receive
+ 
+@@ -586,6 +638,13 @@
+       break;
+ 
+     case 'b': // New EEPROM burn command to only burn a single page at a time 
++#if defined(M52_ADV_FORK)
++      // M52: guard EEPROM writes against active brownout / cranking voltage sag (allow USB < 1.5 V or >= 10.8 V).
++      if ( (currentStatus.battery10 >= 15U) && (currentStatus.battery10 < 108U) ) {
++        sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);
++        break;
++      }
++#endif
+       if( (micros() > deferEEPROMWritesUntil)) { writeConfig(serialPayload[2]); } //Read the table number and perform burn. Note that byte 1 in the array is unused
+       else { BIT_SET(currentStatus.status4, BIT_STATUS4_BURNPENDING); }
+       
+@@ -593,6 +652,12 @@
+       break;
+ 
+     case 'B': // Same as above, but for the comms compat mode. Slows down the burn rate and increases the defer time
++#if defined(M52_ADV_FORK)
++      if ( (currentStatus.battery10 >= 15U) && (currentStatus.battery10 < 108U) ) {
++        sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);
++        break;
++      }
++#endif
+       BIT_SET(currentStatus.status4, BIT_STATUS4_COMMS_COMPAT); //Force the compat mode
+       deferEEPROMWritesUntil += (EEPROM_DEFER_DELAY/4); //Add 25% more to the EEPROM defer time
+       if( (micros() > deferEEPROMWritesUntil)) { writeConfig(serialPayload[2]); } //Read the table number and perform burn. Note that byte 1 in the array is unused
+@@ -674,6 +739,15 @@
  
      case 'M':
      {
@@ -231,7 +615,7 @@
        //New write command
        //7 bytes required:
        //2 - Page identifier
-@@ -722,6 +750,16 @@
+@@ -722,6 +796,16 @@
        //2 - offset
        //2 - Length
        uint16_t length = word(serialPayload[6], serialPayload[5]);
@@ -248,7 +632,7 @@
  
        //Setup the transmit buffer
        serialPayload[0] = SERIAL_RC_OK;
-@@ -747,8 +785,18 @@
+@@ -747,8 +831,18 @@
  
        if(cmd == SEND_OUTPUT_CHANNELS) //Send output channels command 0x30 is 48dec
        {
@@ -269,13 +653,14 @@
        }
        else if(cmd == 0x0fU)
        {
-@@ -891,6 +939,14 @@
+@@ -891,6 +985,15 @@
        uint8_t cmd = serialPayload[2];
        uint16_t offset = word(serialPayload[3], serialPayload[4]);
        uint16_t calibrationLength = word(serialPayload[5], serialPayload[6]); // Should be 256
 +#if defined(M52_ADV_FORK)
 +      if ( (serialPayloadLength < 7U) || (((uint32_t)calibrationLength + 7U) > (uint32_t)serialPayloadLength) ||
-+           ((cmd == O2_CALIBRATION_PAGE) && (((uint32_t)offset + (uint32_t)calibrationLength) > 1024UL)) )
++           ((cmd == O2_CALIBRATION_PAGE) && (((uint32_t)offset + (uint32_t)calibrationLength) > 1024UL)) ||
++           ((currentStatus.battery10 >= 15U) && (currentStatus.battery10 < 108U)) )
 +      {
 +        sendReturnCodeMsg(SERIAL_RC_RANGE_ERR);
 +        break;
@@ -284,7 +669,7 @@
  
        if(cmd == O2_CALIBRATION_PAGE)
        {
-@@ -914,6 +970,13 @@
+@@ -914,6 +1017,13 @@
      }
  
      case 'U': //User wants to reset the Arduino (probably for FW update)
@@ -298,7 +683,59 @@
        if (resetControl != RESET_CONTROL_DISABLED)
        {
        #ifndef SMALL_FLASH_MODE
---- speeduino-m52-adv/speeduino/corrections.cpp.orig
+--- speeduino-m52-adv/speeduino/comms_legacy.cpp
++++ speeduino-m52-adv/speeduino/comms_legacy.cpp
+@@ -368,6 +368,9 @@
+       break;
+ 
+     case 'U': //User wants to reset the Arduino (probably for FW update)
++#if defined(M52_ADV_FORK)
++      if (currentStatus.RPM > 0U) { break; } // M52: never block loop / reset with the engine turning
++#endif
+       if (resetControl != RESET_CONTROL_DISABLED)
+       {
+       #ifndef SMALL_FLASH_MODE
+@@ -535,7 +538,11 @@
+       if (targetPort.available() >= 2)
+       {
+         targetPort.read(); //Ignore the first table value, it's always 0
++#if defined(M52_ADV_FORK)
++        (void)targetPort.read(); // M52 FW v3.1: disable legacy unframed burn (use CRC-32 comms.cpp; saves stack)
++#else
+         writeConfig(targetPort.read());
++#endif
+         targetStatusFlag = SERIAL_INACTIVE;
+       }
+       break;
+@@ -546,7 +553,11 @@
+       if (targetPort.available() >= 2)
+       {
+         targetPort.read(); //Ignore the first table value, it's always 0
++#if defined(M52_ADV_FORK)
++        (void)targetPort.read(); // M52 FW v3.1: disable legacy unframed burn (use CRC-32 comms.cpp; saves stack)
++#else
+         writeConfig(targetPort.read());
++#endif
+         targetStatusFlag = SERIAL_INACTIVE;
+       }
+       break;
+@@ -675,7 +686,15 @@
+       break;
+ 
+     case 'S': // send code version
++#if defined(M52_ADV_FORK)
++      #if defined(STM32F407xx) || defined(CORE_STM32)
++        targetPort.print(F("Speeduino 2025.01.7 M52v3.1-LTPS-STM32-XTAU"));
++      #else
++        targetPort.print(F("Speeduino 2025.01.7 M52v3.1-LTPS-AVR"));
++      #endif
++#else
+       targetPort.print(F("Speeduino 2025.01.7"));
++#endif
+       break;
+   }
+ }
+--- speeduino-m52-adv/speeduino/corrections.cpp
 +++ speeduino-m52-adv/speeduino/corrections.cpp
 @@ -28,6 +28,9 @@
  #include "speeduino.h"
@@ -310,7 +747,19 @@
  #include "sensors.h"
  #include "src/PID_v1/PID_v1.h"
  
-@@ -489,7 +492,13 @@
+@@ -388,7 +391,11 @@
+     else if(configPage2.aeMode == AE_MODE_TPS)
+     {
+       //Check for only very small movement. This not only means we can skip the lookup, but helps reduce false triggering around 0-2% throttle openings
++#if defined(M52_ADV_FORK)
++      if (((m52State.statusFlags & M52_STAT_TPS_FAULT) != 0U) || (abs(TPS_change) <= configPage2.taeMinChange))
++#else
+       if (abs(TPS_change) <= configPage2.taeMinChange)
++#endif
+       {
+         accelValue = 100;
+         currentStatus.tpsDOT = 0;
+@@ -489,7 +496,13 @@
  byte correctionIATDensity(void)
  {
    byte IATValue = 100;
@@ -324,7 +773,7 @@
  
    return IATValue;
  }
-@@ -630,11 +639,23 @@
+@@ -630,19 +643,42 @@
  byte correctionAFRClosedLoop(void)
  {
    byte AFRValue = 100U;
@@ -349,8 +798,13 @@
      if(((uint16_t)(ignitionCount - AFRnextCycle)) < UINT16_HALF_RANGE) //Check whether ignitionCount has exceeded AFRnextCycle. This method prevents any issues when AFRnextCycle overflows but these variables cannot be more than UINT16_HALF_RANGE apart
      {
        AFRnextCycle = ignitionCount + configPage6.egoCount; //Set the target ignition event for the next calculation
-@@ -643,6 +664,13 @@
+         
+       //Check all other requirements for closed loop adjustments
++#if defined(M52_ADV_FORK)
++      if( ((configPage2.canWBO != 0U) || m52EgoO2RailOk(M52_CFG, currentStatus.O2ADC)) && (currentStatus.coolant > (int)(configPage6.egoTemp - CALIBRATION_TEMPERATURE_OFFSET)) && (currentStatus.RPM > (unsigned int)(configPage6.egoRPM * 100)) && (currentStatus.TPS <= configPage6.egoTPSMax) && (currentStatus.O2 < configPage6.ego_max) && (currentStatus.O2 > configPage6.ego_min) && (currentStatus.runSecs > configPage6.ego_sdelay) &&  (BIT_CHECK(currentStatus.status1, BIT_STATUS1_DFCO) == 0) && ( currentStatus.MAP <= (configPage9.egoMAPMax * 2) ) && ( currentStatus.MAP >= (configPage9.egoMAPMin * 2) ) )
++#else
        if( (currentStatus.coolant > (int)(configPage6.egoTemp - CALIBRATION_TEMPERATURE_OFFSET)) && (currentStatus.RPM > (unsigned int)(configPage6.egoRPM * 100)) && (currentStatus.TPS <= configPage6.egoTPSMax) && (currentStatus.O2 < configPage6.ego_max) && (currentStatus.O2 > configPage6.ego_min) && (currentStatus.runSecs > configPage6.ego_sdelay) &&  (BIT_CHECK(currentStatus.status1, BIT_STATUS1_DFCO) == 0) && ( currentStatus.MAP <= (configPage9.egoMAPMax * 2) ) && ( currentStatus.MAP >= (configPage9.egoMAPMin * 2) ) )
++#endif
        {
  
 +#if defined(M52_ADV_FORK)
@@ -363,7 +817,7 @@
          //Check which algorithm is used, simple or PID
          if (configPage6.egoAlgorithm == EGO_ALGORITHM_SIMPLE)
          {
-@@ -684,9 +712,24 @@
+@@ -684,9 +720,24 @@
          }
          else { AFRValue = 100; } // Occurs if the egoAlgorithm is set to 0 (No Correction)
        } //Multi variable check 
@@ -389,7 +843,7 @@
  
    //Final check to ensure within authority range (This can be needed if the user has lowered the authority limit)
    if(AFRValue < (100U - configPage6.egoLimit)) {AFRValue = (100U - configPage6.egoLimit); }
-@@ -839,9 +882,20 @@
+@@ -839,9 +890,20 @@
    byte ignSoftRevValue = advance;
    BIT_CLEAR(currentStatus.status2, BIT_STATUS2_SFTLIM);
  
@@ -410,7 +864,7 @@
      {
        BIT_SET(currentStatus.status2, BIT_STATUS2_SFTLIM);
        if( softLimitTime < configPage4.SoftLimMax )
---- speeduino-m52-adv/speeduino/engineProtection.cpp.orig
+--- speeduino-m52-adv/speeduino/engineProtection.cpp
 +++ speeduino-m52-adv/speeduino/engineProtection.cpp
 @@ -29,7 +29,17 @@
      if(configPage9.hardRevMode == HARD_REV_FIXED)
@@ -430,23 +884,104 @@
        { 
          BIT_SET(currentStatus.status2, BIT_STATUS2_HRDLIM); //Legacy and likely to be removed at some point
          BIT_SET(currentStatus.engineProtectStatus, ENGINE_PROTECT_BIT_RPM);
-@@ -39,7 +49,13 @@
+@@ -39,9 +49,23 @@
      else if(configPage9.hardRevMode == HARD_REV_COOLANT )
      {
        currentLimitRPM = (int16_t)(table2D_getValue(&coolantProtectTable, currentStatus.coolant + CALIBRATION_TEMPERATURE_OFFSET));
 +#if defined(M52_ADV_FORK)
++      const uint16_t effSoftLimRpm = m52GetEffectiveSoftRevLim(M52_CFG, (uint16_t)configPage4.SoftRevLim * 100U);
 +      const bool m52Hyst  = m52RevHystEnabled(M52_CFG);
 +      const bool m52Latch = m52EvalHardRevCut(M52_CFG, currentStatus.RPM, (uint16_t)((uint16_t)currentLimitRPM * 100U));
-+      if ( m52Hyst ? m52Latch : (currentStatus.RPMdiv100 > currentLimitRPM) )
++      const bool m52SoftEsc = (configPage4.SoftLimMax > 0U) && (softLimitTime >= configPage4.SoftLimMax) && (currentStatus.RPM >= effSoftLimRpm);
++      if ( m52Hyst ? (m52Latch || m52SoftEsc) : (currentStatus.RPMdiv100 > currentLimitRPM) )
 +#else
        if(currentStatus.RPMdiv100 > currentLimitRPM)
 +#endif
        {
++#if defined(M52_ADV_FORK)
++        if (m52Hyst ? m52Latch : (currentStatus.RPMdiv100 > currentLimitRPM)) {
++          BIT_SET(currentStatus.engineProtectStatus, ENGINE_PROTECT_BIT_COOLANT);
++        }
++#else
          BIT_SET(currentStatus.engineProtectStatus, ENGINE_PROTECT_BIT_COOLANT);
++#endif
          BIT_SET(currentStatus.status2, BIT_STATUS2_HRDLIM); //Legacy and likely to be removed at some point
---- speeduino-m52-adv/speeduino/globals.h.orig
+         BIT_SET(currentStatus.engineProtectStatus, ENGINE_PROTECT_BIT_RPM);
+       } 
+@@ -183,7 +207,15 @@
+     }
+ 
+     /* Check if conditions above are fulfilled */
++#if defined(M52_ADV_FORK)
++    // M52 FW v3.1: do not count intentional Fuel-Only rev-limiter / DFCO cuts or cold O2 warm-up as lean.
++    const bool m52CutActive = (BIT_CHECK(currentStatus.status2, BIT_STATUS2_HRDLIM) != 0)
++        || (BIT_CHECK(currentStatus.status1, BIT_STATUS1_DFCO) != 0)
++        || ((configPage6.ego_sdelay > 0U) && (currentStatus.runSecs <= configPage6.ego_sdelay));
++    if(!m52CutActive && mapCondition && rpmCondition && tpsCondition && afrCondition)
++#else
+     if(mapCondition && rpmCondition && tpsCondition && afrCondition) 
++#endif
+     {
+       /* All conditions fulfilled - start counter for 'protection delay' */
+       if(!afrProtectCountEnabled) 
+@@ -210,13 +242,30 @@
+     }
+ 
+     /* Check if condition for reactivation is fulfilled */
++#if defined(M52_ADV_FORK)
++    const bool m52TpsFault = ((m52State.statusFlags & M52_STAT_TPS_FAULT) != 0U);
++    const bool m52Reactivate = m52TpsFault
++        ? ((currentStatus.RPM == 0U) || (currentStatus.runSecs == 0U) || ((((uint32_t)currentStatus.MAP * 100UL) < ((uint32_t)currentStatus.baro * 45UL)) && (currentStatus.RPM < 2500U)))
++        : (currentStatus.TPS <= configPage9.afrProtectReactivationTPS);
++    if(checkAFRLimitActive && m52Reactivate)
++#else
+     if(checkAFRLimitActive && (currentStatus.TPS <= configPage9.afrProtectReactivationTPS)) 
++#endif
+     {
+       checkAFRLimitActive = false;
+       afrProtectCountEnabled = false;
+       BIT_CLEAR(currentStatus.engineProtectStatus, ENGINE_PROTECT_BIT_AFR);
+     }
+   }
++#if defined(M52_ADV_FORK)
++  else
++  {
++    checkAFRLimitActive = false;
++    afrProtectCountEnabled = false;
++    afrProtectCount = 0UL;
++    BIT_CLEAR(currentStatus.engineProtectStatus, ENGINE_PROTECT_BIT_AFR);
++  }
++#endif
+ 
+   return checkAFRLimitActive;
+ }
+--- speeduino-m52-adv/speeduino/globals.cpp
++++ speeduino-m52-adv/speeduino/globals.cpp
+@@ -48,8 +48,10 @@
+ struct table2D flexAdvTable;   ///< 6 bin flex fuel correction table for timing advance (2D)
+ struct table2D flexBoostTable; ///< 6 bin flex fuel correction table for boost adjustments (2D)
+ struct table2D fuelTempTable;  ///< 6 bin flex fuel correction table for fuel adjustments (2D)
++#if !defined(M52_ADV_FORK)
+ struct table2D knockWindowStartTable;
+ struct table2D knockWindowDurationTable;
++#endif
+ struct table2D oilPressureProtectTable;
+ struct table2D wmiAdvTable; //6 bin wmi correction table for timing advance (2D)
+ struct table2D coolantProtectTable;
+--- speeduino-m52-adv/speeduino/globals.h
 +++ speeduino-m52-adv/speeduino/globals.h
-@@ -1468,7 +1468,34 @@
+@@ -458,8 +458,10 @@
+ extern struct table2D flexAdvTable;   //6 bin flex fuel correction table for timing advance (2D)
+ extern struct table2D flexBoostTable; //6 bin flex fuel correction table for boost adjustments (2D)
+ extern struct table2D fuelTempTable;  //6 bin fuel temperature correction table for fuel adjustments (2D)
++#if !defined(M52_ADV_FORK)
+ extern struct table2D knockWindowStartTable;
+ extern struct table2D knockWindowDurationTable;
++#endif
+ extern struct table2D oilPressureProtectTable;
+ extern struct table2D wmiAdvTable; //6 bin wmi correction table for timing advance (2D)
+ extern struct table2D coolantProtectTable; //6 bin coolant temperature protection table for engine protection (2D)
+@@ -1468,7 +1470,34 @@
    byte rollingProtCutPercent[4];
    
    //Bytes 106-255
@@ -482,7 +1017,7 @@
  
  #if defined(CORE_AVR)
    };
-@@ -1572,6 +1599,10 @@
+@@ -1572,6 +1601,10 @@
  extern struct config10 configPage10;
  extern struct config13 configPage13;
  extern struct config15 configPage15;
@@ -493,9 +1028,20 @@
  //extern byte cltCalibrationTable[CALIBRATION_TABLE_SIZE]; /**< An array containing the coolant sensor calibration values */
  //extern byte iatCalibrationTable[CALIBRATION_TABLE_SIZE]; /**< An array containing the inlet air temperature sensor calibration values */
  //extern byte o2CalibrationTable[CALIBRATION_TABLE_SIZE]; /**< An array containing the O2 sensor calibration values */
---- speeduino-m52-adv/speeduino/init.cpp.orig
+--- speeduino-m52-adv/speeduino/init.cpp
 +++ speeduino-m52-adv/speeduino/init.cpp
-@@ -183,7 +183,11 @@
+@@ -67,8 +67,10 @@
+   construct2dTable(rollingCutTable,           _countof(configPage15.rollingProtCutPercent),     configPage15.rollingProtCutPercent,     configPage15.rollingProtRPMDelta);
+   construct2dTable(injectorAngleTable,        _countof(configPage2.injAng),                     configPage2.injAng,                     configPage2.injAngRPM);
+   construct2dTable(flexBoostTable,            _countof(configPage10.flexBoostAdj),              configPage10.flexBoostAdj,              configPage10.flexBoostBins);
++#if !defined(M52_ADV_FORK)
+   construct2dTable(knockWindowStartTable,      _countof(configPage10.knock_window_angle),        configPage10.knock_window_angle, configPage10.knock_window_rpms);
+   construct2dTable(knockWindowDurationTable,   _countof(configPage10.knock_window_dur),          configPage10.knock_window_dur,   configPage10.knock_window_rpms);
++#endif
+   construct2dTable(cltCalibrationTable,       _countof(cltCalibration_values), cltCalibration_values, cltCalibration_bins);
+   construct2dTable(iatCalibrationTable,       _countof(iatCalibration_values), iatCalibration_values, iatCalibration_bins);
+   construct2dTable(o2CalibrationTable,        _countof(o2Calibration_values),  o2Calibration_values,  o2Calibration_bins);
+@@ -183,7 +185,11 @@
      {
        //First time running on this board
        resetConfigPages();
@@ -507,7 +1053,7 @@
      }
      else { setPinMapping(configPage2.pinMapping); }
  
-@@ -206,6 +210,8 @@
+@@ -206,6 +212,8 @@
      endCoil5Charge();
      #if (IGN_CHANNELS >= 6)
      endCoil6Charge();
@@ -516,7 +1062,47 @@
      #endif
      #if (IGN_CHANNELS >= 7)
      endCoil7Charge();
-@@ -2831,15 +2837,30 @@
+@@ -1241,6 +1249,11 @@
+     interrupts();
+     readCLT(false); // Need to read coolant temp to make priming pulsewidth work correctly. The false here disables use of the filter
+     readTPS(false); // Need to read tps to detect flood clear state
++#if defined(M52_ADV_FORK)
++    (void)analogRead(pinBat);
++    int16_t m52BatRaw = (int16_t)(((uint32_t)(uint16_t)analogRead(pinBat) * 245UL) >> 10) + configPage4.batVoltCorrect;
++    currentStatus.battery10 = (uint8_t)((m52BatRaw < 0) ? 0 : ((m52BatRaw > 255) ? 255 : m52BatRaw));
++#endif
+ 
+     /* tacho sweep function. */
+     currentStatus.tachoSweepEnabled = (configPage2.useTachoSweep > 0);
+@@ -2815,12 +2828,27 @@
+   pinMode(pinTachOut, OUTPUT);
+   pinMode(pinIdle1, OUTPUT);
+   pinMode(pinIdle2, OUTPUT);
++#if defined(M52_ADV_FORK)
++  if ( (configPage2.idleUpEnabled > 0U) && (configPage2.idleUpOutputEnabled > 0U) && (configPage2.idleUpOutputPin != 0U) )
++  {
++    pinMode(pinIdleUpOutput, OUTPUT);
++  }
++  pinMode(pinFuelPump, OUTPUT);
++  pinMode(pinFan, OUTPUT);
++  if ( (configPage6.iacAlgorithm == IAC_ALGORITHM_STEP_CL) || (configPage6.iacAlgorithm == IAC_ALGORITHM_STEP_OL) || (configPage6.iacAlgorithm == IAC_ALGORITHM_STEP_OLCL) )
++  {
++    pinMode(pinStepperDir, OUTPUT);
++    pinMode(pinStepperStep, OUTPUT);
++    pinMode(pinStepperEnable, OUTPUT);
++  }
++#else
+   pinMode(pinIdleUpOutput, OUTPUT);
+   pinMode(pinFuelPump, OUTPUT);
+   pinMode(pinFan, OUTPUT);
+   pinMode(pinStepperDir, OUTPUT);
+   pinMode(pinStepperStep, OUTPUT);
+   pinMode(pinStepperEnable, OUTPUT);
++#endif
+   pinMode(pinBoost, OUTPUT);
+   pinMode(pinVVT_1, OUTPUT);
+   pinMode(pinVVT_2, OUTPUT);
+@@ -2831,15 +2859,30 @@
  
    if(ignitionOutputControl == OUTPUT_CONTROL_DIRECT)
    {
@@ -547,7 +1133,7 @@
      #endif
      #if (IGN_CHANNELS >= 7)
      pinMode(pinCoil7, OUTPUT);
---- speeduino-m52-adv/speeduino/logger.cpp.orig
+--- speeduino-m52-adv/speeduino/logger.cpp
 +++ speeduino-m52-adv/speeduino/logger.cpp
 @@ -61,8 +61,13 @@
        statusValue = lowByte(currentStatus.freeRAM); //(byte)((currentStatus.loopsPerSecond >> 8) & 0xFF);
@@ -576,7 +1162,7 @@
      default: statusValue = 0; // MISRA check
    }
  
---- speeduino-m52-adv/speeduino/logger.h.orig
+--- speeduino-m52-adv/speeduino/logger.h
 +++ speeduino-m52-adv/speeduino/logger.h
 @@ -12,7 +12,11 @@
  #include "globals.h" // Needed for FPU_MAX_SIZE
@@ -591,9 +1177,54 @@
  #else
    #define LOG_ENTRY_SIZE      1 /**< The size of the live data packet. This MUST match ochBlockSize setting in the ini file */
  #endif
---- speeduino-m52-adv/speeduino/sensors.cpp.orig
+--- speeduino-m52-adv/speeduino/sensors.cpp
 +++ speeduino-m52-adv/speeduino/sensors.cpp
-@@ -546,9 +546,19 @@
+@@ -227,6 +227,17 @@
+   //Sanity checks to ensure none of the filter values are set above 240 (Which would include the 255 value which is the default on a new arduino)
+   //If an invalid value is detected, it's reset to the default the value and burned to EEPROM. 
+   //Each sensor has it's own default value
++#if defined(M52_ADV_FORK)
++  // M52: clamp corrupt filter constants in RAM only during boot (never writeConfig() before battery voltage is verified).
++  if(configPage4.ADCFILTER_TPS  > 240U) { configPage4.ADCFILTER_TPS   = ADCFILTER_TPS_DEFAULT;  }
++  if(configPage4.ADCFILTER_CLT  > 240U) { configPage4.ADCFILTER_CLT   = ADCFILTER_CLT_DEFAULT;  }
++  if(configPage4.ADCFILTER_IAT  > 240U) { configPage4.ADCFILTER_IAT   = ADCFILTER_IAT_DEFAULT;  }
++  if(configPage4.ADCFILTER_O2   > 240U) { configPage4.ADCFILTER_O2    = ADCFILTER_O2_DEFAULT;   }
++  if(configPage4.ADCFILTER_BAT  > 240U) { configPage4.ADCFILTER_BAT   = ADCFILTER_BAT_DEFAULT;  }
++  if(configPage4.ADCFILTER_MAP  > 240U) { configPage4.ADCFILTER_MAP   = ADCFILTER_MAP_DEFAULT;  }
++  if(configPage4.ADCFILTER_BARO > 240U) { configPage4.ADCFILTER_BARO  = ADCFILTER_BARO_DEFAULT; }
++  if(configPage4.FILTER_FLEX    > 240U) { configPage4.FILTER_FLEX     = FILTER_FLEX_DEFAULT;    }
++#else
+   if(configPage4.ADCFILTER_TPS  > 240U) { configPage4.ADCFILTER_TPS   = ADCFILTER_TPS_DEFAULT;   writeConfig(ignSetPage); }
+   if(configPage4.ADCFILTER_CLT  > 240U) { configPage4.ADCFILTER_CLT   = ADCFILTER_CLT_DEFAULT;   writeConfig(ignSetPage); }
+   if(configPage4.ADCFILTER_IAT  > 240U) { configPage4.ADCFILTER_IAT   = ADCFILTER_IAT_DEFAULT;   writeConfig(ignSetPage); }
+@@ -235,6 +246,7 @@
+   if(configPage4.ADCFILTER_MAP  > 240U) { configPage4.ADCFILTER_MAP   = ADCFILTER_MAP_DEFAULT;   writeConfig(ignSetPage); }
+   if(configPage4.ADCFILTER_BARO > 240U) { configPage4.ADCFILTER_BARO  = ADCFILTER_BARO_DEFAULT;  writeConfig(ignSetPage); }
+   if(configPage4.FILTER_FLEX    > 240U) { configPage4.FILTER_FLEX     = FILTER_FLEX_DEFAULT;     writeConfig(ignSetPage); }
++#endif
+ 
+   flexStartTime = micros();
+ 
+@@ -541,14 +553,38 @@
+ 
+ // ========================================== TPS ==========================================
+ 
++#if defined(M52_ADV_FORK)
++// M52 FW v3.1: rounded 8-bit IIR filter (+128) prevents upward truncation trap on inverted BMW TPS (e.g. ADC 239->240)
++// without changing upstream LOW_PASS_FILTER semantics expected by test_math.
++static inline uint8_t m52LowPassFilterU8Round(uint8_t input, uint8_t alpha, uint8_t prior)
++{
++  if (alpha == 0U) { return input; }
++  uint32_t acc = ((uint32_t)input * (uint32_t)(256U - (uint16_t)alpha))
++               + ((uint32_t)prior * (uint32_t)alpha)
++               + 128UL;
++  uint32_t res = acc >> 8U;
++  return (res > 255UL) ? 255U : (uint8_t)res;
++}
++#endif
++
+ void readTPS(bool useFilter)
+ {
    currentStatus.TPSlast = currentStatus.TPS;
    uint8_t tempTPS = (uint8_t)fastMap10Bit(readAnalogSensor(pinTPS), 0U, 255U); //Get the current raw TPS ADC value and map it into a uint8_t
  
@@ -602,7 +1233,7 @@
 +  // sample (fault counter > 0) the filter restarts from the first plausible raw value (no filter-memory ghosts).
 +  if (m52TpsRawPlausible(M52_CFG, tempTPS))
 +  {
-+    if ((useFilter == true) && (m52State.tpsFaultCounter == 0U)) { currentStatus.tpsADC = (uint8_t)LOW_PASS_FILTER((uint16_t)tempTPS, configPage4.ADCFILTER_TPS, (uint16_t)currentStatus.tpsADC); }
++    if ((useFilter == true) && (m52State.tpsFaultCounter == 0U)) { currentStatus.tpsADC = m52LowPassFilterU8Round(tempTPS, configPage4.ADCFILTER_TPS, currentStatus.tpsADC); }
 +    else { currentStatus.tpsADC = tempTPS; }
 +  }
 +#else
@@ -613,23 +1244,35 @@
    uint8_t tempADC = currentStatus.tpsADC; //The tempADC value is used in order to allow TunerStudio to recover and redo the TPS calibration if this somehow gets corrupted
  
    if(configPage2.tpsMax > configPage2.tpsMin)
-@@ -571,6 +581,10 @@
+@@ -571,6 +607,11 @@
      currentStatus.TPS = map(tempADC, tempTPSMin, tempTPSMax, 0, 200);
    }
  
 +#if defined(M52_ADV_FORK)
-+  currentStatus.TPS = m52ProcessTPS(M52_CFG, tempTPS, currentStatus.TPS);
++  // FW v3.1: update m52State.nlTpsPct2 (mapped NL-TPS for ITB load) while keeping currentStatus.TPS strictly LINEAR globally.
++  currentStatus.TPS = m52ProcessTPSLinear(M52_CFG, tempTPS, currentStatus.TPS, currentStatus.TPSlast);
 +#endif
 +
    //Check whether the closed throttle position sensor is active
    if(configPage2.CTPSEnabled == true)
    {
-@@ -611,11 +625,28 @@
+@@ -605,17 +646,39 @@
+ */
+ static inline bool isValidBaro(uint8_t baro) 
+ {
++#if defined(M52_ADV_FORK)
++  static constexpr uint16_t BARO_MIN = 70U; // Matches baroFuelBins[0] = 70 kPa in INI/MSQ
++#else
+   static constexpr uint16_t BARO_MIN = 65U;
++#endif
+   static constexpr uint16_t BARO_MAX = 108U;
+ 
    return (baro >= BARO_MIN) && (baro <= BARO_MAX);
  }
  
 +#if defined(M52_ADV_FORK)
-+// M52: true when a 10-bit external-baro ADC value maps to a physically plausible pressure (65..108 kPa).
++static uint8_t m52BaroFaultCnt = 0U; // Debounce counter for external Baro plausibility (reset in initialiseMAPBaro)
++// M52: true when a 10-bit external-baro ADC value maps to a physically plausible pressure (70..108 kPa).
 +static inline bool m52BaroAdcPlausible(uint16_t adc)
 +{
 +  int16_t kpa = fastMap10Bit(adc, configPage2.baroMin, configPage2.baroMax);
@@ -653,19 +1296,24 @@
  }
  
  // Should only be called when the engine isn't running.
-@@ -633,8 +664,20 @@
+@@ -633,8 +696,25 @@
  {
    if ( configPage6.useExtBaro != 0U  ) 
    {
 +#if defined(M52_ADV_FORK)
-+    // M52: validate the RAW sample before filtering; never filter/store implausible samples;
-+    // re-seed the filter when the previous baroADC was implausible (e.g. dead sensor at boot).
++    // M52 FW v3.1: validate RAW sample before filtering; debounce 3 consecutive implausible reads -> M52_STAT_BARO_FAULT (bit 7)
++    // while freezing the last valid currentStatus.baro (prevents wild altitude fueling on sensor open/short).
 +    uint16_t rawBaro = readMAPSensor(pinBaro);
 +    if (m52BaroAdcPlausible(rawBaro)) {
++      if (m52BaroFaultCnt > 0U) { m52BaroFaultCnt--; }
++      if (m52BaroFaultCnt == 0U) { m52State.statusFlags &= (uint8_t)(~M52_STAT_BARO_FAULT); }
 +      uint16_t nextBaro = m52BaroAdcPlausible(currentStatus.baroADC)
 +                          ? LOW_PASS_FILTER(rawBaro, configPage4.ADCFILTER_BARO, currentStatus.baroADC)
 +                          : rawBaro;
 +      setBaroFromSensorReading(nextBaro);
++    } else {
++      if (m52BaroFaultCnt < 6U) { m52BaroFaultCnt++; }
++      if (m52BaroFaultCnt >= 3U) { m52State.statusFlags |= M52_STAT_BARO_FAULT; }
 +    }
 +#else
      // readings
@@ -674,40 +1322,57 @@
    // If no dedicated baro sensor is available, attempt to get a reading from the MAP sensor. This can only be done if the engine is not running. 
    } else if ((currentStatus.RPM == 0U) && !engineIsRunning(micros()-MICROS_PER_SEC)) {
      setBaroFromMAP();
-@@ -651,6 +694,13 @@
+@@ -651,6 +731,15 @@
    //Initialise baro
    if ( configPage6.useExtBaro != 0U  )
    {
 +#if defined(M52_ADV_FORK)
-+    // M52: seed a plausible baro first (EEPROM last good / 100 kPa, then MAP at key-on) so a dead external
-+    // sensor at boot can never leave baro implausible (or 0 -> div/0 in PW() multiplyMAP=Baro).
++    // M52 FW v3.1: seed plausible baro in RAM without writing EEPROM (storeLastBaro) during boot voltage sag.
++    m52BaroFaultCnt = 0U;
++    m52State.statusFlags &= (uint8_t)(~M52_STAT_BARO_FAULT);
 +    uint8_t lastBaro = readLastBaro();
 +    currentStatus.baro = isValidBaro(lastBaro) ? lastBaro : 100U;
-+    setBaroFromMAP();
++    uint16_t mapSeed = mapADCToMAP(readMAPSensor(pinMAP), configPage2.mapMin, configPage2.mapMax);
++    if ((mapSeed <= 255U) && isValidBaro((uint8_t)mapSeed)) { currentStatus.baro = (uint8_t)mapSeed; }
 +#endif
      // Use raw unfiltered value initially
      setBaroFromSensorReading(readMAPSensor(pinBaro));
    }
---- speeduino-m52-adv/speeduino/speeduino.ino.orig
+--- speeduino-m52-adv/speeduino/speeduino.ino
 +++ speeduino-m52-adv/speeduino/speeduino.ino
-@@ -62,8 +62,16 @@
+@@ -62,8 +62,18 @@
  #ifndef UNIT_TEST // Scope guard for unit testing
  void setup(void)
  {
 +#if defined(M52_ADV_FORK) && defined(CORE_AVR)
 +  m52PaintFreeRam();
 +#endif
++#if defined(M52_ADV_FORK)
++  m52AdvInit();
++#endif
    currentStatus.initialisationComplete = false; //Tracks whether the initialiseAll() function has run completely
    initialiseAll();
 +#if defined(M52_ADV_FORK)
 +  static_assert(sizeof(struct config15) == 176U, "config15 size must remain 176 bytes");
 +  static_assert((PROTECT_CUT_IGN == M52_PROTECT_CUT_IGN) && (PROTECT_CUT_FUEL == M52_PROTECT_CUT_FUEL), "M52 catalyst interlock constants out of sync");
-+  m52AdvInit();
 +#endif
  }
  
  inline uint16_t applyFuelTrimToPW(trimTable3d *pTrimTable, int16_t fuelLoad, int16_t RPM, uint16_t currentPW)
-@@ -799,10 +807,18 @@
+@@ -247,7 +257,12 @@
+       #endif
+ 
+       //Check for any outstanding EEPROM writes.
++#if defined(M52_ADV_FORK)
++      // M52 FW v3.1: hold deferred EEPROM writes during active brownout / cranking sag (allow USB < 1.5 V or >= 10.8 V).
++      if( (isEepromWritePending() == true) && (serialStatusFlag == SERIAL_INACTIVE) && (micros() > deferEEPROMWritesUntil) && ((currentStatus.battery10 < 15U) || (currentStatus.battery10 >= 108U)) ) { writeAllConfig(); }
++#else
+       if( (isEepromWritePending() == true) && (serialStatusFlag == SERIAL_INACTIVE) && (micros() > deferEEPROMWritesUntil)) { writeAllConfig(); } 
++#endif
+     }
+     if (BIT_CHECK(LOOP_TIMER, BIT_TIMER_15HZ)) //Every 32 loops
+     {
+@@ -799,10 +814,18 @@
        maxAllowedRPM = maxAllowedRPM * 100; //All of the above limits are divided by 100, convert back to RPM
        if ( (currentStatus.flatShiftingHard == true) && (currentStatus.clutchEngagedRPM < maxAllowedRPM) ) { maxAllowedRPM = currentStatus.clutchEngagedRPM; } //Flat shifting is a special case as the RPM limit is based on when the clutch was engaged. It is not divided by 100 as it is set with the actual RPM
      
@@ -726,7 +1391,7 @@
          {
            case PROTECT_CUT_OFF:
              //Make sure all channels are turned on
-@@ -845,7 +861,11 @@
+@@ -845,7 +868,11 @@
            {  
              if( (cutPercent == 100) || (random1to100() < cutPercent) )
              {
@@ -738,7 +1403,7 @@
                {
                  case PROTECT_CUT_OFF:
                    //Make sure all channels are turned on
-@@ -1265,6 +1285,15 @@
+@@ -1265,6 +1292,15 @@
      intermediate = rshift<5U>(intermediate * div100(lshift<5U>(corrections)));
    }
  
@@ -754,21 +1419,22 @@
    if (intermediate != 0)
    {
      //If intermediate is not 0, we need to add the opening time (0 typically indicates that one of the full fuel cuts is active)
-@@ -1295,6 +1324,13 @@
+@@ -1295,6 +1331,14 @@
  byte getVE1(void)
  {
    byte tempVE = 100;
 +#if defined(M52_ADV_FORK)
 +  if (m52UseItbForFuel(M52_CFG))
 +  {
-+    currentStatus.fuelLoad = m52CalcITBLoad(M52_CFG, currentStatus.MAP, currentStatus.baro, currentStatus.RPM, currentStatus.TPS);
++    // FW v3.1: ITB load compares the mapped NL-TPS (m52State.nlTpsPct2) against itbSwitchTps; currentStatus.TPS stays linear globally.
++    currentStatus.fuelLoad = m52CalcITBLoad(M52_CFG, currentStatus.MAP, currentStatus.baro, currentStatus.RPM, m52State.nlTpsPct2);
 +  }
 +  else
 +#endif
    if (configPage2.fuelAlgorithm == LOAD_SOURCE_MAP) //Check which fuelling algorithm is being used
    {
      //Speed Density
-@@ -1324,6 +1360,13 @@
+@@ -1324,6 +1368,13 @@
  byte getAdvance1(void)
  {
    byte tempAdvance = 0;
@@ -782,7 +1448,7 @@
    if (configPage2.ignAlgorithm == LOAD_SOURCE_MAP) //Check which fuelling algorithm is being used
    {
      //Speed Density
---- speeduino-m52-adv/speeduino/utilities.cpp.orig
+--- speeduino-m52-adv/speeduino/utilities.cpp
 +++ speeduino-m52-adv/speeduino/utilities.cpp
 @@ -264,7 +264,16 @@
    int16_t result;

@@ -67,8 +67,10 @@ void construct2dTables(void) {
   construct2dTable(rollingCutTable,           _countof(configPage15.rollingProtCutPercent),     configPage15.rollingProtCutPercent,     configPage15.rollingProtRPMDelta);
   construct2dTable(injectorAngleTable,        _countof(configPage2.injAng),                     configPage2.injAng,                     configPage2.injAngRPM);
   construct2dTable(flexBoostTable,            _countof(configPage10.flexBoostAdj),              configPage10.flexBoostAdj,              configPage10.flexBoostBins);
+#if !defined(M52_ADV_FORK)
   construct2dTable(knockWindowStartTable,      _countof(configPage10.knock_window_angle),        configPage10.knock_window_angle, configPage10.knock_window_rpms);
   construct2dTable(knockWindowDurationTable,   _countof(configPage10.knock_window_dur),          configPage10.knock_window_dur,   configPage10.knock_window_rpms);
+#endif
   construct2dTable(cltCalibrationTable,       _countof(cltCalibration_values), cltCalibration_values, cltCalibration_bins);
   construct2dTable(iatCalibrationTable,       _countof(iatCalibration_values), iatCalibration_values, iatCalibration_bins);
   construct2dTable(o2CalibrationTable,        _countof(o2Calibration_values),  o2Calibration_values,  o2Calibration_bins);
@@ -1247,6 +1249,11 @@ void initialiseAll(void)
     interrupts();
     readCLT(false); // Need to read coolant temp to make priming pulsewidth work correctly. The false here disables use of the filter
     readTPS(false); // Need to read tps to detect flood clear state
+#if defined(M52_ADV_FORK)
+    (void)analogRead(pinBat);
+    int16_t m52BatRaw = (int16_t)(((uint32_t)(uint16_t)analogRead(pinBat) * 245UL) >> 10) + configPage4.batVoltCorrect;
+    currentStatus.battery10 = (uint8_t)((m52BatRaw < 0) ? 0 : ((m52BatRaw > 255) ? 255 : m52BatRaw));
+#endif
 
     /* tacho sweep function. */
     currentStatus.tachoSweepEnabled = (configPage2.useTachoSweep > 0);
@@ -2821,12 +2828,27 @@ void setPinMapping(byte boardID)
   pinMode(pinTachOut, OUTPUT);
   pinMode(pinIdle1, OUTPUT);
   pinMode(pinIdle2, OUTPUT);
+#if defined(M52_ADV_FORK)
+  if ( (configPage2.idleUpEnabled > 0U) && (configPage2.idleUpOutputEnabled > 0U) && (configPage2.idleUpOutputPin != 0U) )
+  {
+    pinMode(pinIdleUpOutput, OUTPUT);
+  }
+  pinMode(pinFuelPump, OUTPUT);
+  pinMode(pinFan, OUTPUT);
+  if ( (configPage6.iacAlgorithm == IAC_ALGORITHM_STEP_CL) || (configPage6.iacAlgorithm == IAC_ALGORITHM_STEP_OL) || (configPage6.iacAlgorithm == IAC_ALGORITHM_STEP_OLCL) )
+  {
+    pinMode(pinStepperDir, OUTPUT);
+    pinMode(pinStepperStep, OUTPUT);
+    pinMode(pinStepperEnable, OUTPUT);
+  }
+#else
   pinMode(pinIdleUpOutput, OUTPUT);
   pinMode(pinFuelPump, OUTPUT);
   pinMode(pinFan, OUTPUT);
   pinMode(pinStepperDir, OUTPUT);
   pinMode(pinStepperStep, OUTPUT);
   pinMode(pinStepperEnable, OUTPUT);
+#endif
   pinMode(pinBoost, OUTPUT);
   pinMode(pinVVT_1, OUTPUT);
   pinMode(pinVVT_2, OUTPUT);

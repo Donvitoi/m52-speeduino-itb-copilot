@@ -275,11 +275,13 @@ def validate_msq_file(path: Path | str, profile: str = "auto") -> ValidationResu
             ("fileFormat", "5.0"),
             ("nPages", "15"),
             ("signature", "speeduino 202501"),
-            ("firmwareInfo", "Speeduino+2025.01.7+M52v3"),
         ):
             actual = version_info.attrib.get(attr, "")
             if actual != expected:
                 err("R01", f"versionInfo@{attr}={actual!r}, expected {expected!r}")
+        fw_info = version_info.attrib.get("firmwareInfo", "")
+        if fw_info not in ("Speeduino+2025.01.7+M52v3", "Speeduino+2025.01.7+M52v3.1-LTPS-AVR", "Speeduino+2025.01.7+M52v3.1-LTPS-STM32-XTAU"):
+            err("R01", f"versionInfo@firmwareInfo={fw_info!r}, expected Speeduino+2025.01.7+M52v3*")
     if "UNALLOCATED_TOP_11" in constants:
         err("R01", "Obsolete 2025.01.6 constant 'UNALLOCATED_TOP_11' present")
     if "Unused15_106_255" in constants:
@@ -634,8 +636,12 @@ def validate_msq_file(path: Path | str, profile: str = "auto") -> ValidationResu
         fuel_loads = get_arr("fuelLoadBins", 16, "R13")
         if rpm_bins is not None and not _is_strictly_increasing(rpm_bins):
             err("R13", f"rpmBins not strictly increasing: {rpm_bins}")
+        if rpm_bins is not None and any(abs(v - round(v / 100.0) * 100.0) > 1e-3 for v in rpm_bins):
+            err("R13", f"rpmBins contains value(s) not representable at INI scale 100 RPM: {rpm_bins}")
         if fuel_loads is not None and not _is_strictly_increasing(fuel_loads):
             err("R13", f"fuelLoadBins not strictly increasing: {fuel_loads}")
+        if fuel_loads is not None and any(abs(v - round(v / 2.0) * 2.0) > 1e-3 for v in fuel_loads):
+            err("R13", f"fuelLoadBins contains odd value(s) not representable at INI fuelLoadRes=2.0: {fuel_loads}")
         if ve_flat is not None:
             bad_ve = [v for v in ve_flat if not (15.0 <= v <= 250.0)]
             if bad_ve:
@@ -643,7 +649,7 @@ def validate_msq_file(path: Path | str, profile: str = "auto") -> ValidationResu
             if rpm_bins is not None:
                 ve = [ve_flat[r * 16:(r + 1) * 16] for r in range(16)]
                 for c in range(16):
-                    if rpm_bins[c] <= 7000.0 and ve[14][c] >= 120.0 and ve[15][c] < 0.85 * ve[14][c]:
+                    if rpm_bins[c] <= 7000.0 and ve[14][c] >= 60.0 and ve[15][c] < 0.85 * ve[14][c]:
                         err(
                             "R13",
                             f"VE top-row lean cliff col={c} ({rpm_bins[c]:.0f} RPM): r15={ve[15][c]} < 0.85*r14 ({0.85 * ve[14][c]:.1f})",
@@ -726,6 +732,8 @@ def validate_msq_file(path: Path | str, profile: str = "auto") -> ValidationResu
                 err("R17", f"fuelLoadBins[-1]={fuel_loads[-1]} != 100.0")
         if afr_loads is not None and afr_loads[-1] != 100.0:
             err("R17", f"loadBinsAFR[-1]={afr_loads[-1]} != 100.0")
+        if afr_loads is not None and any(abs(v - round(v / 2.0) * 2.0) > 1e-3 for v in afr_loads):
+            err("R17", f"loadBinsAFR contains odd value(s) not representable at INI fuelLoadRes=2.0: {afr_loads}")
         if fuel_loads is not None and afr_loads is not None and fuel_loads != afr_loads:
             err("R17", "fuelLoadBins != loadBinsAFR in stage_b")
 
@@ -788,7 +796,7 @@ def validate_veal_preset(
             for bad in ("tpsDOT", "mapDOT", "batteryV "):
                 if bad in cfilt:
                     err(f"custom_filter contains invalid channel '{bad.strip()}'")
-            for req in ("TPSdot", "MAPdot", "DFCOOn", "coolant", "batteryVoltage < 11.8", "hardLimitOn > 0", "sync == 0", "m52StatusFlags & 38", "rpm >= 5900"):
+            for req in ("TPSdot", "MAPdot", "DFCOOn", "coolant", "batteryVoltage < 11.8", "hardLimitOn > 0", "sync == 0", "m52StatusFlags & 166", "rpm >= 5900"):
                 if req not in cfilt:
                     err(f"custom_filter missing required clause/channel '{req}'")
             if not ip.exists():
@@ -842,14 +850,24 @@ def validate_all_dist(root: Path | str = ROOT) -> Tuple[bool, List[ValidationRes
     from scripts.patch_current_tune_msq import apply_common_v3
 
     source = r / "dist" / "M52_StageA_ReadyToRun.msq"
+    _ve_pat = re.compile(r'(<constant[^>]*\bname="veTable"[^>]*>).*?(</constant>)', re.S)
     for stage_b, fw_t, prof, fname in (
-        (False, "v3.0", "stage_a", source.name),
+        (False, "v3.1", "stage_a", source.name),
         (True, "v3.1", "stage_b", "M52_StageB_ITB_Blended.msq"),
     ):
         errors = []
         try:
+            actual = (r / "dist" / fname).read_text(encoding="latin-1")
             made = apply_common_v3(source.read_text(encoding="latin-1"), stage_b=stage_b, fw_target=fw_t)
-            if made != (r / "dist" / fname).read_text(encoding="latin-1"):
+            if stage_b:
+                # Stage B veTable is data-fitted directly to steady-state ITB logs above 50% load;
+                # every other constant, axis, pcVariable and header must match patch_current_tune_msq.py verbatim,
+                # and Stage B itself must be byte-idempotent under apply_common_v3.
+                if _ve_pat.sub(r"\1<VE>\2", made) != _ve_pat.sub(r"\1<VE>\2", actual):
+                    errors.append("[R01] dist Stage B non-veTable metadata/constants differ from scripts/patch_current_tune_msq.py")
+                if apply_common_v3(actual, stage_b=True, fw_target=fw_t) != actual:
+                    errors.append("[R01] dist Stage B is not byte-idempotent under scripts/patch_current_tune_msq.py")
+            elif made != actual:
                 errors.append("[R01] dist file differs from what scripts/patch_current_tune_msq.py generates from dist Stage A")
         except Exception as exc:
             errors.append(f"[R01] Patcher exception: {exc}")

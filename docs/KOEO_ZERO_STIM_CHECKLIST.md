@@ -11,13 +11,13 @@ Protocolo operacional sequencial para gravar **`Speeduino 2025.01.7 M52 v3`** (`
 | Artefato / Métrica | Valor Canônico |
 | :--- | :--- |
 | **Firmware `.hex`** | `dist/speeduino_m52_202501.7_pazi88.hex` |
-| **SHA-256 (`.hex`)** | `d3cfbf5e325915aeb7cc084829d61171540a64648f1e932fb2b7640111551ba1` |
-| **Definição INI** | `dist/speeduino_m52_adv.ini` (`signature = "speeduino 202501"`, `ochBlockSize = 134`, `blockingFactor = 121`, `tableBlockingFactor = 64`) |
-| **Flash / SRAM / `m52State`** | `215.078 / 253.952 B` (`84.7%`) · `7.492 / 8.192 B` (`91.5%`, `700 B` livres; teto `<= 7.520 B`) · `22 B` (`<= 32 B`) · `M52_STACK = 95 B` |
-| **Corte de giro (catalisador)** | `engineProtectType = "Fuel Only"`, `hardCutType = "Full"`, Soft `6650 RPM` (`6600+50`, `SoftLimMax = 0.4 s` limita atraso suave; em FW v3.0 sob `Coolant based` não escala para corte duro antes de `6800 RPM`), Hard `6800 RPM` (`Coolant based`: `102 °C -> 4500`, `106 °C -> 3000`), Histerese `120 RPM` |
-| **Tune inicial (Stage A v2.2)** | `dist/M52_StageA_ReadyToRun.msq` (FW v3.0: `advTable2 = 0`/`spark2Mode = Off`, `ADCFILTER_TPS = 0`, `afrProtectEnabled = Off`, `CrankAng = 11°`, `primePulse = [8,5,2.5,1] ms`, `MSDROID_COMPAT` off) |
-| **Tune ITB (Stage B v2.2)** | `dist/M52_StageB_ITB_Blended.msq` (somente após `FASE 6` e FW v3.1 linear-TPS) |
-| **Plugin Co-Pilot v2.0** | `tunerstudio/M52-CoPilot.jar` (`VERSION = 2.0.0`, `auto_burn = False`, Burn estritamente manual, kill-switch `ESPAÇO`) |
+| **SHA-256 (`.hex`)** | `137309df8a6ab309c355641dbd5439e56a394fa5e527e438fb8d33f9b6ff16c8` |
+| **Definição INI** | `dist/speeduino_m52_adv.ini` (`signature = "speeduino 202501"`, `ochBlockSize = 134`, `blockingFactor = 121`, `tableBlockingFactor = 64`, `m52FwTarget` PcVariable) |
+| **Flash / SRAM / `m52State`** | `216.426 / 253.952 B` (`85.2%`) · `7.457 / 8.192 B` (`91.0%`, `735 B` livres, `-35 B` vs v3.0; teto `<= 7.520 B`) · `22 B` (`<= 32 B`) · `M52_STACK = 94 B` |
+| **Corte de giro (catalisador)** | `engineProtectType = "Fuel Only"`, `hardCutType = "Full"`, Soft `6650 RPM` (`6600+50`, `SoftLimMax = 0.4 s` escala para corte duro em FW v3.1 inclusive sob `Coolant based`), Hard `6800 RPM` (`Coolant based`: `102 °C -> 4500`, `106 °C -> 3000`), Histerese `120 RPM` |
+| **Tune fallback (Stage A v3.0)** | `dist/M52_StageA_ReadyToRun.msq` (FW v3.1 `M52v3.1-LTPS-AVR`, `reqFuel = 13.4 ms`, `advTable2 = 0`/`spark2Mode = Off`, `ADCFILTER_TPS = 8`, `ADCFILTER_BARO = 48`, `afrProtectEnabled = Table mode`, `CrankAng = 11°`, `primePulse = [8,5,2.5,1] ms`, `MSDROID_COMPAT` off) |
+| **Tune ITB (Stage B v3.0)** | `dist/M52_StageB_ITB_Blended.msq` (FW v3.1 `M52v3.1-LTPS-AVR`, `reqFuel = 13.4 ms`, grade `NEW_R2 × NEW_L3` `10..100 %Load` todos pares, `itbSwitchTps = [27.5..54.0]`, VE física `29–106%` ajustada nos 31.813 frames de 26–27/12 com compensação `ChargeTemp`) |
+| **Plugin Co-Pilot v2.3.1** | `tunerstudio/M52-CoPilot.jar` (`VERSION = 2.3.1`, `auto_burn = False`, Burn estritamente manual, kill-switch `ESPAÇO`) |
 
 ---
 
@@ -63,9 +63,10 @@ Protocolo operacional sequencial para gravar **`Speeduino 2025.01.7 M52 v3`** (`
    - **PASSA:** gravação e leitura de verificação `100% OK`. · **ABORTA:** erro de sync/verificação (regravar antes de reconectar qualquer atuador).
 3. Abrir o TunerStudio MS com a definição `dist/speeduino_m52_adv.ini`:
    - Confirmar em **Project → Project Properties → Settings** que **`MSDROID_COMPAT` está desativado** (mantém CRC-32 `msEnvelope_1.0` ativo) e que `blockingFactor = 121` / `tableBlockingFactor = 64` vêm do `.ini` atualizado.
-   - Confirmar `signature = "speeduino 202501"` e `Speeduino 2025.01.7` com **0 avisos** de constante/assinatura.
-   - Carregar `dist/M52_StageA_ReadyToRun.msq` (Stage A v2.2) e executar **Burn manual** inicial (motor desligado).
-   - Conferir `dfcoMinCLT >= 55 °C` (`55.0 °C`), `CTPSEnabled = "Off"`, `egoCount = 8`, `egoKD = 0`, `spark2Mode = "Off"` (`advTable2 = 0`), `ADCFILTER_TPS = 0` (FW v3.0), `afrProtectEnabled = "Off"` (FW v3.0), `CrankAng = 11°`, `resetControl = "Serial Command"` e confirmar controle físico da ventoinha (`fanEnable = "Off"` com standby pré-endurecido `fanSP = 95 °C`, `fanHyster = 4 °C`, `fanWhenOff = "No"` — **não** habilitar `fanEnable = "On/Off"` sem confirmar fisicamente se há relé de eletroventilador em `pinFan = 47` além da ventoinha viscosa/cebolão).
+   - Confirmar `signature = "speeduino 202501"` e, **na barra de título do TunerStudio**, a string exata **`Speeduino 2025.01.7 M52v3.1-LTPS-AVR`** com **0 avisos** de constante/assinatura *(como `signature` foi mantida igual, a barra de título é a única confirmação visual de que o FW v3.1 está gravado antes de carregar o Stage B)*.
+   - Carregar `dist/M52_StageB_ITB_Blended.msq` (Stage B v3.0 — ou o fallback `dist/M52_StageA_ReadyToRun.msq` Stage A v3.0) e executar **Burn manual** inicial (motor desligado).
+   - **OBRIGATÓRIO (`reqFuel = 13.4 ms`, `init.cpp:281`):** Speeduino só relê `reqFuel` no **boot**. Carregue o `.msq` **sempre com o motor parado (KOEO)**, clique em **Burn**, **desligue a chave (OFF → aguarde 5 s → ON)**, e confirme em *Settings → Engine Constants* que **`Required Fuel = 13.4 ms`** (e **`m52FwTarget = M52v3.1-LTPS-AVR`**) antes de dar partida. **ABORTA:** nunca dê partida nem carregue este mapa com o motor ligado sem power-cycle (rodar VE metade com `reqFuel = 6.7 ms` antigo corta o combustível pela metade!).
+   - Conferir `dfcoMinCLT >= 55 °C` (`55.0 °C`), `CTPSEnabled = "Off"`, `egoCount = 8`, `egoKD = 0`, `spark2Mode = "Off"` (`advTable2 = 0`), `ADCFILTER_TPS = 8` (FW v3.1), `ADCFILTER_BARO = 48`, `afrProtectEnabled = "Table mode"` (FW v3.1), `CrankAng = 11°`, `resetControl = "Serial Command"` e confirmar controle físico da ventoinha (`fanEnable = "On/Off"` com `fanSP = 95 °C`, `fanHyster = 4 °C`, `fanWhenOff = "No"` em `pinFan = 47` — **não** manter `fanEnable = "On/Off"` sem confirmar fisicamente o relé de eletroventilador em `pinFan = 47`).
 4. **Power-Cycle de retenção EEPROM:** desligar a chave (OFF) por **10 segundos** → voltar para KOEO → reconectar TunerStudio e confirmar que Page 15 permanece intacta (`0` diferenças).
    - **PASSA:** assinatura `2025.01.7` OK, `0` erros e Page 15 retida após power-cycle.
    - **ABORTA:** mismatch de assinatura, perda da Page 15 ou erro de comunicação.
@@ -89,7 +90,7 @@ Verifique todos os 10 pontos com a chave em **KOEO** e bomba (`#18`) + bobinas a
 | **9** | M52 Co-Pilot no TunerStudio | Abre em Tools, mostra os canais e, com o motor funcionando, **Tabela da ECU conferida**; acerto desligado até você ligar | Canal ausente ou tabela que não confere |
 | **10** | Travas de catalisador & ignição | `engineProtectType = "Fuel Only"`, `hardCutType = "Full"`, Soft `6650 RPM`, Hard `6800 RPM`, Hyst `120 RPM`, `advTable1 <= 28°` em carga `>= 85%` | Qualquer valor `"Spark Only"`, `"Rolling"`, `"Both"`, limite acima ou `advTable1 > 28°` @ `>= 85%` |
 
-*(Nota opcional em KOEO: conferir que o Custom Filter do VEAL em `dist/veal_m52_preset.json` — `TPSdot`, `MAPdot`, `DFCOOn`, `coolant`, `dutyCycle`, `rpm >= 6650` — carrega sem erro de expressão.)*
+*(Nota opcional em KOEO: conferir que o Custom Filter do VEAL em `dist/veal_m52_preset.json` — `TPSdot`, `MAPdot`, `DFCOOn`, `coolant`, `dutyCycle > 84`, `rpm >= 5900` — carrega sem erro de expressão.)*
 
 ---
 
@@ -135,9 +136,13 @@ Com **bobinas COP desconectadas** e **fusível `#18` removido**, iniciar gravaç
    - Zero vazamentos, `syncLossCounter = 0`, `freeRAM >= 500 B`, `auto_burn = False`.
 2. **Progressão para Stage B (`ITB Blended`):**
    - Arquivar o `.mlg` pós-flash `2025.01.7` em `logs_and_tunes/` antes de trocar de mapa.
-   - Carregar `dist/M52_StageB_ITB_Blended.msq` (`m52NlTpsEnable = Enabled`, `m52ItbLoadEnable = Enabled`, `useExtBaro = Yes`, `itbSwitchTps = [8.0, 10.0, 13.0, 16.5, 20.0, 27.0]`).
+   - Carregar `dist/M52_StageB_ITB_Blended.msq` (`m52NlTpsEnable = Enabled`, `m52ItbLoadEnable = Enabled`, `useExtBaro = Yes`, `itbSwitchTps = [27.5, 32.0, 38.0, 45.5, 51.0, 54.0]`).
    - Manter `m52XTauEnable = Disabled` e `m52ItbIgnVvtEnable = Disabled` até fechar o erro médio de VE em **`<= 0.35 AFR`**.
    - Executar **Burn EEPROM estritamente manual** (com confirmação explícita, `freeRAM >= 250 B` e preferencialmente em marcha lenta estável ou KOEO).
+3. **Limite físico dos injetores (`Bosch 0 280 156 052 @ 5 bar`, E100, `dutyLim = 85%`):**
+   - **São Paulo (`~92 kPa`, `28 °C`):** seguro até `6800 RPM` (`87,3%` bruto em `6650 RPM` → `12,89 AFR / 0,877 λ` limitado a `85%`). Em **noite fria em SP (`15 °C`, Stage A)**, o teto de `85%` começa a atuar a partir de `~5.900 RPM` (chegando a `14,1–14,6 AFR` em `6.400–6.800 RPM`, podendo acionar `afrProtect` em `13,9`) — **abaixo de ~15 °C em SP, não passe de `5.900 RPM` em WOT**. **Campos (`83 kPa`, `18 °C`):** `82,1%` (`12,50 AFR`).
+   - **Nível do mar / praia (`~101,3 kPa`):** **NÃO ultrapasse `5.500 RPM` em WOT (`25 °C`)** ou **`5.200–5.300 RPM` em WOT (`15 °C`)** — a `6400 RPM` a demanda chega a `95,6%–98,6%` e o corte de `dutyLim = 85%` empobrece para `14,3–14,8 AFR`! **IMPORTANTE:** como o modo é `hardRevMode = "Coolant based"`, a ECU **ignora `HardRevLim`** — para viagens à praia, reduza as **4 primeiras células de `coolantProtRPM`** (`0, 40, 70, 98 °C`: de `6800` para **`5500`**, ou **`5300`** com ar frio `15 °C`, mantendo `102 °C = 4500` e `106 °C = 3000`) **e** `SoftRevLim` para **`5300`** (`5100` no frio; `+50 RPM` de offset fino), depois clique em **Burn**. **Nunca** suba `dutyLim > 85%` sem validar vazão real.
+   - **Aquecimento da sonda (`ego_sdelay = 40 s`):** em FW v3.1, o `afrProtect` permanece inativo nos primeiros `40 s` após a partida (enquanto a sonda aquece); evite WOT nessa janela.
 
 ---
 

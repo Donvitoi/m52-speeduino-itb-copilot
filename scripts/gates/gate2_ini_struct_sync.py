@@ -297,15 +297,15 @@ def validate_ini_protocol_and_veal(errors: List[str]) -> None:
         errors.append("dist/speeduino_m52_adv.ini: ADCFILTER_TPS ainda com unidade '%' (esperado '/256')")
     if "0.0698" in ini_txt:
         errors.append("dist/speeduino_m52_adv.ini ainda contem fator 0.0698 (esperado 0.06894757)")
-    # Verify VEAL statusFlags mask matches m52_advanced.h bits (TPS_FAULT=2 | XTAU_ACTIVE=4 | REV_HARD_LATCH=32 == 38)
+    # Verify VEAL statusFlags mask matches m52_advanced.h bits (TPS_FAULT=2 | XTAU_ACTIVE=4 | REV_HARD_LATCH=32 | BARO_FAULT=128 == 166)
     m52_h = M52_H.read_text(encoding="utf-8")
-    for macro, bit in (("M52_STAT_TPS_FAULT", 1), ("M52_STAT_XTAU_ACTIVE", 2), ("M52_STAT_REV_HARD_LATCH", 5)):
+    for macro, bit in (("M52_STAT_TPS_FAULT", 1), ("M52_STAT_XTAU_ACTIVE", 2), ("M52_STAT_REV_HARD_LATCH", 5), ("M52_STAT_BARO_FAULT", 7)):
         if f"#define {macro}" not in m52_h or f"(1U << {bit})" not in m52_h:
             errors.append(f"m52_advanced.h diverge do bit esperado para {macro}")
     veal_doc = json.loads((ROOT / "dist" / "veal_m52_preset.json").read_text(encoding="utf-8"))
     cfilt = veal_doc.get("ve_analyze_live_advanced", {}).get("custom_filter", "")
-    if "(m52StatusFlags & 38) > 0" not in cfilt:
-        errors.append("dist/veal_m52_preset.json sem mascara canonica '(m52StatusFlags & 38) > 0'")
+    if "(m52StatusFlags & 166) > 0" not in cfilt:
+        errors.append("dist/veal_m52_preset.json sem mascara canonica FW v3.1 '(m52StatusFlags & 166) > 0'")
 
 
 def main() -> int:

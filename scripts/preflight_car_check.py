@@ -53,8 +53,10 @@ UPSTREAM_14_FILES: Tuple[str, ...] = (
     "speeduino/board_avr2560.cpp",
     "speeduino/board_avr2560.h",
     "speeduino/comms.cpp",
+    "speeduino/comms_legacy.cpp",
     "speeduino/corrections.cpp",
     "speeduino/engineProtection.cpp",
+    "speeduino/globals.cpp",
     "speeduino/globals.h",
     "speeduino/init.cpp",
     "speeduino/logger.cpp",
@@ -442,7 +444,7 @@ def check_patch_roundtrip(root: Path = ROOT) -> Dict[str, Any]:
                 if cur_sha != orig_hashes[rel]:
                     errors.append(f"Round-trip patch divergiu em speeduino-m52-adv/{rel}")
 
-    details = "14/14 arquivos reverse+forward bit-exact (--fuzz=0, 0 .rej)" if not errors else f"{len(errors)} falha(s)"
+    details = f"{len(UPSTREAM_14_FILES)}/{len(UPSTREAM_14_FILES)} arquivos reverse+forward bit-exact (--fuzz=0, 0 .rej)" if not errors else f"{len(errors)} falha(s)"
     return _make_result("patch_roundtrip", errors, details=details)
 
 

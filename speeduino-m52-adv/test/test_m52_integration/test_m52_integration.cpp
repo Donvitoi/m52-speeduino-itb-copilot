@@ -27,6 +27,7 @@
 #include "maths.h"
 #include "m52_advanced.h"
 #include "pages.h"
+#include "logger.h"
 #include "comms.h"
 #include "comms_legacy.h"
 #include "../test_utils.h"
@@ -570,6 +571,7 @@ static void m52iSetOperatingPoint(uint16_t rpm, uint8_t mapKpa, uint8_t baro, ui
   currentStatus.MAP = mapKpa;
   currentStatus.baro = baro;
   currentStatus.TPS = tpsPct2;
+  m52State.nlTpsPct2 = tpsPct2;
 }
 
 static void test_m52i_I4_itb_load_axis(void)
@@ -601,6 +603,7 @@ static void test_m52i_I4_itb_load_axis(void)
 
     // ITB fuel ON (bit 1), ign/VVT ON (bit 6)
     m52iLoadCfg(0xFF);
+    m52State.nlTpsPct2 = tps;
     uint8_t ve = getVE1();
     TEST_ASSERT_EQUAL_INT16_MESSAGE(golden, currentStatus.fuelLoad, msg);
     TEST_ASSERT_EQUAL_UINT8_MESSAGE(golden, m52State.itbLoad, msg);
@@ -612,6 +615,7 @@ static void test_m52i_I4_itb_load_axis(void)
 
     // ITB fuel ON, ign/VVT OFF -> ignition stays on MAP
     m52iLoadCfg((uint8_t)(0xFFU & ~M52_FLAG_ITB_IGN_VVT));
+    m52State.nlTpsPct2 = tps;
     (void)getVE1();
     TEST_ASSERT_EQUAL_INT16_MESSAGE(golden, currentStatus.fuelLoad, msg);
     (void)getAdvance1();
@@ -958,6 +962,7 @@ static void test_m52i_I10_loop_stack(void)
   configPage4.SoftRevLim = 66;
   configPage4.SoftLimMax = 10;
   currentStatus.runSecs = 100;
+  currentStatus.O2ADC = 512U;
   currentStatus.O2 = 150;
   currentStatus.afrTarget = 147;
   currentStatus.egoCorrection = 100;
@@ -965,6 +970,7 @@ static void test_m52i_I10_loop_stack(void)
   BIT_SET(currentStatus.engine, BIT_ENGINE_RUN);
   m52iSetOperatingPoint(3000, 60, 100, 30);
   m52iLoadCfg(0xFF);
+  m52State.nlTpsPct2 = 30U;
 
   m52iPaintTight();                          // fresh paint with an ~8 B guard: measure this path only
   const uint16_t refSp = SP;
@@ -1042,6 +1048,7 @@ public:
   uint32_t reqCrc;
   uint16_t rxPos;
   uint16_t rxTotal;
+  uint16_t rxArrived;   // bytes of the request that already reached the ECU (arm(): all of them)
   // Reply.
   uint16_t txCount;
   uint8_t  txFirst[4];  // length hi, length lo, return code, first data byte
@@ -1071,6 +1078,7 @@ public:
     if (crcMode == M52I_CRC_BAD) { reqCrc ^= 0x00010000UL; }
     rxPos = 0U;
     rxTotal = (crcMode == M52I_NO_BYTES) ? 0U : (uint16_t)(2U + sentLen + ((crcMode == M52I_CRC_ABSENT) ? 0U : 4U));
+    rxArrived = rxTotal;
     txCount = 0U;
     txCrc = 0xFFFFFFFFUL;
     mismatches = 0U;
@@ -1078,11 +1086,11 @@ public:
     memset(txTail, 0, sizeof(txTail));
   }
 
-  int available(void) { return (int)(rxTotal - rxPos); }
-  int peek(void) { return (rxPos < rxTotal) ? (int)reqByte(rxPos) : -1; }
+  int available(void) { return (int)(rxArrived - rxPos); }
+  int peek(void) { return (rxPos < rxArrived) ? (int)reqByte(rxPos) : -1; }
   int read(void)
   {
-    if (rxPos >= rxTotal) { return -1; }
+    if (rxPos >= rxArrived) { return -1; }
     const uint8_t b = reqByte(rxPos);
     rxPos++;
     return (int)b;
@@ -1339,6 +1347,298 @@ static void test_m52i_W11_calibration_and_reset(void)
   TEST_ASSERT_TRUE(m52iSignatureOk());
 }
 
+// ---------------------------------------------------------------------------------------------------------
+// v3.1 - serialReceive() is called from loop(): while it waits, nothing schedules injection or ignition. An incomplete
+// frame header or CRC is therefore left for a later pass. What must not change: a frame split over any number of
+// passes is accepted, a stray byte is still timed out and flushed, single-byte commands need only that byte.
+// ---------------------------------------------------------------------------------------------------------
+#define M52I_PASS_MAX_MS 20U     // the old code waited SERIAL_TIMEOUT = 400 ms
+
+// One pass of loop() with the first `arrived` bytes of the armed request on the wire. Returns the time spent (ms).
+static uint16_t m52iPass(uint16_t arrived)
+{
+  Stream *const port = pPrimarySerial;
+  s_m52iWire.rxArrived = arrived;
+  pPrimarySerial = &s_m52iWire;
+  const uint32_t t0 = millis();
+  if (serialTransmitInProgress()) { serialTransmit(); }
+  if ((s_m52iWire.available() > 0) || serialRecieveInProgress()) { serialReceive(); }      // same condition as loop()
+  const uint16_t spent = (uint16_t)(millis() - t0);
+  pPrimarySerial = port;
+  return spent;
+}
+
+// Arms two raw bytes: no frame, no CRC.
+static void m52iRaw(uint8_t first, uint8_t second)
+{
+  m52iReq(0U, 0U, 0U, 0U, 0U);
+  s_m52iWire.declLen = word(first, second);
+  s_m52iWire.crcMode = M52I_CRC_ABSENT;
+  s_m52iWire.arm();
+}
+
+// Exactly one TIMEOUT reply, everything that had arrived was flushed, and the next request is answered.
+static void m52iExpectTimeout(uint16_t arrived)
+{
+  delay(300);
+  (void)m52iPass(arrived);
+  TEST_ASSERT_EQUAL_UINT16(0U, s_m52iWire.txCount);              // not before SERIAL_TIMEOUT
+  delay(120);
+  TEST_ASSERT_TRUE(m52iPass(arrived) < M52I_PASS_MAX_MS);
+  TEST_ASSERT_TRUE(s_m52iWire.isRc(M52I_RC_TIMEOUT));
+  TEST_ASSERT_EQUAL_UINT16(arrived, s_m52iWire.rxPos);
+  TEST_ASSERT_TRUE(m52iIdle());
+  TEST_ASSERT_TRUE(m52iSignatureOk());
+}
+
+static void test_m52i_V31_serial_never_waits(void)
+{
+  static const uint8_t stray[4] PROGMEM = { 0x00U, 0x01U, 0xFFU, 'Q' };
+  m52iBootTune(0);
+  BIT_CLEAR(currentStatus.status4, BIT_STATUS4_ALLOW_LEGACY_COMMS);
+  serialStatusFlag = SERIAL_INACTIVE;
+
+  // A 'Q' frame (2 header + 1 payload + 4 CRC bytes) arriving one byte per pass, with an idle pass after each byte.
+  // The start time left behind by the previous frame is 5 s old: it must not time out the new one.
+  m52iReq('Q', 0U, 0U, 0U, 1U);
+  s_m52iWire.arm();
+  serialReceiveStartTime = millis() - 5000UL;
+  for (uint16_t n = 1U; n < 7U; n++)
+  {
+    TEST_ASSERT_TRUE(m52iPass(n) < M52I_PASS_MAX_MS);
+    TEST_ASSERT_TRUE(m52iPass(n) < M52I_PASS_MAX_MS);
+    TEST_ASSERT_EQUAL_UINT16(0U, s_m52iWire.txCount);
+  }
+  TEST_ASSERT_TRUE(m52iPass(7U) < M52I_PASS_MAX_MS);
+  TEST_ASSERT_TRUE(s_m52iWire.framed());
+  TEST_ASSERT_EQUAL_UINT16(23U, s_m52iWire.txCount);
+  TEST_ASSERT_TRUE(m52iIdle());
+
+  // One stray byte, then silence: it must not wait, and it must not stay behind as half of the next header.
+  for (uint8_t i = 0; i < sizeof(stray); i++)
+  {
+    m52iRaw(pgm_read_byte(&stray[i]), 0U);
+    TEST_ASSERT_TRUE(m52iPass(1U) < M52I_PASS_MAX_MS);
+    TEST_ASSERT_EQUAL_UINT16(0U, s_m52iWire.txCount);
+    m52iExpectTimeout(1U);
+  }
+
+  // Last CRC byte lost.
+  m52iReq('Q', 0U, 0U, 0U, 1U);
+  s_m52iWire.arm();
+  TEST_ASSERT_TRUE(m52iPass(6U) < M52I_PASS_MAX_MS);
+  TEST_ASSERT_EQUAL_UINT16(0U, s_m52iWire.txCount);
+  m52iExpectTimeout(6U);
+
+  // The header is validated (Wave 11, F1) no matter how it arrives.
+  m52iRaw(0x72U, 0x00U);
+  (void)m52iPass(1U);
+  TEST_ASSERT_EQUAL_UINT16(0U, s_m52iWire.txCount);
+  (void)m52iPass(2U);
+  TEST_ASSERT_TRUE(s_m52iWire.isRc(M52I_RC_RANGE));
+  TEST_ASSERT_TRUE(m52iIdle());
+  TEST_ASSERT_TRUE(m52iSignatureOk());
+
+  // Single-byte traffic, one byte on the wire: DTR byte ignored, 'F' always answered, 'Q' while legacy is allowed.
+  m52iRaw(0xF0U, 0U);
+  (void)m52iPass(1U);
+  TEST_ASSERT_EQUAL_UINT16(0U, s_m52iWire.txCount);
+  TEST_ASSERT_EQUAL_UINT16(1U, s_m52iWire.rxPos);
+  TEST_ASSERT_TRUE(m52iIdle());
+  m52iRaw('F', 0U);
+  TEST_ASSERT_TRUE(m52iPass(1U) < M52I_PASS_MAX_MS);
+  TEST_ASSERT_EQUAL_UINT16(3U, s_m52iWire.txCount);              // "002"
+  TEST_ASSERT_EQUAL_UINT8('2', s_m52iWire.txFirst[2]);
+  TEST_ASSERT_TRUE(m52iIdle());
+  BIT_SET(currentStatus.status4, BIT_STATUS4_ALLOW_LEGACY_COMMS);
+  m52iRaw('Q', 0U);
+  TEST_ASSERT_TRUE(m52iPass(1U) < M52I_PASS_MAX_MS);
+  TEST_ASSERT_EQUAL_UINT16(16U, s_m52iWire.txCount);             // "speeduino 202501", no envelope
+  TEST_ASSERT_EQUAL_UINT8('s', s_m52iWire.txFirst[0]);
+  TEST_ASSERT_TRUE(m52iIdle());
+  TEST_ASSERT_TRUE(m52iSignatureOk());                           // first CRC frame: legacy locked out again
+  TEST_ASSERT_FALSE(BIT_CHECK(currentStatus.status4, BIT_STATUS4_ALLOW_LEGACY_COMMS));
+}
+
+// v3.1 - the legacy 'U' (allowed from power-up to the first CRC frame) has the engine-turning guard of the CRC one.
+static void test_m52i_V31_legacy_reset_guard(void)
+{
+  m52iBootTune(0);
+  serialStatusFlag = SERIAL_INACTIVE;
+  BIT_SET(currentStatus.status4, BIT_STATUS4_ALLOW_LEGACY_COMMS);
+  const byte savedReset = resetControl;
+  resetControl = RESET_CONTROL_SERIAL_COMMAND;
+  pinMode(pinResetControl, OUTPUT);
+  digitalWrite(pinResetControl, HIGH);
+
+  // 'U' plus the byte that would trigger the reset (so that the old code fails here instead of hanging).
+  static const uint16_t rpms[2] PROGMEM = { 1U, 3000U };
+  for (uint8_t i = 0; i < 2U; i++)
+  {
+    currentStatus.RPM = pgm_read_word(&rpms[i]);
+    m52iRaw('U', 0x00U);
+    (void)m52iPass(2U);
+    TEST_ASSERT_TRUE(m52iPinPortBit(pinResetControl));           // reset line still released
+    TEST_ASSERT_EQUAL_UINT16(1U, s_m52iWire.rxPos);              // only the 'U' was consumed
+    TEST_ASSERT_TRUE(m52iIdle());
+    m52iRaw('U', 0x00U);
+    TEST_ASSERT_TRUE(m52iPass(1U) < M52I_PASS_MAX_MS);           // alone: no wait for a second byte
+    TEST_ASSERT_TRUE(m52iIdle());
+  }
+  // Engine stopped: unchanged, the byte after 'U' pulls the reset line.
+  currentStatus.RPM = 0U;
+  m52iRaw('U', 0x00U);
+  (void)m52iPass(2U);
+  TEST_ASSERT_FALSE(m52iPinPortBit(pinResetControl));
+  digitalWrite(pinResetControl, HIGH);
+  resetControl = savedReset;
+  BIT_CLEAR(currentStatus.status4, BIT_STATUS4_ALLOW_LEGACY_COMMS);
+}
+
+// v3.1 - ITB fuel load switched off by a live page write (no reboot): channels 130 / 133 must not keep the last value.
+static void test_m52i_V31_itb_off_clears_telemetry(void)
+{
+  m52iBootTune(GOING_LOW);
+  configPage2.fuelAlgorithm = LOAD_SOURCE_MAP;
+  configPage2.ignAlgorithm = LOAD_SOURCE_MAP;
+  m52iFillTable(fuelTable, 20);
+  m52iFillTable(ignitionTable, (uint8_t)(OFFSET_IGNITION + 5));
+  m52iSetOperatingPoint(3000, 60, 100, 30);
+  m52iLoadCfg(0xFF);
+  m52State.nlTpsPct2 = 30U;
+  for (uint8_t i = 0; i < 2U; i++)
+  {
+    m52iCfg()->m52AdvFlags = 0xFFU;
+    (void)getVE1();
+    (void)getAdvance1();
+    TEST_ASSERT_EQUAL_INT16(52, currentStatus.fuelLoad);         // I4 point 4, blend zone
+    TEST_ASSERT_EQUAL_INT16(52, currentStatus.ignLoad);
+    TEST_ASSERT_EQUAL_UINT8(52, m52State.itbLoad);
+    TEST_ASSERT_TRUE((m52State.statusFlags & M52_STAT_ITB_AN_ZONE) != 0U);
+
+    m52iCfg()->m52AdvFlags = (uint8_t)(0xFFU & ~M52_FLAG_ITB_LOAD);
+    (void)getVE1();
+    (void)getAdvance1();
+    TEST_ASSERT_EQUAL_INT16(60, currentStatus.fuelLoad);         // back on MAP
+    TEST_ASSERT_EQUAL_INT16(60, currentStatus.ignLoad);
+    TEST_ASSERT_EQUAL_UINT8(0, m52State.itbLoad);
+    TEST_ASSERT_TRUE((m52State.statusFlags & (M52_STAT_ITB_AN_ZONE | M52_STAT_ITB_IGN_ON)) == 0U);
+  }
+}
+
+// v3.1 - linear global TPS isolation, HARD_REV_COOLANT SoftLimMax escalation, 'S' identity, 'b' brownout guard, O2 rail.
+static void test_m52i_V31_linear_tps_and_coolant_esc(void)
+{
+  m52iBootTune(GOING_LOW);
+  m52iLoadCfg(0xFF);
+  configPage2.fuelAlgorithm = LOAD_SOURCE_MAP;
+  m52iFillTable(fuelTable, 20);
+
+  // 1) m52ProcessTPSLinear keeps global TPS linear (10 = 5.0 %) while nlTpsPct2 is mapped (36 = 18.0 %);
+  //    getVE1() must feed m52State.nlTpsPct2 (not linear TPS 10) into m52CalcITBLoad.
+  currentStatus.TPS = m52ProcessTPSLinear(M52_CFG, 230U, 10U, 0U);
+  TEST_ASSERT_EQUAL_UINT8(10U, currentStatus.TPS);
+  TEST_ASSERT_EQUAL_UINT8(36U, m52State.nlTpsPct2);
+  currentStatus.RPM = 2500U;
+  currentStatus.RPMdiv100 = 25U;
+  currentStatus.MAP = 60U;
+  currentStatus.baro = 92U;
+  (void)getVE1();
+  TEST_ASSERT_EQUAL_INT16((int16_t)m52CalcITBLoad(M52_CFG, 60U, 92U, 2500U, 36U), currentStatus.fuelLoad);
+  TEST_ASSERT_TRUE(currentStatus.fuelLoad > 50);
+
+  // Pre-debounce hold + latched 4-count slew toward limp target (6).
+  uint8_t held = m52ProcessTPSLinear(M52_CFG, 255U, 180U, 10U);
+  TEST_ASSERT_EQUAL_UINT8(10U, held);
+  for (uint8_t i = 0; i < 4U; i++) { held = m52ProcessTPSLinear(M52_CFG, 255U, 180U, held); }
+  TEST_ASSERT_TRUE((m52State.statusFlags & M52_STAT_TPS_FAULT) != 0U);
+  TEST_ASSERT_EQUAL_UINT8(6U, held);
+
+  // 2) HARD_REV_COOLANT escalates to hard cut after SoftLimMax at fine soft limit (6650 RPM), not at 6649 RPM.
+  m52iLoadCfg(0xFF);
+  configPage6.engineProtectType = PROTECT_CUT_FUEL;
+  configPage9.hardRevMode = HARD_REV_COOLANT;
+  configPage4.SoftRevLim = 66U;
+  configPage4.SoftLimMax = 4U;
+  populate_2dtable(&coolantProtectTable, 68, 0);
+  softLimitTime = 4U;
+  m52iSetRpm(6649U);
+  (void)checkRevLimit();
+  TEST_ASSERT_FALSE(BIT_CHECK(currentStatus.status2, BIT_STATUS2_HRDLIM));
+  m52iSetRpm(6650U);
+  (void)checkRevLimit();
+  TEST_ASSERT_TRUE(BIT_CHECK(currentStatus.status2, BIT_STATUS2_HRDLIM));
+  TEST_ASSERT_FALSE(BIT_CHECK(currentStatus.engineProtectStatus, ENGINE_PROTECT_BIT_COOLANT));
+  softLimitTime = 0U;
+  m52iSetRpm(6650U);
+  (void)checkRevLimit();
+  TEST_ASSERT_FALSE(BIT_CHECK(currentStatus.status2, BIT_STATUS2_HRDLIM));
+  configPage9.hardRevMode = HARD_REV_FIXED;
+
+  // 2b) checkAFRLimit() ignores intentional HRDLIM fuel cuts (Opus M3) and clears latch when disabled mid-cut (Teamfood M2).
+  configPage6.engineProtectType = PROTECT_CUT_FUEL;
+  configPage6.egoType = EGO_TYPE_WIDE;
+  configPage6.ego_sdelay = 0U;
+  configPage9.afrProtectEnabled = 1U;
+  configPage9.afrProtectMinMAP = 30U;
+  configPage9.afrProtectMinRPM = 20U;
+  configPage9.afrProtectMinTPS = 20U;
+  configPage9.afrProtectDeviation = 140U;
+  configPage9.afrProtectCutTime = 0U;
+  configPage9.afrProtectReactivationTPS = 5U;
+  currentStatus.MAP = 90U;
+  currentStatus.RPM = 4000U;
+  currentStatus.RPMdiv100 = 40U;
+  currentStatus.TPS = 80U;
+  currentStatus.O2 = 160U;
+  BIT_SET(currentStatus.status2, BIT_STATUS2_HRDLIM);
+  TEST_ASSERT_EQUAL_UINT8(0U, checkAFRLimit());
+  BIT_CLEAR(currentStatus.status2, BIT_STATUS2_HRDLIM);
+  configPage6.ego_sdelay = 15U;
+  currentStatus.runSecs = 10U;
+  TEST_ASSERT_EQUAL_UINT8(0U, checkAFRLimit());
+  currentStatus.runSecs = 16U;
+  TEST_ASSERT_EQUAL_UINT8(1U, checkAFRLimit());
+  configPage9.afrProtectEnabled = 0U;
+  TEST_ASSERT_EQUAL_UINT8(0U, checkAFRLimit());
+  TEST_ASSERT_FALSE(BIT_CHECK(currentStatus.engineProtectStatus, ENGINE_PROTECT_BIT_AFR));
+
+  // 3) CRC 'S' returns "Speeduino 2025.01.7 M52v3.1-LTPS-AVR" (36 chars + RC = 37 payload -> 43 wire bytes),
+  //    and 'b' burn rejects brownout sag (1.5 V <= Vbat < 10.8 V) with SERIAL_RC_RANGE_ERR without writing EEPROM.
+  BIT_CLEAR(currentStatus.status4, BIT_STATUS4_ALLOW_LEGACY_COMMS);
+  m52iReq('S', 0U, 0U, 0U, 1U);
+  m52iSend(true);
+  TEST_ASSERT_TRUE(s_m52iWire.framed());
+  TEST_ASSERT_EQUAL_UINT16(43U, s_m52iWire.txCount);
+  TEST_ASSERT_EQUAL_UINT8(M52I_RC_OK, s_m52iWire.txFirst[2]);
+  TEST_ASSERT_EQUAL_UINT8('S', s_m52iWire.txFirst[3]);
+  const uint8_t savedBat = currentStatus.battery10;
+  currentStatus.battery10 = 90U;
+  BIT_CLEAR(currentStatus.status4, BIT_STATUS4_COMMS_COMPAT);
+  m52iReq('b', 2U, 0U, 0U, 3U);
+  TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));
+  m52iReq('B', 2U, 0U, 0U, 3U);
+  TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));
+  TEST_ASSERT_FALSE(BIT_CHECK(currentStatus.status4, BIT_STATUS4_COMMS_COMPAT));
+  m52iReq('t', 2U, 0U, 0U, 7U);
+  TEST_ASSERT_TRUE(m52iGotRc(M52I_RC_RANGE));
+  currentStatus.battery10 = savedBat;
+
+  // 4) O2 ADC rail guard + BARO_FAULT telemetry bit 7 (0x80) on channel 133.
+  TEST_ASSERT_FALSE(m52EgoO2RailOk(M52_CFG, 0U));
+  TEST_ASSERT_FALSE(m52EgoO2RailOk(M52_CFG, 3U));
+  TEST_ASSERT_TRUE(m52EgoO2RailOk(M52_CFG, 4U));
+  TEST_ASSERT_TRUE(m52EgoO2RailOk(M52_CFG, 512U));
+  TEST_ASSERT_TRUE(m52EgoO2RailOk(M52_CFG, 1019U));
+  TEST_ASSERT_FALSE(m52EgoO2RailOk(M52_CFG, 1020U));
+  TEST_ASSERT_FALSE(m52EgoO2RailOk(M52_CFG, 1023U));
+  m52iCfg()->m52AdvFlags = (uint8_t)(0xFFU & ~M52_FLAG_EGO_DELAY);
+  TEST_ASSERT_TRUE(m52EgoO2RailOk(M52_CFG, 0U));
+  m52State.statusFlags = M52_STAT_BARO_FAULT;
+  TEST_ASSERT_EQUAL_UINT8(0x80U, getTSLogEntry(133U));
+  m52State.statusFlags = 0U;
+}
+
 static void runM52IntegrationTests(void)
 {
   SET_UNITY_FILENAME() {
@@ -1360,6 +1660,10 @@ static void runM52IntegrationTests(void)
     RUN_TEST_P(test_m52i_W11_frame_header);
     RUN_TEST_P(test_m52i_W11_page_read_write);
     RUN_TEST_P(test_m52i_W11_calibration_and_reset);
+    RUN_TEST_P(test_m52i_V31_serial_never_waits);
+    RUN_TEST_P(test_m52i_V31_legacy_reset_guard);
+    RUN_TEST_P(test_m52i_V31_itb_off_clears_telemetry);
+    RUN_TEST_P(test_m52i_V31_linear_tps_and_coolant_esc);
   }
 }
 

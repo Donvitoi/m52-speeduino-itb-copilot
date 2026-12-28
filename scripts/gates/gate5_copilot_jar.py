@@ -174,7 +174,7 @@ def verify_compile_and_tests(errors: List[str]) -> None:
         for i in range(60):
             t = i * 0.066
             afr = 15.1 + (i % 3) * 0.1
-            rows.append(f"{t:.3f},2000,46,92,10,46,{afr:.1f},14.7,100,82,3.5,100,100,85,32,14.1,20,24,0,{int(t)},0,1,0,0,1,0")
+            rows.append(f"{t:.3f},2000,46,92,10,46,{afr:.1f},14.7,100,41,3.5,100,100,85,32,14.1,20,24,0,{int(t)},0,1,0,0,1,0")
         csv_file.write_text("\n".join(rows) + "\n", encoding="latin-1")
         out_json = tdp / "smoke.json"
         r_cli = subprocess.run(
@@ -185,7 +185,7 @@ def verify_compile_and_tests(errors: List[str]) -> None:
             errors.append(f"OfflineRunner CLI smoke falhou (rc={r_cli.returncode}):\n{r_cli.stdout}\n{r_cli.stderr}")
         else:
             doc = json.loads(out_json.read_text(encoding="utf-8"))
-            if doc.get("fw_caps") != "M52v3.0-AVR" or doc.get("observations", 0) < 1:
+            if doc.get("fw_caps") != "M52v3.1-LTPS-AVR" or doc.get("observations", 0) < 1:
                 errors.append(f"OfflineRunner smoke inesperado: {doc}")
 
 

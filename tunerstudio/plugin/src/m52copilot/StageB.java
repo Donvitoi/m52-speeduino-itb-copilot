@@ -6,7 +6,7 @@ package m52copilot;
  * from the measured knee, and MAP keeps closing the gap to Baro as the blades open further.
  */
 final class StageB {
-    static final double[] LOAD = {10, 16, 22, 28, 34, 40, 46, 50, 54, 58, 62, 68, 74, 82, 90, 100};
+    static final double[] LOAD = {10, 14, 18, 22, 28, 34, 40, 46, 50, 54, 58, 62, 68, 76, 86, 100};
     final Grid ve, target;
     final double[] switchTps;       // what the firmware compares: already through the pedal curve
 

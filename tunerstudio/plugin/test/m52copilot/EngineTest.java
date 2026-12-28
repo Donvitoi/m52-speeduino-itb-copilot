@@ -662,7 +662,7 @@ public final class EngineTest {
         for (Guide.Goal x : z.build(q.knee.results()).get(1)) offered += x.action;
         check("ITB ligado: não oferece trocar só a curva de virada", offered.isEmpty(), offered);
         s.tune.put("advTable1", new double[16][16]);
-        for (int i = 0; i < 16; i++) ((double[][]) s.tune.get("advTable1"))[7][i] = 38;
+        for (int i = 0; i < 16; i++) ((double[][]) s.tune.get("advTable1"))[8][i] = 38;
         s.tune.put("mapBins1", StageB.LOAD.clone());
         s.tune.put("rpmBins2", g.rpm.clone());
         String[] seen = new String[2];

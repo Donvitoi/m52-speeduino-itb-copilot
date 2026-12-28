@@ -50,14 +50,22 @@ byte checkRevLimit(void)
     {
       currentLimitRPM = (int16_t)(table2D_getValue(&coolantProtectTable, currentStatus.coolant + CALIBRATION_TEMPERATURE_OFFSET));
 #if defined(M52_ADV_FORK)
+      const uint16_t effSoftLimRpm = m52GetEffectiveSoftRevLim(M52_CFG, (uint16_t)configPage4.SoftRevLim * 100U);
       const bool m52Hyst  = m52RevHystEnabled(M52_CFG);
       const bool m52Latch = m52EvalHardRevCut(M52_CFG, currentStatus.RPM, (uint16_t)((uint16_t)currentLimitRPM * 100U));
-      if ( m52Hyst ? m52Latch : (currentStatus.RPMdiv100 > currentLimitRPM) )
+      const bool m52SoftEsc = (configPage4.SoftLimMax > 0U) && (softLimitTime >= configPage4.SoftLimMax) && (currentStatus.RPM >= effSoftLimRpm);
+      if ( m52Hyst ? (m52Latch || m52SoftEsc) : (currentStatus.RPMdiv100 > currentLimitRPM) )
 #else
       if(currentStatus.RPMdiv100 > currentLimitRPM)
 #endif
       {
+#if defined(M52_ADV_FORK)
+        if (m52Hyst ? m52Latch : (currentStatus.RPMdiv100 > currentLimitRPM)) {
+          BIT_SET(currentStatus.engineProtectStatus, ENGINE_PROTECT_BIT_COOLANT);
+        }
+#else
         BIT_SET(currentStatus.engineProtectStatus, ENGINE_PROTECT_BIT_COOLANT);
+#endif
         BIT_SET(currentStatus.status2, BIT_STATUS2_HRDLIM); //Legacy and likely to be removed at some point
         BIT_SET(currentStatus.engineProtectStatus, ENGINE_PROTECT_BIT_RPM);
       } 
@@ -199,7 +207,15 @@ byte checkAFRLimit(void)
     }
 
     /* Check if conditions above are fulfilled */
+#if defined(M52_ADV_FORK)
+    // M52 FW v3.1: do not count intentional Fuel-Only rev-limiter / DFCO cuts or cold O2 warm-up as lean.
+    const bool m52CutActive = (BIT_CHECK(currentStatus.status2, BIT_STATUS2_HRDLIM) != 0)
+        || (BIT_CHECK(currentStatus.status1, BIT_STATUS1_DFCO) != 0)
+        || ((configPage6.ego_sdelay > 0U) && (currentStatus.runSecs <= configPage6.ego_sdelay));
+    if(!m52CutActive && mapCondition && rpmCondition && tpsCondition && afrCondition)
+#else
     if(mapCondition && rpmCondition && tpsCondition && afrCondition) 
+#endif
     {
       /* All conditions fulfilled - start counter for 'protection delay' */
       if(!afrProtectCountEnabled) 
@@ -226,13 +242,30 @@ byte checkAFRLimit(void)
     }
 
     /* Check if condition for reactivation is fulfilled */
+#if defined(M52_ADV_FORK)
+    const bool m52TpsFault = ((m52State.statusFlags & M52_STAT_TPS_FAULT) != 0U);
+    const bool m52Reactivate = m52TpsFault
+        ? ((currentStatus.RPM == 0U) || (currentStatus.runSecs == 0U) || ((((uint32_t)currentStatus.MAP * 100UL) < ((uint32_t)currentStatus.baro * 45UL)) && (currentStatus.RPM < 2500U)))
+        : (currentStatus.TPS <= configPage9.afrProtectReactivationTPS);
+    if(checkAFRLimitActive && m52Reactivate)
+#else
     if(checkAFRLimitActive && (currentStatus.TPS <= configPage9.afrProtectReactivationTPS)) 
+#endif
     {
       checkAFRLimitActive = false;
       afrProtectCountEnabled = false;
       BIT_CLEAR(currentStatus.engineProtectStatus, ENGINE_PROTECT_BIT_AFR);
     }
   }
+#if defined(M52_ADV_FORK)
+  else
+  {
+    checkAFRLimitActive = false;
+    afrProtectCountEnabled = false;
+    afrProtectCount = 0UL;
+    BIT_CLEAR(currentStatus.engineProtectStatus, ENGINE_PROTECT_BIT_AFR);
+  }
+#endif
 
   return checkAFRLimitActive;
 }

@@ -40,6 +40,9 @@
 #define M52_STAT_ITB_IGN_ON    (1U << 4)  // ITB Load active on Ignition/VANOS
 #define M52_STAT_REV_HARD_LATCH (1U << 5) // Hard Rev Cut currently latched inside hysteresis band
 #define M52_STAT_EGO_HILOAD    (1U << 6)  // EGO inhibited at high load (state bit with 85/80 % hysteresis)
+#define M52_STAT_BARO_FAULT    (1U << 7)  // External Baro sensor implausible (frozen on last valid kPa)
+
+#define M52_TPS_SLEW_STEP      4U         // FW v3.1 linear TPS fault slew: 4 counts (2.0%) per read (~60%/s @ 30 Hz)
 
 #define M52_TPS_LIMP_PCT2      6U         // 3.0 % limp TPS on latched fault in auto mode (> DFCO thr, << flood clear)
 #define M52_ITB_MIN_BAND       2U         // min blend half-band (1.0 % TPS): no hard SD<->AN step
@@ -126,6 +129,10 @@ extern struct m52_adv_state_t m52State;
 void m52AdvInit(void);
 uint8_t m52InterpU8(uint8_t x, const uint8_t *xBins, const uint8_t *yVals, uint8_t len);
 uint8_t m52ProcessTPS(const struct m52_adv_config_t *cfg, uint8_t rawTpsAdc8, uint8_t linearTpsPct2);
+// FW v3.1 global-linear TPS helper: updates m52State.nlTpsPct2 (mapped NL-TPS for ITB load)
+// and returns fault-protected LINEAR TPS (0..200) for currentStatus.TPS and all 9+1 global thresholds.
+uint8_t m52ProcessTPSLinear(const struct m52_adv_config_t *cfg, uint8_t rawTpsAdc8,
+                            uint8_t linearTpsPct2, uint8_t prevLinearTpsPct2);
 // true when the raw 8-bit TPS ADC may enter the filter: cfg invalid/erased, failsafe off,
 // window invalid (max <= min) or min <= raw <= max (inclusive). Pure, no state.
 bool m52TpsRawPlausible(const struct m52_adv_config_t *cfg, uint8_t rawTpsAdc8);
@@ -158,6 +165,8 @@ bool m52EgoStepAllowed(const struct m52_adv_config_t *cfg, uint16_t rpm, uint32_
 bool m52EgoHoldoff(const struct m52_adv_config_t *cfg, uint32_t nowMs);
 // E1: true while EGO must stay open loop at high load (85 % on / 80 % off). Module off -> always false.
 bool m52EgoHighLoadInhibit(const struct m52_adv_config_t *cfg, uint8_t loadPct);
+// FW v3.1: true when analog O2 ADC is inside plausible range (4..1019) or EGO delay module is disabled/bypassed.
+bool m52EgoO2RailOk(const struct m52_adv_config_t *cfg, uint16_t o2Adc);
 
 // Module 6: Catalyst-Safe Rev Limiter Fine Soft Limit & Hard Cut Hysteresis
 // baseSoftLimRpm: SoftRevLim * 100 (e.g., 6600) -> returns 6650 when revSoftFine10Rpm == 5
