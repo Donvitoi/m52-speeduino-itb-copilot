@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="ISO-8859-1"?>
+<msq xmlns="http://www.msefi.com/:msq">
+<bibliography author="M52B28 ITB Stage B v3.1" tuneComment="Stage B v3.1 Parte 5 - Partida, Warm-up e Lenta" writeDate="Tue Dec 29 2026"/>
+<versionInfo fileFormat="5.0" firmwareInfo="Speeduino+2025.01.7+M52v3.1-LTPS-AVR" nPages="15" signature="speeduino 202501"/>
+<page number="0" size="128">
+  <constant cols="1" digits="0" name="wueRates" rows="10" units="%">
+         135.0
+         120.0
+         118.0
+         112.0
+         108.0
+         105.0
+         104.0
+         100.0
+         100.0
+         100.0
+      </constant>
+  <constant digits="1" name="idleTaperTime" units="S">5.0</constant>
+</page>
+<page number="5" size="128">
+  <constant cols="1" digits="0" name="iacCrankDuty" rows="4" units="Duty %">
+         60.0
+         52.0
+         42.0
+         34.0
+      </constant>
+  <constant cols="1" digits="0" name="iacOLPWMVal" rows="10" units="Duty %">
+         57.0
+         51.0
+         47.0
+         41.0
+         37.0
+         32.0
+         26.0
+         24.0
+         23.0
+         22.0
+      </constant>
+</page>
+</msq>

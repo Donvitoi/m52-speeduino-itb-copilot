@@ -828,6 +828,91 @@ def validate_veal_preset(
     return res
 
 
+STAGE_B_V31_TUNE_ALLOWLIST = frozenset({
+    # VE & axes
+    "rpmBins", "fuelLoadBins", "veTable",
+    # Lambda / AFR & axes
+    "rpmBinsAFR", "loadBinsAFR", "lambdaTable", "afrTable",
+    # Ignition & axes
+    "rpmBins2", "mapBins1", "advTable1",
+    # AE / DFCO
+    "aeTime", "taeRates", "dfcoDelay", "dfcoTaperEnable", "dfcoTaperTime",
+    # Start / warm-up / idle
+    "wueRates", "iacCrankDuty", "idleTaperTime", "iacOLPWMVal",
+    # User session changes carried over from CurrentTune.msq (2026-12-29)
+    "idleFreq", "egoAlgorithm", "egoLimit",
+})
+
+STAGE_B_V31_ROUNDING_ONLY = {
+    # TunerStudio INI unit conversion / IEEE float rounding only (max delta <= 0.05)
+    "afrProtectDeviationLambda": 0.001,
+    "ego_max_lambda": 0.001,
+    "ego_min_lambda": 0.001,
+    "fuelPressureMax": 0.01,
+    "oilPressureMax": 0.01,
+    "oilPressureProtMins": 0.05,
+}
+
+
+STAGE_B_V31_PRESSURE_UNITS_ALLOWLIST = frozenset({
+    # TunerStudio saves pressure channels in BAR when configured; inactive (pressure enables are "Off")
+    "fuelPressureMax", "oilPressureMax", "oilPressureProtMins",
+    "fuelPressureMin", "oilPressureMin",
+})
+
+
+def check_stage_b_v31_patcher_diff(patcher_xml: str, shipped_xml: str) -> List[str]:
+    """Ensures every constant differing between patcher Stage B and shipped Stage B v3.1
+    is explicitly allow-listed (no protection/safety constant drift), checks duplicate tags,
+    bounds user-retained egoAlgorithm/idleFreq, and checks units attributes."""
+    def _parse(xml_txt: str, label: str) -> Tuple[Dict[str, str], Dict[str, str], List[str]]:
+        root = ET.fromstring(xml_txt.encode("latin-1"))
+        vals: Dict[str, str] = {}
+        units: Dict[str, str] = {}
+        dups: List[str] = []
+        for el in root:
+            if _local_tag(el.tag) != "page":
+                continue
+            for ce in el:
+                if _local_tag(ce.tag) != "constant":
+                    continue
+                cname = ce.attrib.get("name", "")
+                if not cname:
+                    continue
+                if cname in vals:
+                    dups.append(f"[R22] Duplicate constant '{cname}' in {label}")
+                vals[cname] = " ".join((ce.text or "").split())
+                units[cname] = ce.attrib.get("units", "")
+        return vals, units, dups
+
+    pm, pu, pdups = _parse(patcher_xml, "patcher Stage B")
+    sm, su, sdups = _parse(shipped_xml, "shipped Stage B v3.1")
+    errs: List[str] = pdups + sdups
+    for name in sorted(set(pm) | set(sm)):
+        pv, sv = pm.get(name), sm.get(name)
+        if pu.get(name, "") != su.get(name, "") and name not in STAGE_B_V31_PRESSURE_UNITS_ALLOWLIST:
+            errs.append(f"[R01] Unexpected units diff on '{name}': patch={pu.get(name)!r} vs ship={su.get(name)!r}")
+        if pv == sv:
+            continue
+        if name in STAGE_B_V31_TUNE_ALLOWLIST:
+            if name == "egoAlgorithm" and _unquote(sv or "") not in ("No correction", "Simple", "PID"):
+                errs.append(f"[R10] Invalid egoAlgorithm={sv!r} in Stage B v3.1")
+            if name == "idleFreq":
+                freq = _parse_float(sv or "")
+                if freq is None or not (60.0 <= freq <= 200.0):
+                    errs.append(f"[R01] Out-of-range idleFreq={sv!r} in Stage B v3.1 (expected 60..200 Hz)")
+            continue
+        if name in STAGE_B_V31_ROUNDING_ONLY:
+            tol = STAGE_B_V31_ROUNDING_ONLY[name]
+            pnums = _parse_float_list(pv or "") if pv is not None else None
+            snums = _parse_float_list(sv or "") if sv is not None else None
+            if pnums is None or snums is None or len(pnums) != len(snums) or any(abs(a - b) > tol for a, b in zip(pnums, snums)):
+                errs.append(f"[R01] Rounding-only constant '{name}' drifted beyond tol={tol}: patch={pv!r} vs ship={sv!r}")
+            continue
+        errs.append(f"[R01] Unexpected non-allow-listed Stage B v3.1 diff on '{name}': patch={pv!r} vs ship={sv!r}")
+    return errs
+
+
 def validate_all_dist(root: Path | str = ROOT) -> Tuple[bool, List[ValidationResult]]:
     r = Path(root)
     ini_path = r / DEFAULT_INI_REL
@@ -848,30 +933,33 @@ def validate_all_dist(root: Path | str = ROOT) -> Tuple[bool, List[ValidationRes
             results.append(pr)
 
     from scripts.patch_current_tune_msq import apply_common_v3
+    from scripts.build_stage_b_v31 import build_stage_b_v31_xml
 
     source = r / "dist" / "M52_StageA_ReadyToRun.msq"
-    _ve_pat = re.compile(r'(<constant[^>]*\bname="veTable"[^>]*>).*?(</constant>)', re.S)
-    for stage_b, fw_t, prof, fname in (
-        (False, "v3.1", "stage_a", source.name),
-        (True, "v3.1", "stage_b", "M52_StageB_ITB_Blended.msq"),
-    ):
-        errors = []
-        try:
-            actual = (r / "dist" / fname).read_text(encoding="latin-1")
-            made = apply_common_v3(source.read_text(encoding="latin-1"), stage_b=stage_b, fw_target=fw_t)
-            if stage_b:
-                # Stage B veTable is data-fitted directly to steady-state ITB logs above 50% load;
-                # every other constant, axis, pcVariable and header must match patch_current_tune_msq.py verbatim,
-                # and Stage B itself must be byte-idempotent under apply_common_v3.
-                if _ve_pat.sub(r"\1<VE>\2", made) != _ve_pat.sub(r"\1<VE>\2", actual):
-                    errors.append("[R01] dist Stage B non-veTable metadata/constants differ from scripts/patch_current_tune_msq.py")
-                if apply_common_v3(actual, stage_b=True, fw_target=fw_t) != actual:
-                    errors.append("[R01] dist Stage B is not byte-idempotent under scripts/patch_current_tune_msq.py")
-            elif made != actual:
-                errors.append("[R01] dist file differs from what scripts/patch_current_tune_msq.py generates from dist Stage A")
-        except Exception as exc:
-            errors.append(f"[R01] Patcher exception: {exc}")
-        results.append(ValidationResult(path=f"<roundtrip>/{fname}", profile=prof, errors=errors))
+    # Stage A roundtrip check against patch_current_tune_msq.py
+    errors = []
+    try:
+        actual = source.read_text(encoding="latin-1")
+        made = apply_common_v3(actual, stage_b=False, fw_target="v3.1")
+        if made != actual:
+            errors.append("[R01] dist file differs from what scripts/patch_current_tune_msq.py generates from dist Stage A")
+    except Exception as exc:
+        errors.append(f"[R01] Patcher exception: {exc}")
+    results.append(ValidationResult(path=f"<roundtrip>/{source.name}", profile="stage_a", errors=errors))
+
+    # Stage B v3.1 roundtrip check: builder(rollback) == shipped byte-for-byte + allow-list vs patcher Stage B
+    sb_errors = []
+    try:
+        sb_base = (r / "tunes" / "M52_StageB_2026-12-29_usuario.msq").read_text(encoding="latin-1")
+        sb_actual = (r / "dist" / "M52_StageB_ITB_Blended.msq").read_text(encoding="latin-1")
+        sb_made, _ = build_stage_b_v31_xml(sb_base)
+        if sb_made != sb_actual:
+            sb_errors.append("[R01] dist Stage B v3.1 differs from scripts/build_stage_b_v31.py output")
+        patch_b = apply_common_v3(source.read_text(encoding="latin-1"), stage_b=True, fw_target="v3.1")
+        sb_errors.extend(check_stage_b_v31_patcher_diff(patch_b, sb_actual))
+    except Exception as exc:
+        sb_errors.append(f"[R01] Stage B v3.1 builder exception: {exc}")
+    results.append(ValidationResult(path="<roundtrip>/M52_StageB_ITB_Blended.msq", profile="stage_b", errors=sb_errors))
 
     all_ok = all(item.ok for item in results)
     return all_ok, results

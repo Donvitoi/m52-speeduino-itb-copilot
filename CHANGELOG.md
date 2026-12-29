@@ -4,6 +4,24 @@ Registro cronológico das fases, decisões técnicas, auditorias independentes, 
 
 ---
 
+## v4.4.0 (29/12/2026) — Stage B v3.1, M52 Co-Pilot v2.4.0, Menu `M52 Acerto` e Diagnóstico USB
+
+- **Stage B v3.1 (`scripts/build_stage_b_v31.py` + 5 `.msqpart` em `tunes/stage_b_v31_parts/`):** gerado a partir de `tunes/M52_StageB_2026-12-29_usuario.msq` (rollback exato do `CurrentTune.msq` de 29/12).
+  - **VE & eixos:** `load 46 → 44` e `rpm 1600→1500, +2100, -6400`; ajuste LSQ regularizado em `28.414` frames com regra estrita de suporte (`cw >= 8` altera, `cw >= 20` empobrece, nos folds CV e no fit final) e arredondamento inteiro estritamente dentro dos limites vs *prior* float: `CV wRMSE 3.798% → 3.708%`, `CV wMAE 2.728% → 2.672%`, `MAE in-sample 1.988% → 1.952%`, `93` células alteradas (`48` mais pobres, `45` mais ricas, máx `±5`), zero violações de arredondamento, zero hits `R19`.
+  - **Lambda/AFR:** rampa suave `40=1.00 → 44=0.97 → 50=0.93 → 54=0.90 → 58=0.88 → 62=0.87 → 68=0.86 → >=76=0.85` com teto por RPM a partir de `4200 RPM`.
+  - **Ignição (`advTable1`):** remove linha `126 kPa`, corrige inversão em `28 kPa`, avança cruzeiro (`+2°..+4°`, teto `40–42°`) e preserva `WOT <= 28°` (`>= 70 kPa`).
+  - **Transientes & Partida/Lenta:** `aeTime = 120 ms`, `taeRates = [6,75,110,125]`, `dfcoDelay = 0.5 s`, `dfcoTaper = On (0.5 s, fuel=0, adv=0)`, `wueRates = 100` em `55 °C+` (valores `< 55 °C` preservados — sem dado a frio no mapa atual; logs 26–27/12 pediram ~107–109% em 40–45 °C), `iacCrankDuty = [60,52,42,34]`, `idleTaperTime = 5.0 s`, `iacOLPWMVal 75/80/90 °C → 24/23/22`.
+- **M52 Co-Pilot v2.4.0 (`tunerstudio/M52-CoPilot.jar`):**
+  - Substitui `"Aceitar base"` por botão real manual **`"Gravar na ECU (Burn)"`** (`ControllerAccess.sendBurnCommand(config)` na EDT, fila cancelável por `ESPAÇO` se clicado dirigindo, expiração `10 min`, confirmação via `burnPending` e, em Burns pequenos sem flag por `3 s` saudáveis, aviso informativo + botão explícito **`"Usar como nova base"`** sem rebase automático).
+  - Backup atômico da última VE boa em `~/.m52copilot/ve_good_<fp>.bin`, restauração 1-clique `"Restaurar N células"` pós-reboot (ou parada/lenta para backup de sessão anterior), auto re-arm pós-gap `> 1.5 s` sem reboot (bloqueado após reboot) e logs `[DROP]` / `[RECONNECT]`.
+  - Folha **`"Ajustes"`** (defaults: pausa `103 °C`, crítica `106 °C`, libera `100 °C`, CLT mín. `75 °C`, aviso `100 °C`, aviso `coolantProtRPM` desde `98 °C`).
+  - Display sempre em `deviceScale` nativo (Retina), **`Fluidez`** (`8 / 15 / 30 fps`, `5 fps` sem foco, repaint inteligente) e slider de resolução até a área útil real + `"Preencher tela"`.
+  - `EngineTest 152/152`, `HostTest 59/59`; CPU steady-state Xvfb Linux (`60 s` warm-up + `60 s`): `7.880s → 4.960s` (`-37,06%` CPU total; frio inicial `60 s`: `12.880s → 9.470s`, `-26,5%`).
+- **INI, Ferramentas & Auditoria:** menu **`"M52 Acerto"`** (37 itens), eixo Y **`"Carga (kPa ou %ITB): "`**, [`scripts/virtual_dyno.py`](scripts/virtual_dyno.py), [`tools/diagnostico_conexao_mac.command`](tools/diagnostico_conexao_mac.command), [`tests/test_serial_recovery.py`](tests/test_serial_recovery.py), [`docs/CONEXAO_USB.md`](docs/CONEXAO_USB.md) e [`docs/MAPA_DE_PROGRESSO.md`](docs/MAPA_DE_PROGRESSO.md).
+- **Firmware de produção preservado:** `dist/speeduino_m52_202501.7_pazi88.hex` mantém exatamente `SHA-256 137309df8a6ab309c355641dbd5439e56a394fa5e527e438fb8d33f9b6ff16c8`.
+
+---
+
 ## v4.0.0 (23/12/2026) — M52 Co-Pilot nativo no TunerStudio, VE Stage A v2 e reorganização do repositório
 
 - **Aplicação unificada (`tunerstudio/M52-CoPilot.jar`):** plugin nativo do TunerStudio com acerto de VE ao vivo em RAM (`±8%` por base, `0` Burn automático), roteiro guiado de 6 fases, treino em carro virtual e leitura de `.mlg`. Passou por duas rodadas independentes de auditoria de segurança (14 defeitos corrigidos, **GO condicional** ao primeiro teste parado no TunerStudio 3.3.01 / Mac).

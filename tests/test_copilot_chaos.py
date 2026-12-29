@@ -501,11 +501,20 @@ def test_c3_t4_patcher_idempotency_and_missing_anchor() -> None:
                 expected = "[R19]" if label == "v6" else None
                 assert all(expected and e.startswith(expected) for e in errors), f"{label}/{prof}: {errors}"
                 assert bool(errors) == (label == "v6"), f"{label}/{prof}: {errors}"
-        _ve_pat = re.compile(r'(<constant[^>]*\bname="veTable"[^>]*>).*?(</constant>)', re.S)
+        from scripts.build_stage_b_v31 import build_stage_b_v31_xml
+        from scripts.validate_msq_tunes import check_stage_b_v31_patcher_diff
+
         gen_b = (tdp / "dist_stage_b.msq").read_text(encoding="latin-1")
         ship_b = STAGE_B_MSQ.read_text(encoding="latin-1")
-        assert _ve_pat.sub(r"\1<VE>\2", gen_b) == _ve_pat.sub(r"\1<VE>\2", ship_b), "dist Stage B non-veTable metadata differs from conversion of dist Stage A"
-        assert apply_common_v3(ship_b, stage_b=True, fw_target="v3.1") == ship_b, "dist Stage B is not idempotent under apply_common_v3"
+        rollback_b = (ROOT_DIR / "tunes" / "M52_StageB_2026-12-29_usuario.msq").read_text(encoding="latin-1")
+        rebuilt_b, _ = build_stage_b_v31_xml(rollback_b)
+        assert rebuilt_b == ship_b, "dist Stage B v3.1 differs from build_stage_b_v31.py(rollback)"
+        diff_errs = check_stage_b_v31_patcher_diff(gen_b, ship_b)
+        assert not diff_errs, f"Stage B v3.1 has non-allow-listed diffs vs patcher Stage B: {diff_errs}"
+        # Mutant: changing a protection constant in Stage B MUST be caught by the allow-list check
+        prot_mut = _replace_const(ship_b, "hardRevLim", "6900.0")
+        mut_errs = check_stage_b_v31_patcher_diff(gen_b, prot_mut)
+        assert any("hardRevLim" in e for e in mut_errs), f"Allow-list failed to catch hardRevLim mutant: {mut_errs}"
 
     # A tune already in hybrid load, with its own switch curve, is refused instead of being relabelled as kPa.
     hybrid = V3_HIST_MSQ.read_text(encoding="latin-1")

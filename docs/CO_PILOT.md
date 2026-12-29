@@ -1,6 +1,12 @@
-# M52 Co-Pilot v2.0 no TunerStudio
+# M52 Co-Pilot v2.4.0 no TunerStudio
 
-Um programa só, dentro do TunerStudio (`tunerstudio/M52-CoPilot.jar`, **v2.0.0**). Ele mede a VE enquanto você dirige usando filtro estatístico Bierman `UDU^T` com kernel Matérn-3/2, barreiras de Schur (`88↔90 kPa`, `50% ITB` e VANOS), regressão robusta Huber e censura Tobit no teto da sonda ODG (`1.10 λ` / `16.17 AFR`), corrige a tabela apenas na RAM da ECU em tempo real e mostra qual é o próximo ponto do mapa que falta. Não abre navegador, não disputa a porta USB e não precisa de Python para rodar no carro.
+Um programa só, dentro do TunerStudio (`tunerstudio/M52-CoPilot.jar`, **v2.4.0**). Ele mede a VE enquanto você dirige usando filtro estatístico Bierman `UDU^T` com kernel Matérn-3/2, barreiras de Schur (`88↔90 kPa`, `50% ITB` e VANOS), regressão robusta Huber e censura Tobit no teto da sonda ODG (`1.10 λ` / `16.17 AFR`), corrige a tabela apenas na RAM da ECU em tempo real e mostra qual é o próximo ponto do mapa que falta. Não abre navegador, não disputa a porta USB e não precisa de Python para rodar no carro.
+
+### Novidades da v2.4.0
+- **Botão real `"Gravar na ECU (Burn)"` (substitui `"Aceitar base"`):** diálogo único de confirmação (células alteradas + avisos). Envia `sendBurnCommand` na EDT somente com motor parado/lenta (`RPM < 1200`, `TPS < 2%`) por `2 s` e `battery >= 10.8 V` (bloqueado em replay); se clicado dirigindo, **enfileira** até a próxima lenta (cancelável por botão ou `ESPAÇO`, expira em `10 min`). Quando `burnPending` ativa e limpa (gravações maiores), marca **`"Gravado"`** e aceita a nova base automaticamente. Com poucas células (`<= 15` em lenta ou `<= ~144` desligado), a ECU grava em um único passe sem levantar a flag: após `3 s` estáveis e saudáveis, o plugin mostra aviso informativo e exibe o botão explícito **`"Usar como nova base"`** (reseta `±8%` só quando você clicar; `Desfazer` continua ativo até lá). Se houver queda, reboot, queda de tensão ou erro, mostra **`"Burn não confirmado, repita."`** sem esse botão. **Nunca faz Burn automático.**
+- **Recuperação pós-queda / pós-reboot:** backup atômico da última VE boa em `~/.m52copilot/ve_good_<fp>.bin` (a cada `<= 2 s`, com data/hora e CRC-32 v2). Após **reboot na mesma sessão**, oferece `"Restaurar N células"` em 1 clique com conferência por leitura. Ao reabrir com backup de **sessão anterior (disco)**, exige motor parado/lenta e confirmação exibindo a data/hora do backup (com opção `"Dispensar backup"`). Gaps `> 1.5 s` **sem reboot** podem rearmar automaticamente (configurável); **após reboot, nunca rearma sozinho**. Logs **`[DROP]` / `[RECONNECT]`** gravados em `~/.m52copilot/copilot_session.log`.
+- **Folha `"Ajustes"` (persistida):** pausa de aprendizado (`98–104 °C`, padrão **`103 °C`** — aprende até `102 °C`), temperatura crítica STOP (`pausa + 2 .. 106 °C`, padrão **`106 °C`**), liberação derivada (`pausa - 3 °C`), CLT mínima (`60–85 °C`, padrão `75 °C`), auto re-arm pós-gap e **`Fluidez`**. *Aviso explícito na tela: a própria ECU reduz o limite de giro progressivamente a partir de `98 °C` (`coolantProtRPM`).*
+- **Display Retina, `Fluidez` e Mac mais leve:** sempre renderiza no `deviceScale` nativo (sem modos `Turbo/Normal/Retina`). **`Fluidez`**: `Economia 8 / Normal 15 (padrão) / Suave 30 fps`, repaint inteligente (`5 fps` sem foco) e slider de resolução até a área útil real + botão **`"Preencher tela"`**.
 
 ![Tela do Co-Pilot no treino, com o carro virtual](img/co_pilot.png)
 
@@ -46,7 +52,7 @@ Deu certo? Pode andar.
 
 - **Quem dirige não opera o notebook.** Ligue o acerto parado e deixe um passageiro olhar a tela.
 - Dirija normalmente e varie giro e carga com calma. Cada segundo de pedal estável conta. A moldura laranja mostra a próxima célula; não é obrigação.
-- Pare o carro para usar **Aceitar base**, **Desfazer** ou mudar ajustes.
+- Pare o carro para usar **Gravar na ECU (Burn)**, **Desfazer** ou mudar ajustes. (Clicar em **Gravar na ECU (Burn)** andando apenas enfileira o Burn até parar/lenta por 2 s; **`ESPAÇO`** cancela.)
 - O VE Analyze Live precisa estar parado: só uma ferramenta pode mexer na VE.
 
 | Na tela | Significado |
@@ -56,7 +62,7 @@ Deu certo? Pode andar.
 | Verde com ponto | Medida e no alvo |
 | Faixa azul na borda da célula | A sonda bateu no limite pobre ali: buraco no mapa |
 | **Em pausa** | O motivo está escrito logo ao lado; volta sozinho |
-| **Aceitar base (n no limite)** | n células pedem mais que 8%. Pare, confira o mapa e aceite para continuar dali |
+| **Gravar na ECU (Burn)** | Botão manual (nunca automático) que envia Burn para a EEPROM quando em lenta/parado (`2 s`, `>= 10.8 V`) e então aceita a nova base. Quando células chegam ao teto de **`±8%`**, o aviso mostra quantas estão no limite: pare, confira o mapa e grave para seguir acertando a partir da nova base |
 
 ## As seis fases
 
@@ -79,10 +85,11 @@ A ordem que ele sugere: fase 1, depois a **VE ainda em kPa** (a virada é medida
 - Para acrescentar combustível basta meio segundo de medida boa (inclusive caminho limitado de enriquecimento Tobit em buracos pobres que batem no teto `1.10 λ` da sonda ODG, sem nunca autorizar retirada nem marcar célula como concluída a partir de leitura saturada). Para retirar, 2 segundos em duas passagens ou 4 seguidos.
 - Em carga alta (Stage A `>= 78 kPa`; Stage B WOT `>= 70%`, mantendo carga parcial `50..66%` separada), na rua, só acrescenta. Retirar exige o **modo pista**.
 - Não grava nada se a VE que a ECU usa não bater com a tabela do TunerStudio.
-- Pausa com água a `100 °C`, tensão fora da faixa, perda de sincronismo, leitura flatline (`1,2–1,8 s`) ou dados interrompidos. Desarma imediatamente em reinício da ECU, alteração externa na VE, queda de comunicação USB `> 1,5 s`, falha de sensor reportada pela ECU (`TPS_FAULT` na FW v3.0; `BARO_FAULT` e `WBO_FAULT` já suportados para FW v3.1+), sonda travada (`<= 0,11 AFR` por `>= 4 s` com motor variando) ou célula presa no limite pobre (`pinned` com rollback automático para `prePinnedSnap` em `<= 8 s` em carga / `<= 15 s` em cruzeiro).
+- Aviso de temperatura a partir de `100 °C`; pausa configurável em **Ajustes** (padrão `103 °C`, libera em `100 °C`; alarme crítico `STOP` em `106 °C`). A própria ECU já reduz o corte progressivamente a partir de `98 °C` via `coolantProtRPM`.
+- Também pausa automaticamente com tensão fora da faixa, perda de sincronismo, leitura flatline (`1,2–1,8 s`) ou dados interrompidos. Desarma imediatamente em reinício da ECU, alteração externa na VE, queda de comunicação USB `> 1,5 s` (com log `[DROP]/[RECONNECT]`), falha de sensor reportada pela ECU (`TPS_FAULT`, `BARO_FAULT` ou `WBO_FAULT`), sonda travada (`<= 0,11 AFR` por `>= 4 s` com motor variando) ou célula presa no limite pobre (`pinned` com rollback automático para `prePinnedSnap` em `<= 8 s` em carga / `<= 15 s` em cruzeiro).
 - Não aprende nada durante aquecimento, pós-partida, aceleração, corte ou troca do VANOS.
 - Ajustes de configuração (fases 1, 2, 3, 5 e 6) só com o motor parado e a chave ligada. Ou entram todos, ou nenhum. **Desfazer** devolve o que havia antes.
-- **Nunca faz Burn.** Quando gostar do mapa, salve o tune e faça Burn parado. Desative Auto-Burn / Burn on Close no TunerStudio; para descartar alterações em RAM, use **Desfazer** antes de fechar.
+- **Burn estritamente manual:** o botão **Gravar na ECU (Burn)** exige confirmação explícita, `battery >= 10.8 V` e `2 s` em lenta/parado (clicando andando, fica em fila cancelável por `ESPAÇO`). Mantenha Auto-Burn / Burn on Close desativados no TunerStudio.
 - Ele não mede detonação e não mexe na ignição.
 
 ## Protocolo de Emergência — Piloto Solo
@@ -90,11 +97,11 @@ A ordem que ele sugere: fase 1, depois a **VE ainda em kPa** (a virada é medida
 Regras obrigatórias ao rodar sem passageiro na BMW E36 (M52B28 ITB):
 
 1. **Desarme imediato com `ESPAÇO`:** a barra de espaço desarma o acerto ao vivo do Co-Pilot instantaneamente em qualquer aba ou janela de ajuste (`Sheet` aberto), sem precisar usar o mouse.
-2. **Burn estritamente manual:** mantenha **Auto-Burn** e **Burn on Close** desativados no TunerStudio (`auto_burn = False`). Nunca faça Burn com o carro em movimento; grave apenas parado, em marcha lenta estável ou KOEO com `freeRAM >= 250 B`.
-3. **Arrefecimento ramificado a `103 °C` (alerta em `100 °C`):**
-   - **`CLT >= 100 °C`:** o Co-Pilot pausa o aprendizado automaticamente. Alivie o acelerador, ligue o aquecedor da cabine no máximo (ventilador no talo) e prepare uma parada segura.
-   - **`CLT >= 103 °C` com recuo seguro imediato:** pare o carro em local seguro; mantenha em lenta por `10–20 s` somente se a temperatura estiver caindo com a ventoinha atuando. Se continuar subindo ou não cair, **desligue o motor imediatamente** e **nunca abra a tampa do reservatório quente**.
-   - **`CLT >= 103 °C` sem recuo imediato (trânsito/rodovia):** alivie a carga (marcha alta, pé leve, aquecedor no máximo), alcance o primeiro recuo seguro e só então desligue — **jamais gire a chave para OFF com o carro em movimento** (na E36 a trava mecânica de direção pode travar o volante, além de perder servo-freio e direção hidráulica).
+2. **Burn estritamente manual:** mantenha **Auto-Burn** e **Burn on Close** desativados no TunerStudio (`auto_burn = False`). Nunca faça Burn com o carro em movimento; grave apenas parado, em marcha lenta estável ou KOEO (confira `freeRAM >= 250 B` no próprio TunerStudio; o plugin não monitora `freeRAM`).
+3. **Arrefecimento ramificado (aviso em `100 °C`, pausa em `103 °C`, alarme crítico `STOP` em `106 °C`):**
+   - **`CLT >= 100 °C`:** aviso imediato na tela. Alivie o acelerador e fique atento (a própria ECU já reduz o corte a partir de `98 °C` via `coolantProtRPM`).
+   - **`CLT >= 103 °C` (padrão de pausa do Co-Pilot, configurável em **Ajustes**):** o aprendizado pausa automaticamente. Ligue o aquecedor da cabine no máximo (ventilador no talo) e prepare uma parada segura; mantenha em lenta por `10–20 s` somente se estiver caindo com a ventoinha atuando, caso contrário desligue o motor (**nunca abra a tampa do reservatório quente**).
+   - **`CLT >= 106 °C` (`STOP` crítico):** alivie a carga, alcance o primeiro recuo seguro e desligue o motor imediatamente — **jamais gire a chave para OFF com o carro em movimento** (na E36 a trava mecânica de direção pode travar o volante, além de perder servo-freio e direção hidráulica).
 4. **Reversão segura (`Desfazer` / `Ctrl+Z` ou recarga do mapa base):** só execute reversões de mapa ou recarga de `.msq` com o carro completamente parado (preferencialmente com motor desligado em `0 RPM` / KOEO).
 
 ## Usar logs já gravados e CLI Offline (Opção A)

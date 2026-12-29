@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="ISO-8859-1"?>
+<msq xmlns="http://www.msefi.com/:msq">
+<bibliography author="M52B28 ITB Stage B v3.1" tuneComment="Stage B v3.1 Parte 4 - Transientes AE e DFCO" writeDate="Tue Dec 29 2026"/>
+<versionInfo fileFormat="5.0" firmwareInfo="Speeduino+2025.01.7+M52v3.1-LTPS-AVR" nPages="15" signature="speeduino 202501"/>
+<page number="0" size="128">
+  <constant digits="0" name="aeTime" units="ms">120.0</constant>
+  <constant digits="1" name="dfcoDelay" units="S">0.5</constant>
+</page>
+<page number="3" size="128">
+  <constant cols="1" digits="0" name="taeRates" rows="4" units="%">
+         6.0
+         75.0
+         110.0
+         125.0
+      </constant>
+</page>
+<page number="8" size="192">
+  <constant name="dfcoTaperEnable">"On"</constant>
+  <constant digits="1" name="dfcoTaperTime" units="S">0.5</constant>
+  <constant digits="0" name="dfcoTaperFuel" units="%">0.0</constant>
+  <constant digits="0" name="dfcoTaperAdvance" units="deg">0.0</constant>
+</page>
+</msq>
