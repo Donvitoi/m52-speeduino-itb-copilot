@@ -83,22 +83,64 @@ final class Cockpit extends JComponent {
     private TsEcu ecu;
     private LogFile file;
     private String error = "", note = "", open = "", over = "", pressed = "", spoken = "", dragSlider = "";
+    /** Precomputed header KPIs & button strings/colors built once per snapshot (RPM rounded to 10 in header only). */
+    private static final class HeaderModel {
+        final String tag, btnTitle, btnSub;
+        final Color tagCol, btnFill, btnEdge, btnTitleCol, btnSubCol;
+        final String[] vals;
+        final Color[] cols;
+        final int hash;
+
+        HeaderModel(String tag, Color tagCol, String[] vals, Color[] cols,
+                    String btnTitle, String btnSub, Color btnFill, Color btnEdge, Color btnTitleCol, Color btnSubCol) {
+            this.tag = tag;
+            this.tagCol = tagCol;
+            this.vals = vals;
+            this.cols = cols;
+            this.btnTitle = btnTitle;
+            this.btnSub = btnSub;
+            this.btnFill = btnFill;
+            this.btnEdge = btnEdge;
+            this.btnTitleCol = btnTitleCol;
+            this.btnSubCol = btnSubCol;
+            int h = tag.hashCode() * 31 + tagCol.getRGB();
+            h = h * 31 + btnTitle.hashCode();
+            h = h * 31 + btnSub.hashCode();
+            h = h * 31 + btnFill.getRGB();
+            h = h * 31 + btnEdge.getRGB();
+            for (int i = 0; i < vals.length; i++) {
+                h = h * 31 + vals[i].hashCode();
+                h = h * 31 + (cols[i] == null ? 0 : cols[i].getRGB());
+            }
+            this.hash = h;
+        }
+    }
+
     private Ink ink = Ink.NIGHT;
     private final Settings settings = new Settings();
     private Settings draftSettings;
     private double s = 1, uiScale = 1.0, scroll, scrollMax, cost, fps = 15, detectedDeviceScale = 1.0;
     private int phase = -1, mode, voiceLevel;
     private int prefW = 1180, prefH = 740, dragResW = 1180, dragResH = 740;
-    private boolean briefed, displayOpen, settingsOpen, dirty = true;
-    private Session.View lastPaintedView;
+    private boolean briefed, displayOpen, settingsOpen, dirty = true, wasMinimized;
+    private Session.View lastHeaderView;
+    private Ink lastHeaderInk;
+    private boolean lastHeaderHot;
+    private HeaderModel cachedHeader;
+    private long lastVisualSig = Long.MIN_VALUE;
+    private long lastPaintWallMs;
+    volatile int repaints, skippedRepaints;
+    java.util.function.BooleanSupplier minimizedProbe;
     private boolean noteWasActive;
     private Sheet sheet;
     private Point mouse = new Point(-99, -99);
     private int lastHoverCell = -1, lastTipX = -99, lastTipY = -99;
     private Rectangle2D scaleTrack, resTrack, dragTrack;
     private BufferedImage gridCache, goalsCache;
-    private long gridSig = Long.MIN_VALUE, goalsSig = Long.MIN_VALUE;
-    private int cacheW, cacheH, gCacheW, gCacheH, gridBuilds;
+    private long gridImmSig = Long.MIN_VALUE, gridTintSig = Long.MIN_VALUE, goalsSig = Long.MIN_VALUE;
+    private long lastGridBuildMs;
+    private int cacheW, cacheH, gCacheW, gCacheH;
+    volatile int gridBuilds;
     private final List<String[]> cachedGoalHits = new ArrayList<>();
     private final List<Rectangle2D> cachedGoalRects = new ArrayList<>();
     private final List<Runnable> cachedGoalRuns = new ArrayList<>();
@@ -217,7 +259,10 @@ final class Cockpit extends JComponent {
         live = session;
         ecu = connection;
         error = "";
-        if (live != null) live.applySettings(settings);
+        if (live != null) {
+            live.applySettings(settings);
+            live.perfProvider = this::perfSnapshot;
+        }
         speakFor(live);
         dirty = true;
         repaint();
@@ -245,7 +290,10 @@ final class Cockpit extends JComponent {
         other = q;
         file = log;
         phase = -1;
-        if (q != null) q.applySettings(settings);
+        if (q != null) {
+            q.applySettings(settings);
+            q.perfProvider = this::perfSnapshot;
+        }
         speakFor(q);
         q.start();
         dirty = true;
@@ -297,6 +345,38 @@ final class Cockpit extends JComponent {
 
     int gridBuilds() { return gridBuilds; }
 
+    int repaints() { return repaints; }
+
+    int skippedRepaints() { return skippedRepaints; }
+
+    Session.PerfSnapshot perfSnapshot() {
+        return new Session.PerfSnapshot(fps, cost, repaints, skippedRepaints, gridBuilds);
+    }
+
+    static boolean shouldRepaint(long sig, long lastSig, boolean dirty, boolean animating, boolean noteChanged, long nowMs, long lastPaintMs) {
+        return dirty || sig != lastSig || animating || noteChanged || (nowMs - lastPaintMs >= 1000L);
+    }
+
+    boolean isMinimized() {
+        if (minimizedProbe != null) return minimizedProbe.getAsBoolean();
+        Window w = SwingUtilities.getWindowAncestor(this);
+        while (w != null) {
+            if (w instanceof java.awt.Frame && (((java.awt.Frame) w).getExtendedState() & java.awt.Frame.ICONIFIED) != 0) {
+                return true;
+            }
+            w = w.getOwner();
+        }
+        return false;
+    }
+
+    private void invalidateCaches() {
+        gridImmSig = Long.MIN_VALUE;
+        gridTintSig = Long.MIN_VALUE;
+        goalsSig = Long.MIN_VALUE;
+        lastHeaderView = null;
+        dirty = true;
+    }
+
     static int[] maxWindowDims(Rectangle usable) {
         if (usable == null) return new int[] {RES_DEFAULT_MAX_W, RES_DEFAULT_MAX_H};
         return new int[] {Math.max(RES_MIN_W, usable.width), Math.max(RES_MIN_H, usable.height)};
@@ -344,8 +424,7 @@ final class Cockpit extends JComponent {
         double clamped = Math.rint(Math.max(SCALE_MIN, Math.min(SCALE_MAX, next)) * 20.0) / 20.0;
         if (Math.abs(clamped - uiScale) > 1e-6) {
             uiScale = clamped;
-            gridSig = Long.MIN_VALUE;
-            dirty = true;
+            invalidateCaches();
             repaint();
         }
         if (save) saveUiPrefs();
@@ -359,8 +438,7 @@ final class Cockpit extends JComponent {
         prefW = dragResW = cw;
         prefH = dragResH = ch;
         setPreferredSize(new Dimension(cw, ch));
-        gridSig = Long.MIN_VALUE;
-        dirty = true;
+        invalidateCaches();
         Window win = SwingUtilities.getWindowAncestor(this);
         if (win != null) {
             Insets ins = win.getInsets();
@@ -477,6 +555,7 @@ final class Cockpit extends JComponent {
             lastHoverCell = -1;
             lastTipX = p.x;
             lastTipY = p.y;
+            dirty = true;
             repaint();
             return;
         }
@@ -493,6 +572,7 @@ final class Cockpit extends JComponent {
                     lastHoverCell = cell;
                     lastTipX = p.x;
                     lastTipY = p.y;
+                    dirty = true;
                     repaint();
                 }
             }
@@ -501,6 +581,7 @@ final class Cockpit extends JComponent {
             if (h != null && !h.tip.isEmpty() && Math.abs(p.x - lastTipX) + Math.abs(p.y - lastTipY) >= 12) {
                 lastTipX = p.x;
                 lastTipY = p.y;
+                dirty = true;
                 repaint();
             }
         }
@@ -516,16 +597,189 @@ final class Cockpit extends JComponent {
         if (q != null) q.voice = t -> { if (voice != null && voiceLevel > 0) voice.say(t); };
     }
 
+    private HeaderModel headerModel(Session.View v) {
+        boolean hot = over.equals("acerto");
+        if (cachedHeader != null && v == lastHeaderView && ink == lastHeaderInk && hot == lastHeaderHot) {
+            return cachedHeader;
+        }
+        String tag = v.kind == Session.Kind.LIVE ? !v.connected ? "sem conexão" : v.replay ? "log em reprodução?" : "ao vivo" : v.kind == Session.Kind.PRACTICE ? "treino: carro virtual" : v.source.toLowerCase();
+        Color tagCol = v.kind == Session.Kind.PRACTICE ? ink.rich : v.kind == Session.Kind.LOG ? ink.lean : v.replay ? ink.warn : v.connected ? ink.good : ink.soft;
+        Frame f = v.connected ? v.frame : null;
+        String[] value = {"–", "–", "–", "–", "–", "–", "–"};
+        Color[] c = new Color[7];
+        if (f != null) {
+            double l = f.afr / v.stoich, t = f.target / v.stoich, e = l / t - 1;
+            long rpm10 = Math.round(f.rpm / 10.0) * 10L;
+            value = new String[] {
+                    Coach.rpm(rpm10),
+                    String.valueOf(Math.round(f.load)),
+                    String.format(Tuner.BR, "%.0f%%", v.pedal.linear(f.tps)),
+                    String.format(Tuner.BR, "%.2f", l),
+                    String.format(Tuner.BR, "%.2f", t),
+                    Math.round(f.clt) + "°",
+                    Math.round(f.ego) + "%"
+            };
+            if (f.running() && !f.dfco && !f.overrun()) c[3] = Math.abs(e) <= .03 ? ink.good : e > 0 ? ink.lean : ink.rich;
+            c[5] = f.clt >= settings.pauseTemp ? ink.stop : (f.clt >= 100 || f.clt >= settings.releaseTemp()) ? ink.warn : null;
+        }
+        Color fill = v.live ? ink.accent : ink.panel;
+        Color btnFill = hot ? Ink.mix(fill, ink.text, .08) : fill;
+        Color btnEdge = v.armed && !v.live ? ink.warn : ink.accent;
+        String btnTitle = v.live ? "ACERTANDO" : v.armed ? "EM PAUSA" : "LIGAR ACERTO";
+        Color btnTitleCol = v.live ? ink.onAccent : v.armed ? ink.warn : ink.accent;
+        String btnSub = v.live ? "toque para desligar"
+                : v.armed && !v.hold.isEmpty() ? (v.hold.startsWith("Conferindo a tabela: varie") ? "Conferindo VE " + v.proveHave + "/" + v.proveNeed : v.hold)
+                : v.armed ? "toque para desligar" : "corrige a VE em RAM";
+        Color btnSubCol = v.live ? ink.onAccent : v.armed && !v.hold.isEmpty() ? ink.warn : ink.soft;
+        cachedHeader = new HeaderModel(tag, tagCol, value, c, btnTitle, btnSub, btnFill, btnEdge, btnTitleCol, btnSubCol);
+        lastHeaderView = v;
+        lastHeaderInk = ink;
+        lastHeaderHot = hot;
+        return cachedHeader;
+    }
+
+    long currentVisualSignature() {
+        Session q = session();
+        Session.View v = q == null ? null : q.view;
+        if (v == null) return error.hashCode() * 31L + (ink == Ink.NIGHT ? 1 : 2);
+        int p = phase < 0 ? v.phase : phase;
+        return visualSignature(q, v, p, headerModel(v));
+    }
+
+    private long visualSignature(Session q, Session.View v, int p, HeaderModel hm) {
+        long h = 0xcbf29ce484222325L;
+        // Layout & UI state
+        h = (h ^ System.identityHashCode(q)) * 0x100000001b3L;
+        h = (h ^ getWidth()) * 0x100000001b3L;
+        h = (h ^ getHeight()) * 0x100000001b3L;
+        h = (h ^ (int) Math.round(uiScale * 100)) * 0x100000001b3L;
+        h = (h ^ (ink == Ink.NIGHT ? 1 : 2)) * 0x100000001b3L;
+        h = (h ^ mode) * 0x100000001b3L;
+        h = (h ^ p) * 0x100000001b3L;
+        h = (h ^ phase) * 0x100000001b3L;
+        h = (h ^ open.hashCode()) * 0x100000001b3L;
+        h = (h ^ over.hashCode()) * 0x100000001b3L;
+        h = (h ^ pressed.hashCode()) * 0x100000001b3L;
+        h = (h ^ ((displayOpen ? 1 : 0) | (settingsOpen ? 2 : 0) | (sheet != null ? 4 : 0))) * 0x100000001b3L;
+        h = (h ^ System.identityHashCode(sheet)) * 0x100000001b3L;
+        h = (h ^ (int) Math.round(scroll)) * 0x100000001b3L;
+        h = (h ^ dragSlider.hashCode()) * 0x100000001b3L;
+        if (System.currentTimeMillis() < noteUntil) h = (h ^ note.hashCode()) * 0x100000001b3L;
+        if (settingsOpen && draftSettings != null) {
+            h = (h ^ draftSettings.summary().hashCode()) * 0x100000001b3L;
+        }
+        // Session & safety flags (EXACT, never quantized!)
+        int flags = (v.armed ? 1 : 0) | (v.live ? 2 : 0) | (v.verified ? 4 : 0) | (v.proven ? 8 : 0)
+                | (v.connected ? 16 : 0) | (v.replay ? 32 : 0) | (v.learning ? 64 : 0)
+                | (v.thermalPaused ? 128 : 0) | (v.rearmPending ? 256 : 0)
+                | (v.itb ? 512 : 0) | (v.track ? 1024 : 0) | (v.finished ? 2048 : 0)
+                | (v.revert ? 4096 : 0) | (v.canBurn ? 8192 : 0) | (v.canAcceptNewBase ? 16384 : 0)
+                | (v.restoreFromDisk ? 32768 : 0);
+        h = (h ^ flags) * 0x100000001b3L;
+        h = (h ^ v.kind.ordinal()) * 0x100000001b3L;
+        h = (h ^ v.source.hashCode()) * 0x100000001b3L;
+        h = (h ^ v.caps.token.hashCode()) * 0x100000001b3L;
+        h = (h ^ v.hold.hashCode()) * 0x100000001b3L;
+        h = (h ^ v.reason.hashCode()) * 0x100000001b3L;
+        h = (h ^ v.burnState.ordinal()) * 0x100000001b3L;
+        h = (h ^ v.burnMessage.hashCode()) * 0x100000001b3L;
+        h = (h ^ v.restoreDiffCount) * 0x100000001b3L;
+        h = (h ^ v.restoreSavedAtMs) * 0x100000001b3L;
+        h = (h ^ v.regionFocus) * 0x100000001b3L;
+        h = (h ^ v.edited) * 0x100000001b3L;
+        h = (h ^ v.limit) * 0x100000001b3L;
+        h = (h ^ v.spike) * 0x100000001b3L;
+        h = (h ^ v.next) * 0x100000001b3L;
+        h = (h ^ v.proveHave) * 0x100000001b3L;
+        h = (h ^ v.proveNeed) * 0x100000001b3L;
+        h = (h ^ v.writes) * 0x100000001b3L;
+        h = (h ^ v.reboots) * 0x100000001b3L;
+        h = (h ^ Math.round(v.steady * 100)) * 0x100000001b3L;
+        h = (h ^ Math.round(v.played * 100)) * 0x100000001b3L;
+        // Settings
+        Settings st = v.settings != null ? v.settings : settings;
+        h = (h ^ st.pauseTemp) * 0x100000001b3L;
+        h = (h ^ st.criticalTemp) * 0x100000001b3L;
+        h = (h ^ st.minClt) * 0x100000001b3L;
+        h = (h ^ (st.autoRearmGap ? 1 : 0)) * 0x100000001b3L;
+        h = (h ^ st.fluency) * 0x100000001b3L;
+        // Header model (exact rendered strings & colors)
+        h = (h ^ hm.hash) * 0x100000001b3L;
+        // Coach fields
+        Coach c = Coach.of(v, p);
+        h = (h ^ c.tone) * 0x100000001b3L;
+        h = (h ^ c.cell) * 0x100000001b3L;
+        h = (h ^ c.head.hashCode()) * 0x100000001b3L;
+        h = (h ^ c.sub.hashCode()) * 0x100000001b3L;
+        h = (h ^ Math.round(c.part * 100)) * 0x100000001b3L;
+        // Events (size + last 2 entries exact)
+        int en = v.events == null ? 0 : v.events.size();
+        h = (h ^ en) * 0x100000001b3L;
+        for (int i = Math.max(0, en - 2); i < en; i++) {
+            Tuner.Event ev = v.events.get(i);
+            h = (h ^ ev.level.ordinal()) * 0x100000001b3L;
+            h = (h ^ ev.text.hashCode()) * 0x100000001b3L;
+            h = (h ^ Double.doubleToLongBits(ev.t)) * 0x100000001b3L;
+        }
+        // Lambda bar & map dot/trail quantized to 2 px
+        Frame f = v.frame;
+        if (f != null && v.connected) {
+            h = (h ^ (f.dfco ? 1 : 0)) * 0x100000001b3L;
+            h = (h ^ (f.overrun() ? 1 : 0)) * 0x100000001b3L;
+            h = (h ^ Math.round(f.afr / v.stoich * 100)) * 0x100000001b3L;
+            h = (h ^ Math.round(f.target / v.stoich * 100)) * 0x100000001b3L;
+            if (f.running() && v.rpm != null && v.load != null && getWidth() > 0 && getHeight() > 0) {
+                double w = getWidth(), hh = getHeight();
+                double autoS = Math.max(.62, Math.min(1.35, Math.min(w / 1180.0, hh / 740.0)));
+                double ls = Math.max(.58, Math.min(1.60, autoS * uiScale));
+                double m = 12 * ls, side = Math.min(w * .42, Math.max(250 * ls, Math.min(430 * ls, w * .335)));
+                boolean showFocus = v.kind != Session.Kind.LOG;
+                double gw = Math.max(60, Math.max(300 * ls, w - 2 * m - side - 10 * ls) - 50 * ls);
+                double body = Math.max(180 * ls, hh - (m + 108 * ls) - 36 * ls - 2 * m);
+                double gh = Math.max(60, body - (showFocus ? 108 : 86) * ls);
+                double cw = gw / v.rpm.length, ch = gh / v.load.length;
+                int dx = (int) Math.floor((index(v.rpm, f.rpm) + .5) * cw / 2.0);
+                int dy = (int) Math.floor((v.load.length - .5 - index(v.load, f.load)) * ch / 2.0);
+                h = (h ^ dx) * 0x100000001b3L;
+                h = (h ^ dy) * 0x100000001b3L;
+                for (int i = 0; i < v.trail.length; i++) {
+                    int ax = (int) Math.floor((index(v.rpm, v.trail[i][0]) + .5) * cw / 2.0);
+                    int ay = (int) Math.floor((v.load.length - .5 - index(v.load, v.trail[i][1])) * ch / 2.0);
+                    h = (h ^ ((ax << 16) ^ (ay & 0xffff))) * 0x100000001b3L;
+                }
+            }
+        }
+        // Grid & goals hashes (immediate + tint)
+        h = (h ^ gridImmediateSignature(v, Math.max(16, getWidth()), Math.max(16, getHeight()), detectedDeviceScale)) * 0x100000001b3L;
+        h = (h ^ gridTintSignature(v)) * 0x100000001b3L;
+        h = (h ^ goalsSignature(q, v, p, Math.max(16, getWidth()), Math.max(16, getHeight()), detectedDeviceScale)) * 0x100000001b3L;
+        if (lastHoverCell >= 0) h = (h ^ lastHoverCell) * 0x100000001b3L;
+        return h;
+    }
+
     private void tick() {
         if (!isShowing()) return;
+        tickBody();
+    }
+
+    /** Package-private test hook for deterministic headless verification of tick/signature/minimized logic. */
+    void tickForTest() {
+        tickBody();
+    }
+
+    private void tickBody() {
         Session q = session();
         Session.View v = q == null ? null : q.view;
         long t = System.currentTimeMillis();
+        boolean minimized = isMinimized();
         boolean active = windowActive();
-        int targetDelay = active ? settings.targetDelayMs() : Settings.UNFOCUSED_DELAY_MS;
+        int targetDelay = minimized
+                ? Settings.MINIMIZED_DELAY_MS
+                : !dragSlider.isEmpty()
+                ? Math.min(settings.targetDelayMs(), 33)
+                : active ? settings.targetDelayMs() : Settings.UNFOCUSED_DELAY_MS;
         if (timer.getDelay() != targetDelay) timer.setDelay(targetDelay);
 
-        boolean newSnapshot = v != lastPaintedView;
         boolean flashActive = false;
         boolean animating = !dragSlider.isEmpty();
         if (v != null) {
@@ -542,6 +796,7 @@ final class Cockpit extends JComponent {
             }
             if (flashActive) animating = true;
             if (v.kind == Session.Kind.LOG && !v.finished) animating = true;
+            // Always run voice-guide logic even while minimized!
             if (voiceLevel == 2 && v.kind != Session.Kind.LOG) {
                 Coach c = Coach.of(v, phase < 0 ? v.phase : phase);
                 if (!c.head.equals(spoken)) {
@@ -553,19 +808,37 @@ final class Cockpit extends JComponent {
                 }
             }
         }
+        if (minimized) {
+            wasMinimized = true;
+            skippedRepaints++;
+            return;
+        }
+        if (wasMinimized) {
+            wasMinimized = false;
+            dirty = true;
+        }
         boolean noteActive = t < noteUntil;
         boolean noteChanged = noteActive != noteWasActive;
         noteWasActive = noteActive;
-        // Smart repaint: only redraw on new snapshot, active animation, note expiry, or explicit input (never spin idle).
-        if (dirty || newSnapshot || animating || noteChanged) {
+        long sig = v == null ? (error.hashCode() * 31L + (ink == Ink.NIGHT ? 1 : 2)) : visualSignature(q, v, phase < 0 ? v.phase : phase, headerModel(v));
+        if (shouldRepaint(sig, lastVisualSig, dirty, animating, noteChanged, t, lastPaintWallMs)) {
             dirty = false;
+            lastVisualSig = sig;
+            repaints++;
             repaint();
+        } else {
+            skippedRepaints++;
         }
     }
 
     // ---------------------------------------------------------------- painting
 
     @Override protected void paintComponent(Graphics g0) {
+        if (isMinimized()) {
+            skippedRepaints++;
+            return;
+        }
+        lastPaintWallMs = System.currentTimeMillis();
         Graphics2D g = (Graphics2D) g0.create();
         long begun = System.nanoTime();
         try {
@@ -603,13 +876,15 @@ final class Cockpit extends JComponent {
         g.fillRect(0, 0, (int) w, (int) h);
         Session q = session();
         Session.View v = q == null ? null : q.view;
-        lastPaintedView = v;
         double m = 12 * s;
-        if (v == null) blank(g, w, h);
-        else {
+        if (v == null) {
+            blank(g, w, h);
+            lastVisualSig = error.hashCode() * 31L + (ink == Ink.NIGHT ? 1 : 2);
+        } else {
             int p = phase < 0 ? v.phase : phase;
             q.focus = p;
-            header(g, q, v, m, m, w - 2 * m, 50 * s);
+            HeaderModel hm = headerModel(v);
+            header(g, q, v, hm, m, m, w - 2 * m, 50 * s);
             double y = m + 58 * s, foot = 36 * s;
             double side = Math.min(w * .42, Math.max(250 * s, Math.min(430 * s, w * .335)));
             rail(g, q, v, p, m, y, w - 2 * m, 40 * s);
@@ -654,42 +929,26 @@ final class Cockpit extends JComponent {
         }
     }
 
-    private void header(Graphics2D g, Session q, Session.View v, double x, double y, double w, double h) {
+    private void header(Graphics2D g, Session q, Session.View v, HeaderModel hm, double x, double y, double w, double h) {
         stripes(g, x, y + 8 * s, 22 * s);
         double leftW = Math.min(196 * s, w * .22);
         double a = x + 34 * s;
         ink.put(g, "M52 Co-Pilot", a, y + 25 * s, Math.max(60, leftW - 36 * s), 0, ink.head(20), ink.text);
-        String tag = v.kind == Session.Kind.LIVE ? !v.connected ? "sem conexão" : v.replay ? "log em reprodução?" : "ao vivo" : v.kind == Session.Kind.PRACTICE ? "treino: carro virtual" : v.source.toLowerCase();
-        ink.put(g, tag, a, y + 41 * s, Math.max(60, leftW - 36 * s), 0, ink.text(11, true), v.kind == Session.Kind.PRACTICE ? ink.rich : v.kind == Session.Kind.LOG ? ink.lean : v.replay ? ink.warn : v.connected ? ink.good : ink.soft);
+        ink.put(g, hm.tag, a, y + 41 * s, Math.max(60, leftW - 36 * s), 0, ink.text(11, true), hm.tagCol);
         double right = v.kind == Session.Kind.LOG ? 0 : Math.min(208 * s, w * .25);
-        Frame f = v.connected ? v.frame : null;
         String[] label = {"RPM", v.itb ? "carga ITB" : "MAP kPa", "pedal", "λ", "alvo λ", "água", "correção"};
-        String[] value = new String[7];
-        for (int i = 0; i < 7; i++) value[i] = "–";
-        Color[] c = new Color[7];
-        if (f != null) {
-            double l = f.afr / v.stoich, t = f.target / v.stoich, e = l / t - 1;
-            value = new String[] {Coach.rpm(f.rpm), String.valueOf(Math.round(f.load)), String.format(Tuner.BR, "%.0f%%", v.pedal.linear(f.tps)), String.format(Tuner.BR, "%.2f", l), String.format(Tuner.BR, "%.2f", t), Math.round(f.clt) + "°", Math.round(f.ego) + "%"};
-            if (f.running() && !f.dfco && !f.overrun()) c[3] = Math.abs(e) <= .03 ? ink.good : e > 0 ? ink.lean : ink.rich;
-            c[5] = f.clt >= settings.pauseTemp ? ink.stop : (f.clt >= 100 || f.clt >= settings.releaseTemp()) ? ink.warn : null;
-        }
         double from = x + leftW, step = Math.max(28, (w - leftW - right) / 7);
         Font valFont = ink.head(Math.min(23, Math.max(13, (step / s) * .38)));
         for (int i = 0; i < 7; i++) {
             double cx = from + step * (i + .5);
-            ink.put(g, value[i], cx, y + 27 * s, step - 4, .5, valFont, c[i] == null ? ink.text : c[i]);
+            ink.put(g, hm.vals[i], cx, y + 27 * s, step - 4, .5, valFont, hm.cols[i] == null ? ink.text : hm.cols[i]);
             ink.put(g, label[i], cx, y + 42 * s, step - 2, .5, ink.text(10.5, false), ink.soft);
         }
         if (right == 0) return;
         double bw = Math.max(110, right - 12 * s), bx = x + w - bw;
-        boolean hot = over.equals("acerto");
-        Color fill = v.live ? ink.accent : ink.panel, edge = v.armed && !v.live ? ink.warn : ink.accent;
-        ink.box(g, bx, y + 2 * s, bw, h - 6 * s, 10, hot ? Ink.mix(fill, ink.text, .08) : fill, edge, 2);
-        ink.put(g, v.live ? "ACERTANDO" : v.armed ? "EM PAUSA" : "LIGAR ACERTO", bx + bw / 2, y + 23 * s, bw - 14 * s, .5, ink.head(Math.min(17, bw / s * .10)), v.live ? ink.onAccent : v.armed ? ink.warn : ink.accent);
-        String sub = v.live ? "toque para desligar"
-                : v.armed && !v.hold.isEmpty() ? (v.hold.startsWith("Conferindo a tabela: varie") ? "Conferindo VE " + v.proveHave + "/" + v.proveNeed : v.hold)
-                : v.armed ? "toque para desligar" : "corrige a VE em RAM";
-        ink.put(g, sub, bx + bw / 2, y + 38 * s, bw - 10 * s, .5, ink.text(10.5, false), v.live ? ink.onAccent : v.armed && !v.hold.isEmpty() ? ink.warn : ink.soft);
+        ink.box(g, bx, y + 2 * s, bw, h - 6 * s, 10, hm.btnFill, hm.btnEdge, 2);
+        ink.put(g, hm.btnTitle, bx + bw / 2, y + 23 * s, bw - 14 * s, .5, ink.head(Math.min(17, bw / s * .10)), hm.btnTitleCol);
+        ink.put(g, hm.btnSub, bx + bw / 2, y + 38 * s, bw - 10 * s, .5, ink.text(10.5, false), hm.btnSubCol);
         hit("acerto", bx, y + 2 * s, bw, h - 6 * s, () -> toggle(q, v), "");
     }
 
@@ -879,15 +1138,19 @@ final class Cockpit extends JComponent {
         hit("mapa", left, top, gw, gh, null, "");
     }
 
-    /** Renders the 16x16 VE grid and axis labels into a cached offscreen image at native deviceScale. */
+    /** Renders the 16x16 VE grid and axis labels into a cached offscreen image at native deviceScale (tint-only <= 2x/s). */
     private void drawCachedGrid(Graphics2D g, Session.View v, double ox, double oy, double left, double top, double gw, double gh, int c, int n, double cw, double ch) {
         double logicalW = Math.max(40, (left - ox) + gw + 8 * s);
         double logicalH = Math.max(40, (top - oy) + gh + 18 * s);
         double bufScale = nativeScale(g);
         int bw = Math.max(16, (int) Math.ceil(logicalW * bufScale));
         int bh = Math.max(16, (int) Math.ceil(logicalH * bufScale));
-        long sig = gridSignature(v, bw, bh, bufScale);
-        if (gridCache == null || cacheW != bw || cacheH != bh || sig != gridSig) {
+        long immSig = gridImmediateSignature(v, bw, bh, bufScale);
+        long tintSig = gridTintSignature(v);
+        long nowMs = System.currentTimeMillis();
+        boolean mustRebuild = gridCache == null || cacheW != bw || cacheH != bh || immSig != gridImmSig;
+        boolean tintRebuild = !mustRebuild && tintSig != gridTintSig && (nowMs - lastGridBuildMs >= 500L);
+        if (mustRebuild || tintRebuild) {
             if (gridCache == null || cacheW != bw || cacheH != bh) {
                 gridCache = new BufferedImage(bw, bh, BufferedImage.TYPE_INT_RGB);
                 cacheW = bw;
@@ -941,13 +1204,16 @@ final class Cockpit extends JComponent {
             } finally {
                 cg.dispose();
             }
-            gridSig = sig;
+            gridImmSig = immSig;
+            gridTintSig = tintSig;
+            lastGridBuildMs = nowMs;
             gridBuilds++;
         }
         g.drawImage(gridCache, (int) Math.round(ox), (int) Math.round(oy), (int) Math.round(logicalW), (int) Math.round(logicalH), null);
     }
 
-    private long gridSignature(Session.View v, int bw, int bh, double bufScale) {
+    /** Structural/value signature: always rebuilds gridCache immediately (VE value, settled, mode, theme, size, focus). */
+    private long gridImmediateSignature(Session.View v, int bw, int bh, double bufScale) {
         long h = 0xcbf29ce484222325L;
         h = (h ^ bw) * 0x100000001b3L;
         h = (h ^ bh) * 0x100000001b3L;
@@ -962,20 +1228,29 @@ final class Cockpit extends JComponent {
         for (double r : v.rpm) h = (h ^ (int) Math.round(r * 10)) * 0x100000001b3L;
         for (double l : v.load) h = (h ^ (int) Math.round(l * 10)) * 0x100000001b3L;
         for (int k = 0; k < v.now.length; k++) {
-            int needQ = Math.max(0, Math.min(1023, (int) Math.round(v.need[k] * 100) + 512));
-            int sdQ = Math.min(15, (int) Math.round(v.sd[k] * 50));
             int packed = ((int) Math.round(v.now[k]) & 0x1ff)
-                    | (needQ << 9)
-                    | ((v.settled[k] ? 1 : 0) << 19)
-                    | ((v.lean[k] > .5 ? 1 : 0) << 20)
-                    | (((v.region[k] + 2) & 7) << 21)
-                    | ((v.seconds[k] >= .15 ? 1 : 0) << 24)
-                    | (sdQ << 25);
+                    | ((v.settled[k] ? 1 : 0) << 9)
+                    | ((v.lean[k] > .5 ? 1 : 0) << 10)
+                    | (((v.region[k] + 2) & 7) << 11)
+                    | ((v.seconds[k] >= .15 ? 1 : 0) << 14);
             h = (h ^ packed) * 0x100000001b3L;
-            if (mode == 2) {
+            if (mode == 1) {
+                h = (h ^ (int) Math.round(v.need[k] * 100)) * 0x100000001b3L;
+            } else if (mode == 2) {
                 h = (h ^ (int) Math.round(v.base[k] * 10)) * 0x100000001b3L;
                 h = (h ^ (int) Math.round((v.kind == Session.Kind.LOG ? v.wanted[k] : v.now[k]) * 10)) * 0x100000001b3L;
             }
+        }
+        return h;
+    }
+
+    /** Tint-only signature (color shading in VE mode): rate-limited to at most 2 rebuilds/s. */
+    private long gridTintSignature(Session.View v) {
+        long h = 0xcbf29ce484222325L;
+        for (int k = 0; k < v.now.length; k++) {
+            int needQ = Math.max(0, Math.min(1023, (int) Math.round(v.need[k] * 100) + 512));
+            int sdQ = Math.min(15, (int) Math.round(v.sd[k] * 50));
+            h = (h ^ (needQ | (sdQ << 10))) * 0x100000001b3L;
         }
         return h;
     }
@@ -1196,7 +1471,7 @@ final class Cockpit extends JComponent {
         r -= width(g, temaLbl, tight);
         button(g, "tema", temaLbl, r, y, h, 0, () -> {
             ink = ink == Ink.NIGHT ? Ink.DAY : Ink.NIGHT;
-            gridSig = Long.MIN_VALUE;
+            invalidateCaches();
             saveUiPrefs();
         }, "Alternar tema claro/escuro", tight);
         String vozLbl = compact ? VOICES_SHORT[voiceLevel] : VOICES[voiceLevel];

@@ -22,9 +22,10 @@ final class Settings {
     static final int FLUENCY_ECO = 0, FLUENCY_NORMAL = 1, FLUENCY_SMOOTH = 2;
     static final int[] FLUENCY_FPS = {8, 15, 30};
     static final int[] FLUENCY_DELAY_MS = {125, 67, 33};
-    static final String[] FLUENCY_LABELS = {"Economia 8 fps", "Normal 15 fps", "Suave 30 fps"};
+    static final String[] FLUENCY_LABELS = {"Economia 8 fps (carro)", "Normal 15 fps", "Suave 30 fps"};
     static final String[] FLUENCY_SHORT = {"8 fps", "15 fps", "30 fps"};
     static final int UNFOCUSED_DELAY_MS = 200;  // 5 fps when window is inactive/unfocused
+    static final int MINIMIZED_DELAY_MS = 500;  // 2 fps timer check while minimized (zero repaints)
 
     private static final Object LOCK = new Object();
     private static final AtomicLong SEQ = new AtomicLong();
@@ -91,7 +92,15 @@ final class Settings {
             s.criticalTemp = Integer.parseInt(props.getProperty("criticalTemp", String.valueOf(DEFAULT_CRITICAL)));
             s.minClt = Integer.parseInt(props.getProperty("minClt", String.valueOf(DEFAULT_MIN_CLT)));
             s.autoRearmGap = Boolean.parseBoolean(props.getProperty("autoRearmGap", "true"));
-            s.fluency = Integer.parseInt(props.getProperty("fluency", String.valueOf(FLUENCY_NORMAL)));
+            String flProp = props.getProperty("fluency");
+            if (flProp != null && !flProp.trim().isEmpty()) {
+                s.fluency = Integer.parseInt(flProp.trim());
+            } else if ("0".equals(props.getProperty("renderQuality", "").trim())) {
+                // Legacy v2.3 migration: Turbo/low quality without explicit fluency defaults to Economia 8 fps (carro).
+                s.fluency = FLUENCY_ECO;
+            } else {
+                s.fluency = FLUENCY_NORMAL;
+            }
             s.normalize();
         } catch (Exception ignored) {
             return new Settings();
@@ -119,7 +128,7 @@ final class Settings {
                 Path dir = file.getParent();
                 if (dir != null) Files.createDirectories(dir);
                 try (OutputStream out = Files.newOutputStream(tmp)) {
-                    merged.store(out, "M52-CoPilot v2.4.0 preferences");
+                    merged.store(out, "M52-CoPilot v2.4.1 preferences");
                 }
                 try {
                     Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);

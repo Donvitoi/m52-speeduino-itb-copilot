@@ -14,6 +14,7 @@ import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.CRC32;
 
@@ -28,6 +29,7 @@ final class StateStore {
     private static final int FORMAT_VERSION = 2;
     private static final int VE_FORMAT_VERSION = 2;
     private static final long COALESCE_MS = 30_000L;
+    static final long SAVE_INTERVAL_MS = COALESCE_MS;
 
     static final class VeBackup {
         final Grid grid;
@@ -50,6 +52,8 @@ final class StateStore {
     private volatile Path logFile;
     private final AtomicReference<byte[]> pending = new AtomicReference<>();
     private final AtomicReference<byte[]> pendingVe = new AtomicReference<>();
+    private final AtomicLong serializations = new AtomicLong();
+    private volatile boolean dirty;
     private volatile long lastSavedMs;
     private volatile long lastVeSavedMs;
     private volatile boolean stopped;
@@ -107,10 +111,43 @@ final class StateStore {
         synchronized (ioLock) {
             pending.set(null);
             pendingVe.set(null);
+            dirty = false;
             file = nextFile;
             veFile = veBackupPathFor(nextFile);
             logFile = logPathFor(nextFile);
         }
+    }
+
+    /** Marks learner state dirty in O(1) without serializing. Caller serializes lazily on worker when {@link #isSaveDue(long)}. */
+    void markDirty() {
+        if (!stopped) dirty = true;
+    }
+
+    boolean isDirty() { return dirty; }
+
+    boolean isSaveDue(long nowMs) {
+        return !stopped && dirty && nowMs - lastSavedMs >= COALESCE_MS;
+    }
+
+    long serializationCount() { return serializations.get(); }
+
+    /** Serializes the learner on the owning worker thread ({@code m52-copilot}) and queues bytes for {@code m52-io}. */
+    void snapshotNow(Learner learner, ConfigFingerprint fp) {
+        if (stopped || learner == null || fp == null) return;
+        try {
+            byte[] payload = serialize(learner, fp);
+            serializations.incrementAndGet();
+            dirty = false;
+            lastSavedMs = System.currentTimeMillis();
+            pending.set(payload);
+        } catch (IOException ignored) {
+            // fail-closed: keep previous good file on disk
+        }
+    }
+
+    /** Legacy immediate-serialize helper (prefer {@link #markDirty()} + {@link #snapshotNow(Learner, ConfigFingerprint)}). */
+    void markDirty(Learner learner, ConfigFingerprint fp) {
+        snapshotNow(learner, fp);
     }
 
     /** Queues the last good RAM VE table for atomic persistence (at most every 2 s on {@code m52-io}). */
@@ -137,22 +174,14 @@ final class StateStore {
         }
     }
 
-    /** Queues a serialized snapshot for coalesced background persistence (no disk I/O on caller thread). */
-    void markDirty(Learner learner, ConfigFingerprint fp) {
-        if (stopped || learner == null || fp == null) return;
-        try {
-            pending.set(serialize(learner, fp));
-        } catch (IOException ignored) {
-            // fail-closed: keep previous good file on disk
-        }
-    }
-
     /** Synchronously writes a snapshot right now (used on unit tests). */
     void saveNow(Learner learner, ConfigFingerprint fp) throws IOException {
         byte[] payload = serialize(learner, fp);
+        serializations.incrementAndGet();
         synchronized (ioLock) {
             writeAtomic(file, payload);
             pending.set(null);
+            dirty = false;
             lastSavedMs = System.currentTimeMillis();
         }
     }
@@ -395,14 +424,16 @@ final class StateStore {
     }
 
     static byte[] serialize(Learner l, ConfigFingerprint fp) throws IOException {
-        ByteArrayOutputStream bos = new ByteArrayOutputStream(32768);
+        int rows = l.base.rows(), cols = l.base.cols(), n = l.x.length;
+        // Pre-size exact upper-triangular UDU^T payload (~271 KB for 16x16) to eliminate buffer reallocations.
+        int cap = 16 + fp.digest.length() + (rows + cols + rows * cols) * 8 + n * (n + 1) * 4 + n * 52 + 256;
+        ByteArrayOutputStream bos = new ByteArrayOutputStream(Math.max(4096, cap));
         DataOutputStream out = new DataOutputStream(bos);
         out.write(MAGIC);
         out.writeInt(FORMAT_VERSION);
         byte[] fpBytes = fp.digest.getBytes(StandardCharsets.UTF_8);
         out.writeInt(fpBytes.length);
         out.write(fpBytes);
-        int rows = l.base.rows(), cols = l.base.cols(), n = l.x.length;
         out.writeInt(rows);
         out.writeInt(cols);
         writeDoubles(out, l.base.rpm);

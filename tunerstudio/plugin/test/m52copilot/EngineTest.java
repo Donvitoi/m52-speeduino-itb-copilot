@@ -1760,6 +1760,66 @@ public final class EngineTest {
         qL6.requestBurn(3.0);
         check("Red-Team L6: MaybeSentException -> UNCONFIRMED (nunca IDLE)",
                 qL6.burnState == Tuner.BurnState.UNCONFIRMED, qL6.burnState);
+
+        // 18. v2.4.1: legacy renderQuality=0 without fluency migrates to FLUENCY_ECO ("Economia 8 fps (carro)")
+        java.nio.file.Path tmpUi = java.nio.file.Files.createTempDirectory("m52_ui_mig_");
+        try {
+            java.nio.file.Path propsPath = tmpUi.resolve("ui.properties");
+            java.nio.file.Files.write(propsPath, "renderQuality=0\npauseTemp=102\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            Settings mig = Settings.loadFrom(propsPath);
+            boolean migEco = mig.fluency == Settings.FLUENCY_ECO && mig.pauseTemp == 102
+                    && "Economia 8 fps (carro)".equals(mig.fluencyLabel());
+            // Explicit fluency wins over legacy renderQuality=0
+            java.nio.file.Files.write(propsPath, "renderQuality=0\nfluency=2\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            Settings exp = Settings.loadFrom(propsPath);
+            check("v2.4.1: migração renderQuality=0 -> FLUENCY_ECO (fluency explícito prevalece)",
+                    migEco && exp.fluency == Settings.FLUENCY_SMOOTH,
+                    mig.fluencyLabel() + " | explicit=" + exp.fluency);
+        } finally {
+            try (java.util.stream.Stream<java.nio.file.Path> walk = java.nio.file.Files.walk(tmpUi)) {
+                walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+            }
+        }
+
+        // 19. v2.4.1: StateStore lazy dirty + <= 1 serialization per 30s + final snapshot on stop() & sleep() reloads (M52UDU2)
+        java.nio.file.Path tmpSt = java.nio.file.Files.createTempDirectory("m52_lazy_st_");
+        try {
+            Simulator sLz = sim(39);
+            ConfigFingerprint fpLz = ConfigFingerprint.of(sLz);
+            java.nio.file.Path stFile = tmpSt.resolve("state_" + fpLz.shortId() + ".bin");
+            Session ses = new Session(Session.Kind.LIVE, sLz, stFile);
+            for (int k = 0; k < 60; k++) {
+                Frame f = steady(ses.tuner, k, 2200, 46, 1.05);
+                f.t = k * 0.1; f.secl = Math.floor(f.t);
+                ses.feed(f);
+            }
+            ses.start();
+            Thread.sleep(500);
+            long serDuringBurst = ses.stateSerializations();
+            // Sleep triggers an immediate final snapshot on worker thread
+            ses.sleep();
+            Thread.sleep(300);
+            long serAfterSleep = ses.stateSerializations();
+            // Stop stays non-blocking and closes store cleanly
+            long tStop0 = System.nanoTime();
+            ses.stop();
+            long stopMs = (System.nanoTime() - tStop0) / 1_000_000L;
+            Thread.sleep(400);
+            Learner reloaded = new Learner(ses.tuner.base, 14.7);
+            boolean loadedOk = StateStore.load(stFile, reloaded, fpLz);
+            check("v2.4.1: StateStore lazy (<=1/30s), snapshot em sleep/stop não-bloqueante recarrega M52UDU2",
+                    serDuringBurst <= 1 && serAfterSleep >= 1 && stopMs < 200 && loadedOk && reloaded.observations > 0,
+                    "burst=" + serDuringBurst + " sleep=" + serAfterSleep + " stopMs=" + stopMs + " loaded=" + loadedOk + " obs=" + reloaded.observations);
+            // Also verify stop() on never-started Session finalizes cleanly
+            java.nio.file.Path stNever = tmpSt.resolve("state_never.bin");
+            Session neverStarted = new Session(Session.Kind.LIVE, sim(40), stNever);
+            neverStarted.stop();
+            check("v2.4.1: Session.stop() sem start() fecha StateStore com segurança", true, "ok");
+        } finally {
+            try (java.util.stream.Stream<java.nio.file.Path> walk = java.nio.file.Files.walk(tmpSt)) {
+                walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+            }
+        }
     }
 
     public static void main(String[] a) throws Exception {

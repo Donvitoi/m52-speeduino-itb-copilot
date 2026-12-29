@@ -43,15 +43,31 @@ final class Session {
         boolean turning() { return kind == Kind.LIVE && frame != null && frame.rpm > 0; }
     }
 
+    /** Lightweight UI performance snapshot sampled every 60 s for {@code [PERF]} logging. */
+    static final class PerfSnapshot {
+        final double fps, paintMs;
+        final int repaints, skippedRepaints, gridBuilds;
+
+        PerfSnapshot(double fps, double paintMs, int repaints, int skippedRepaints, int gridBuilds) {
+            this.fps = fps;
+            this.paintMs = paintMs;
+            this.repaints = repaints;
+            this.skippedRepaints = skippedRepaints;
+            this.gridBuilds = gridBuilds;
+        }
+    }
+
     final Kind kind;
     final Tuner tuner;
     final Guide guide;
     volatile View view;
     volatile Consumer<String> voice = s -> { };
+    volatile java.util.function.Supplier<PerfSnapshot> perfProvider = () -> null;
     volatile double speed = 6;
     volatile int focus = -1;
     volatile boolean paused;
 
+    private final Object lifeLock = new Object();
     private final ConcurrentLinkedQueue<Frame> frames = new ConcurrentLinkedQueue<>();
     private final ConcurrentLinkedQueue<Runnable> commands = new ConcurrentLinkedQueue<>();
     private final Simulator sim;
@@ -60,12 +76,12 @@ final class Session {
     private final StateStore stateStore;
     private final Path persistDir;
     private ConfigFingerprint storeFp;
-    private volatile boolean stop, asleep, disarmRequested;
+    private volatile boolean stop, asleep, disarmRequested, sleepSnapshotRequested, started, storeClosed;
     private volatile String cancelBurnReason = "Fila de Burn cancelada pela tecla ESPAÇO.";
     private final java.util.concurrent.atomic.AtomicInteger cancelBurnSeq = new java.util.concurrent.atomic.AtomicInteger();
     private volatile int lastHandledCancelSeq;
     private volatile String disarmReason = "Acerto desligado.";
-    private long lastFrame, slow, watch, lastStatLog;
+    private long lastFrame, slow, watch, lastStatLog, lastPerfLog;
     private boolean statLogged;
     private double rate, steady;
     private int count, position, lastPersistedObs;
@@ -123,22 +139,48 @@ final class Session {
         thread.setDaemon(true);
     }
 
-    void start() { thread.start(); }
+    void start() {
+        synchronized (lifeLock) {
+            if (started || stop) return;
+            started = true;
+            thread.start();
+        }
+    }
+
+    long stateSerializations() { return stateStore == null ? 0 : stateStore.serializationCount(); }
 
     /** Non-blocking shutdown: safe to call on the Swing EDT (never calls thread.join()). */
     void stop() {
-        stop = true;
-        disarmRequested = true;
-        cancelBurnSeq.incrementAndGet();
-        if (stateStore != null) {
-            Frame lf = tuner.last;
-            double tNow = lf == null ? 0 : lf.t;
-            stateStore.appendLog(String.format(java.util.Locale.US,
-                    "[STOP] t=%.1fs obs=%d writes=%d maxClt=%.0f",
-                    tNow, tuner.learner.observations, tuner.writes, tuner.maxClt));
-            stateStore.close();
+        boolean mustCloseHere;
+        synchronized (lifeLock) {
+            stop = true;
+            disarmRequested = true;
+            cancelBurnSeq.incrementAndGet();
+            mustCloseHere = !started;
         }
-        thread.interrupt();
+        if (mustCloseHere) {
+            finalizeStore();
+        } else {
+            thread.interrupt();
+        }
+    }
+
+    private void finalizeStore() {
+        synchronized (lifeLock) {
+            if (storeClosed || stateStore == null) return;
+            storeClosed = true;
+        }
+        // Clear lingering interrupt flag before taking final snapshot on worker exit.
+        Thread.interrupted();
+        if (tuner.fingerprint != null && (stateStore.isDirty() || tuner.learner.observations > 0)) {
+            stateStore.snapshotNow(tuner.learner, tuner.fingerprint);
+        }
+        Frame lf = tuner.last;
+        double tNow = lf == null ? 0 : lf.t;
+        stateStore.appendLog(String.format(java.util.Locale.US,
+                "[STOP] t=%.1fs obs=%d writes=%d maxClt=%.0f stateSer=%d",
+                tNow, tuner.learner.observations, tuner.writes, tuner.maxClt, stateStore.serializationCount()));
+        stateStore.close();
     }
 
     /** Instant kill-switch callable from SPACE keybinding on Swing EDT; cancels queued EDT writes & queued Burn immediately. */
@@ -156,12 +198,13 @@ final class Session {
         post("Ajustes", () -> tuner.applySettings(copy));
     }
 
-    /** Window closed: stop acting, cancel queued Burn, keep what was learnt for when it opens again. */
+    /** Window closed: stop acting, queue final snapshot on worker, keep what was learnt for when it opens again. */
     void sleep() {
         tuner.ecu.cancelPending();
         disarmReason = "Janela fechada: acerto desligado.";
         cancelBurnReason = "Fila de Burn cancelada ao fechar a janela.";
         disarmRequested = true;
+        sleepSnapshotRequested = true;
         cancelBurnSeq.incrementAndGet();
         asleep = true;
     }
@@ -378,15 +421,17 @@ final class Session {
                 tuner.learner.offer(x, limit);
             }
             tuner.learner.fresh();
-            if (stateStore != null) stateStore.markDirty(tuner.learner, mineFp);
+            if (stateStore != null) stateStore.markDirty();
             tuner.event(now(), Tuner.Level.INFO, (tuner.learner.observations - before) + " trechos do log " + name + " somados ao acerto.");
         });
     }
 
     private void loop() {
         long simClock = System.nanoTime();
-        while (!stop) {
-            try {
+        lastPerfLog = simClock;
+        try {
+            while (!stop) {
+                try {
                 int seqStart = cancelBurnSeq.get();
                 Runnable c;
                 while ((c = commands.poll()) != null) {
@@ -423,6 +468,12 @@ final class Session {
                     }
                 }
                 if (asleep) {
+                    if (sleepSnapshotRequested) {
+                        sleepSnapshotRequested = false;
+                        if (stateStore != null && tuner.fingerprint != null && (stateStore.isDirty() || tuner.learner.observations > 0)) {
+                            stateStore.snapshotNow(tuner.learner, tuner.fingerprint);
+                        }
+                    }
                     Thread.sleep(100);
                     continue;
                 }
@@ -498,7 +549,22 @@ final class Session {
                     }
                     if (tuner.learner.observations != lastPersistedObs) {
                         lastPersistedObs = tuner.learner.observations;
-                        stateStore.markDirty(tuner.learner, tuner.fingerprint);
+                        stateStore.markDirty();
+                    }
+                    if (stateStore.isSaveDue(System.currentTimeMillis())) {
+                        stateStore.snapshotNow(tuner.learner, tuner.fingerprint);
+                    }
+                    if (t - lastPerfLog >= 60_000_000_000L) {
+                        lastPerfLog = t;
+                        PerfSnapshot ps = perfProvider.get();
+                        if (ps != null) {
+                            stateStore.appendLog(String.format(java.util.Locale.US,
+                                    "[PERF] t=%.1fs fps=%.1f paint=%.2fms repaints=%d skipped=%d gridBuilds=%d stateSer=%d",
+                                    now(), ps.fps, ps.paintMs, ps.repaints, ps.skippedRepaints, ps.gridBuilds, stateStore.serializationCount()));
+                        } else {
+                            stateStore.appendLog(String.format(java.util.Locale.US,
+                                    "[PERF] t=%.1fs stateSer=%d", now(), stateStore.serializationCount()));
+                        }
                     }
                     Frame lf = tuner.last;
                     if (kind == Kind.LIVE && connected() && lf != null && (!statLogged || t - lastStatLog >= 60_000_000_000L)) {
@@ -525,11 +591,15 @@ final class Session {
                 }
                 Thread.sleep(log != null && fresh ? 1 : 40);
             } catch (InterruptedException e) {
-                return;
+                if (stop) break;
+                Thread.interrupted();
             } catch (Throwable e) {
                 tuner.disarm(now(), "Erro interno: " + e);
                 publish();
             }
+            }
+        } finally {
+            finalizeStore();
         }
     }
 

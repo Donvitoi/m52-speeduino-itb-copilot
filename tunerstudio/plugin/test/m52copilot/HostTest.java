@@ -764,6 +764,123 @@ public final class HostTest {
         ht.run = false;
     }
 
+    private static void v241PerfTests() throws Exception {
+        // 1. Visual signature: unchanged -> 0 repaints; 1s safety net -> repaints; every safety field change -> immediate signature change
+        boolean quiet = !Cockpit.shouldRepaint(123L, 123L, false, false, false, 1500L, 1000L);
+        boolean net1s = Cockpit.shouldRepaint(123L, 123L, false, false, false, 2001L, 1000L);
+        boolean sigChanged = Cockpit.shouldRepaint(124L, 123L, false, false, false, 1050L, 1000L);
+        check("v2.4.1: shouldRepaint (inalterado=false, safety-net 1s=true, mudança=true)",
+                quiet && net1s && sigChanged,
+                "quiet=" + quiet + " net1s=" + net1s + " sigChanged=" + sigChanged);
+
+        Host h = new Host(41);
+        h.still = true;
+        CoPilotPlugin p = open(h);
+        wait(4, () -> view(p).connected);
+        draw(p);
+        Cockpit cp = screen(p);
+        // Freeze view & test every safety field flips visual signature
+        Session.View origV = view(p);
+        long baseSig = cp.currentVisualSignature();
+        int safetyFlips = 0;
+        String[] safetyNames = {"armed", "live", "verified", "proven", "connected", "replay", "learning", "thermalPaused", "hold", "reason", "canBurn", "canAcceptNewBase", "burnState", "burnMessage", "restoreDiffCount"};
+        for (String fn : safetyNames) {
+            java.lang.reflect.Field f = Session.View.class.getDeclaredField(fn);
+            f.setAccessible(true);
+            Object old = f.get(origV);
+            if (old instanceof Boolean) f.setBoolean(origV, !((Boolean) old));
+            else if (old instanceof Integer) f.setInt(origV, ((Integer) old) + 1);
+            else if (old instanceof String) f.set(origV, old + "!");
+            else if (old instanceof Tuner.BurnState) f.set(origV, Tuner.BurnState.QUEUED);
+            if (cp.currentVisualSignature() != baseSig) safetyFlips++;
+            f.set(origV, old);
+        }
+        check("v2.4.1: todo campo de segurança muda visualSignature imediatamente",
+                safetyFlips == safetyNames.length,
+                safetyFlips + "/" + safetyNames.length);
+
+        // Unchanged tick -> skippedRepaints rises, repaints stays flat
+        edt(cp::tickForTest); // sync lastVisualSig
+        int r0 = cp.repaints(), sk0 = cp.skippedRepaints();
+        for (int i = 0; i < 5; i++) edt(cp::tickForTest);
+        boolean zeroRepaintUnchanged = cp.repaints() == r0 && cp.skippedRepaints() >= sk0 + 5;
+        check("v2.4.1: assinatura inalterada -> 0 repaints extras",
+                zeroRepaintUnchanged,
+                "dRepaint=" + (cp.repaints() - r0) + " dSkip=" + (cp.skippedRepaints() - sk0));
+
+        // 2. Minimized (ICONIFIED): skips repaint & slows timer to 500ms while Session keeps reading/disarming
+        final boolean[] min = {true};
+        cp.minimizedProbe = () -> min[0];
+        int rMin0 = cp.repaints(), skMin0 = cp.skippedRepaints();
+        for (int i = 0; i < 4; i++) edt(cp::tickForTest);
+        boolean minSkipped = cp.repaints() == rMin0 && cp.skippedRepaints() >= skMin0 + 4 && cp.timerDelayMs() == Settings.MINIMIZED_DELAY_MS;
+        min[0] = false;
+        edt(cp::tickForTest); // restore -> immediate repaint
+        boolean restoredRepainted = cp.repaints() > rMin0;
+        cp.minimizedProbe = null;
+        check("v2.4.1: janela minimizada (ICONIFIED) pula repaints, desacelera timer (500ms) e repinta ao restaurar",
+                minSkipped && restoredRepainted,
+                "minSkip=" + minSkipped + " delay=" + Settings.MINIMIZED_DELAY_MS + " restored=" + restoredRepainted);
+
+        // 3. Grid cache tint-only rate limit (<= 2x/s), immediate rebuild on VE value / settled / mode / theme / size
+        h.silent = true;
+        Thread.sleep(150);
+        Session.View curV = view(p);
+        draw(p);
+        int gb0 = cp.gridBuilds();
+        // Tint-only change within < 500ms MUST NOT rebuild
+        double oldNeed = curV.need[50];
+        curV.need[50] = oldNeed + 0.04;
+        draw(p);
+        boolean tintThrottled = cp.gridBuilds() == gb0;
+        // VE integer value change MUST rebuild immediately!
+        double oldVe = curV.now[50];
+        curV.now[50] = oldVe + 2;
+        draw(p);
+        boolean veImmediate = cp.gridBuilds() == gb0 + 1;
+        curV.need[50] = oldNeed;
+        curV.now[50] = oldVe;
+        check("v2.4.1: gridCache limita mudança só de cor (<=2x/s) e reconstrói imediato em valor VE",
+                tintThrottled && veImmediate,
+                "tintThrottled=" + tintThrottled + " veImmediate=" + veImmediate);
+
+        // 4. EDT blocked 2 s -> Session worker still consumes frames & applies fail-closed sensor-fault disarm
+        h.silent = false;
+        h.still = false;
+        wait(4, () -> view(p).verified);
+        screen(p).session().post("arm", () -> screen(p).session().tuner.arm(screen(p).session().now()));
+        wait(2, () -> view(p).armed);
+        edt(() -> {
+            try {
+                // Inject TPS_FAULT while EDT is blocked for 2 s
+                synchronized (h.engine) {
+                    h.engine.tune.put("m52StatusFlags", 0);
+                }
+                h.silent = true; // triggers > 1.5 s USB silence disarm while EDT is completely frozen!
+                Thread.sleep(2100);
+            } catch (InterruptedException ignored) { }
+        });
+        boolean workerDisarmedWhileEdtBlocked = wait(2, () -> !view(p).armed);
+        check("v2.4.1: EDT travada 2 s -> Session ainda desarma por segurança (>1.5s sem dados)",
+                workerDisarmedWhileEdtBlocked, view(p).events.isEmpty() ? "" : last(p));
+
+        // 5. SPACE under heavy repaint cancels queued Burn immediately
+        h.silent = false;
+        h.still = false;
+        h.burns = 0;
+        wait(3, () -> view(p).connected);
+        screen(p).session().post("qburn", () -> screen(p).session().tuner.requestBurn(screen(p).session().now()));
+        for (int i = 0; i < 6; i++) draw(p);
+        edt(() -> screen(p).getActionMap().get("desarmar").actionPerformed(null));
+        Thread.sleep(200);
+        check("v2.4.1: ESPAÇO sob repaint intenso cancela Burn imediatamente",
+                h.burns == 0 && view(p).burnState == Tuner.BurnState.IDLE,
+                "burns=" + h.burns + " state=" + view(p).burnState);
+
+        edt(p::close);
+        h.run = false;
+    }
+
     public static void main(String[] a) throws Exception {
         fullCycle();
         oddHosts();
@@ -771,6 +888,7 @@ public final class HostTest {
         orientation();
         odderHosts();
         v24HostBurnAndRestore();
+        v241PerfTests();
         System.out.println(checks + " verificações, " + failures + " falhas");
         System.exit(failures > 0 ? 1 : 0);
     }
