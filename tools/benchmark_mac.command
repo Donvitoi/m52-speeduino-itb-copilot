@@ -10,6 +10,7 @@
 # Padrao: 300 segundos (5 minutos).
 
 set -u
+export LC_ALL=C
 
 DURATION="${1:-300}"
 if ! [[ "$DURATION" =~ ^[0-9]+$ ]] || [ "$DURATION" -lt 10 ]; then
@@ -62,10 +63,26 @@ done
 get_ts_pid() {
   local pid=""
   if command -v ps >/dev/null 2>&1; then
-    # Exige java + TunerStudioMS (ou M52-CoPilot) e ignora o proprio script/grep
-    pid="$(ps ax -o pid=,command= | awk '
-      /grep|benchmark_mac/ { next }
-      /[Jj]ava/ && (/TunerStudioMS/ || /M52-CoPilot/) { print $1; exit }
+    # Corresponde a TunerStudio_MS.app / TunerStudio MS / java TunerStudio/M52-CoPilot,
+    # ignora benchmark_mac, grep, awk, caffeinate, tail e shells, e escolhe o maior RSS.
+    pid="$(ps -axo pid=,rss=,command= | awk '
+      {
+        p = $1; r = $2;
+        cmd = "";
+        for (i = 3; i <= NF; i++) cmd = (cmd == "" ? $i : cmd " " $i);
+        lc = tolower(cmd);
+        exe = tolower($3);
+        sub(/.*\//, "", exe);
+        if (exe == "bash" || exe == "sh" || exe == "zsh" || exe == "grep" || exe == "awk" || exe == "caffeinate" || exe == "tail") next;
+        if (lc ~ /benchmark_mac/) next;
+        match_ts = (lc ~ /tunerstudio[ _]?ms/ || lc ~ /tunerstudio.*\.app\/contents\// || (exe ~ /^java/ && (lc ~ /tunerstudio/ || lc ~ /m52-copilot/)));
+        if (match_ts && (!found || r + 0 > best_rss)) {
+          best_rss = r + 0;
+          best_pid = p;
+          found = 1;
+        }
+      }
+      END { if (found) print best_pid }
     ' || true)"
   fi
   echo "$pid"
@@ -118,7 +135,32 @@ sample_battery() {
     echo ";;;"
     return
   fi
-  src="$(printf '%s\n' "$raw" | awk -F'= ' '/"ExternalConnected"/{print $2; exit}' | tr -d '[:space:]')"
+  # Ancorado apenas a propriedades de topo (fora de dicionarios aninhados como LegacyBatteryInfo/BatteryData)
+  parse_top_prop() {
+    local key="$1"
+    printf '%s\n' "$raw" | awk -v k="$key" '
+      BEGIN { depth = 0; seen_outer = 0; pat = "^[ |]*" "\"" k "\" = " }
+      {
+        if (!seen_outer && depth == 0 && $0 ~ /^[ |]*\{[[:space:]]*$/) {
+          seen_outer = 1
+          next
+        }
+        if (depth == 0 && $0 ~ pat) {
+          val = $0
+          sub(pat, "", val)
+          gsub(/[[:space:]]/, "", val)
+          print val
+          exit
+        }
+        line = $0
+        opens = gsub(/\{/, "{", line)
+        closes = gsub(/\}/, "}", line)
+        depth += opens - closes
+        if (depth < 0) depth = 0
+      }
+    '
+  }
+  src="$(parse_top_prop "ExternalConnected")"
   if [ "$src" = "Yes" ]; then
     src="AC"
   elif [ "$src" = "No" ]; then
@@ -126,16 +168,17 @@ sample_battery() {
   else
     src=""
   fi
-  amp="$(printf '%s\n' "$raw" | awk -F'= ' '/"Amperage"/{print $2; exit}' | tr -d '[:space:]')"
-  mv="$(printf '%s\n' "$raw" | awk -F'= ' '/"Voltage"/{print $2; exit}' | tr -d '[:space:]')"
-  if [[ "$amp" =~ ^-?[0-9]+$ ]] && [[ "$mv" =~ ^[0-9]+$ ]]; then
-    if command -v python3 >/dev/null 2>&1; then
-      # Corrige Amperage uint64 complemento de 2 comum em MacBook Intel
-      amp="$(python3 -c 'import sys; a=int(sys.argv[1]); print(a-2**64 if a>=2**63 else a)' "$amp" 2>/dev/null || echo "$amp")"
-      pw="$(python3 -c 'import sys; print(f"{(int(sys.argv[1])*int(sys.argv[2]))/1e6:.2f}")' "$amp" "$mv" 2>/dev/null || echo "")"
+  amp="$(parse_top_prop "Amperage")"
+  mv="$(parse_top_prop "Voltage")"
+  if [[ "$amp" =~ ^[0-9]{19,}$ ]]; then
+    if command -v bc >/dev/null 2>&1; then
+      amp="$(printf '%s - 18446744073709551616\n' "$amp" | bc 2>/dev/null | tr -d '[:space:]' || true)"
     else
-      pw="$(awk -v a="$amp" -v v="$mv" 'BEGIN{printf "%.2f", (a*v)/1000000.0}')"
+      amp=""
     fi
+  fi
+  if [[ "$amp" =~ ^-?[0-9]+$ ]] && [[ "$mv" =~ ^[0-9]+$ ]]; then
+    pw="$(awk -v a="$amp" -v v="$mv" 'BEGIN{printf "%.2f", (a*v)/1000000.0}')"
   else
     pw=""
   fi

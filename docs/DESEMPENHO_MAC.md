@@ -72,19 +72,28 @@ Cada rodada salva em `~/Desktop/`:
 
 ## 5. Benchmarks Comparativos em Linux (`Xvfb`) — Não Medido no Mac
 
-Medido em Linux (`Xvfb 1680×1050×24`, `60 s` warm-up + `60 s` medição), comparando `v2.4.0` vs `v2.4.1`:
+Medido em Linux (`Xvfb 1680×1050×24`, `60 s` warm-up + `60 s` medição), **3 repetições alternadas por par** (sequenciais), com estes JARs verificados:
+- `v2.3.1` (`1d7641c`): `caf461418a0f3399dc4e01816a5cea82d397aef7f1d5d7b1453897f6969ba760`
+- `v2.4.0` (`82c5df1`): `92db30d5cf6fe297ce774a8255bc1d86b5dad996379614fe79392992efea603b`
+- `v2.4.1` final (`84930b1`): `19934e974b11d64a6aebfad1ec284b672825a69d06df57775b52029c280167ae`
 
-| Cenário | Versão | CPU (s) | %CPU | Aloc. (MB/s) | Repaints | Skipped | Grid Builds | State Ser. |
+Valores em **mediana (mín–máx)**:
+
+| Cenário | Versão | CPU (s) | %CPU | Aloc. (MB/s) | Repaints | Skipped | Redesenho mapa | State Ser. |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **A — Steady idle (pausado)** | v2.4.0 | 0,910 | 1,52% | 0,18 | N/A | N/A | 0 | N/A |
-| **A — Steady idle (pausado)** | v2.4.1 | 0,970 | 1,62% | 0,20 | 60 | 834 | 0 | 0 |
-| **B — Cruzeiro variado + aprendizado + `StateStore` ON** | v2.4.0 | 5,670 | 9,45% | **19,38** | N/A | N/A | 172 | N/A |
-| **B — Cruzeiro variado + aprendizado + `StateStore` ON** | v2.4.1 | **4,880** (`-13,9%`) | **8,13%** | **2,30** (`-88,1%`) | 893 | 0 | **92** (`-46,5%`) | **2** (`1×/30 s`) |
-| **C — Minimizada (`ICONIFIED`)** | v2.4.0 | 1,700 | 2,83% | 1,60 | N/A | N/A | 0 | N/A |
-| **C — Minimizada (`ICONIFIED`)** | v2.4.1 | **1,640** (`-3,5%`) | **2,73%** | 1,60 | **0** | 120 | 0 | 0 |
+| **Upgrade real — Cruzeiro + `StateStore` ON** | v2.3.1 (`renderQuality=0`) | 5,860 (5,820–5,910) | 9,77% (9,70–9,85%) | 21,81 (21,81–21,81) | N/A | N/A | 182 (182–182) | N/A |
+| **Upgrade real — Cruzeiro + `StateStore` ON** | **v2.4.1 (`Economia 8 fps`)** | **3,870** (3,810–3,980) **`-34,0%`** | **6,45%** (6,35–6,63%) | **2,01** (2,01–2,02) **`-90,8%`** | 480 | 0 | **92** (90–92) | 2 |
+| **Cruzeiro + `StateStore` ON** | v2.4.0 | 5,440 (5,410–5,500) | 9,07% (9,02–9,17%) | 19,38 (19,36–19,39) | N/A | N/A | 172 (172–173) | N/A |
+| **Cruzeiro + `StateStore` ON** | **v2.4.1 (padrão `15 fps`)** | **4,740** (4,690–5,020) **`-12,9%`** | **7,90%** (7,82–8,37%) | **2,29** (2,29–2,29) **`-88,2%`** | 893 | 0 | **91** (91–92) | 2 |
+| **Tela pausada (simulação parada)** | v2.4.0 | 0,910 (0,890–0,940) | 1,52% (1,48–1,57%) | 0,18 (0,18–0,18) | N/A | N/A | 0 (0–0) | N/A |
+| **Tela pausada (simulação parada)** | v2.4.1 | 1,010 (0,970–1,020) **`+11,0%`** | 1,68% (1,62–1,70%) | 0,20 (0,20–0,20) | 60 | 834 (833–834) | 0 (0–0) | 0 |
+| **Minimizada** *(1 rodada, build inicial)* | v2.4.0 | 1,700 | 2,83% | 1,60 | N/A | N/A | 0 | N/A |
+| **Minimizada** *(1 rodada, build inicial)* | v2.4.1 (`e91ab91`) | 1,640 | 2,73% | 1,60 | **0** | 120 | 0 | 0 |
 
-**Ressalvas de medição:**
-- No Cenário A (ocioso parado), a diferença de `+0,06 s` (`0,910 → 0,970 s`, `0,18 → 0,20 MB/s`) está dentro do ruído de `Xvfb` / cálculo de assinatura; em compensação, os repaints ficaram cravados na rede de segurança (`60` em `60 s`, com `834` pulados).
-- O maior ganho está no **Cenário B (dirigindo com aprendizado ativo)**: alocação caiu **`-88,1%`** (`19,38 → 2,30 MB/s`) ao eliminar a serialização contínua de `~274 KiB` do `StateStore`, `gridBuilds` caiu **`-46,5%`** (`172 → 92`) e CPU caiu **`-13,9%`**.
-- No Cenário C, o `Xvfb` sem gerenciador de janelas não reflete `Frame.ICONIFIED` sozinho, então o benchmark acionou o mesmo caminho via flag interna; em macOS/X11 reais, `Cockpit.isMinimized()` percorre a cadeia de owners checando `Frame.ICONIFIED`. Os `1,64 s` restantes vêm do loop de simulação/`Session` em segundo plano — a pintura caiu para exatamente `0`.
-- A `v2.4.0` não expõe contadores de `repaints`/`skipped`/`stateSerializations` (`N/A` na tabela).
+**Leitura honesta dos números:**
+- **Sem sobreposição de faixas** entre os pares de CPU e alocação nas 18 rodadas alternadas.
+- **Em cruzeiro (dirigindo), o dirty-check pulou `0` repaints** (`893` em `60 s` a `15 fps`, `480` a `8 fps`), porque os dados mudam o tempo todo. O ganho real vem de eliminar a serialização contínua do `StateStore` (`2` vezes em `60 s`), reduzir redesenhos do mapa (`182 → 92`) e usar **`Economia 8 fps (carro)`**.
+- **Tela pausada piorou ligeiramente de forma reproduzível** (`0,910 → 1,010 s`, `1,52% → 1,68%`, `+0,02 MB/s`): a causa provável é comparar o conteúdo da tela a cada tick mais `1` repaint de segurança por segundo. Esse cenário é uma **simulação pausada** com tela fixa, não um motor real em marcha lenta.
+- **Minimizada:** números mantidos da rodada única no primeiro build da `v2.4.1` (`e91ab91`), com o estado minimizado forçado pelo teste porque o `Xvfb` sem gerenciador de janelas não reflete `Frame.ICONIFIED` sozinho.
+- **Escopo da medição:** mede apenas o plugin com carro virtual em Linux. **Não inclui** o TunerStudio, a porta serial USB nem o `WindowServer` do macOS — portanto **`-34%` não é previsão para o consumo total do MacBook Air**.
+- `v2.3.1` e `v2.4.0` não expõem contadores internos de `repaints`/`skipped`/`stateSerializations` (`N/A`).
