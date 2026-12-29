@@ -40,6 +40,7 @@ public final class HostTest {
         final List<String> channels = new ArrayList<>();
         int layout, burns, updates, offThread;
         volatile long burnPendingUntilNs;
+        volatile boolean pulseBurnPending = true;
         volatile boolean run = true, silent, still, refuse, changesOnly, online = true, math = true;
         volatile int refuseAfter = -1;          // refuses one write after this many
         volatile long now = 1;
@@ -245,8 +246,8 @@ public final class HostTest {
         a.setConfigurationNameProvider(() -> new String[] {"M52"});
         a.setBurnExecutor(c -> {
             h.burns++;
-            // Emulate real Speeduino burnPending bit high briefly after receiving Burn command
-            h.burnPendingUntilNs = System.nanoTime() + 120_000_000L;
+            // Realistic Speeduino firmware: burnPending only pulses when write does not fit in 1 pass (>15 bytes at idle)
+            if (h.pulseBurnPending) h.burnPendingUntilNs = System.nanoTime() + 120_000_000L;
         });
         a.setMathExpressionEvaluator((c, e) -> {
             if (!h.math) throw new MathException("sem avaliador");
@@ -703,6 +704,30 @@ public final class HostTest {
         draw(p);
         check("Red-Team M2 Host: botão Cancelar Burn visível mesmo com WARN recente",
                 screen(p).hits.containsKey("cancelar_burn"), screen(p).hits.containsKey("cancelar_burn"));
+        // Firmware UX: small burn (<= 15 bytes at idle) never pulses burnPending -> INFO + "Usar como nova base" button (NO auto-rebase!)
+        h.still = true;
+        h.pulseBurnPending = false;
+        h.burns = 0;
+        double[][] sm = h.ve();
+        sm[4][5] += 2;
+        synchronized (h.engine) { h.engine.tune.put("veTable", sm); }
+        screen(p).session().post("smallBurnPrep", () -> {
+            screen(p).session().tuner.burnState = Tuner.BurnState.IDLE;
+            screen(p).session().tuner.burnMessage = "";
+            screen(p).session().tuner.current = screen(p).session().tuner.read();
+            screen(p).session().tuner.verified = true;
+        });
+        wait(2, () -> view(p).burnState == Tuner.BurnState.IDLE && view(p).edited > 0);
+        Thread.sleep(200);
+        boolean pressedSmall = press(p, "aceitar") && press(p, "sim");
+        boolean gotNewBaseBtn = pressedSmall && wait(4, () -> h.burns == 1 && view(p).canAcceptNewBase && view(p).edited > 0);
+        draw(p);
+        boolean btnVisible = screen(p).hits.containsKey("usar_nova_base");
+        boolean clickedNewBase = press(p, "usar_nova_base");
+        boolean rebasedOk = clickedNewBase && wait(3, () -> !view(p).canAcceptNewBase && view(p).edited == 0);
+        check("Firmware UX Host: burn pequeno sem burnPending -> botão 'Usar como nova base', sem rebase automático",
+                gotNewBaseBtn && btnVisible && rebasedOk,
+                "btn=" + btnVisible + " rebased=" + rebasedOk);
         edt(p::close);
         h.run = false;
 

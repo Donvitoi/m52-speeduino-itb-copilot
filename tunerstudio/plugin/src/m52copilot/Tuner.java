@@ -24,7 +24,9 @@ final class Tuner {
     static final double BURN_IDLE_TPS = 2.0;
     static final double BURN_IDLE_HOLD_S = 2.0;
     static final double BURN_QUEUE_EXPIRE_S = 600.0;
+    static final double BURN_NO_FLAG_WINDOW_S = 3.0;
     static final double BURN_CONFIRM_TIMEOUT_S = 5.0;
+    static final String BURN_NO_FLAG_MSG = "Burn enviado. Com poucas células a ECU não mostra confirmação. Para conferir, desligue e ligue a chave.";
     static final Locale BR = new Locale("pt", "BR");
 
     enum Level { INFO, WARN, STOP }
@@ -72,11 +74,11 @@ final class Tuner {
     BurnState burnState = BurnState.IDLE;
     String burnMessage = "";
     int burnsSent;
-    boolean thermalPaused, rearmAfterGapPending, liveDropLogged;
+    boolean thermalPaused, rearmAfterGapPending, liveDropLogged, canAcceptNewBase;
     private double burnQueuedAt = -1, burnSentAt = -1, burnIdleSince = -1, burnStatusUntil = -1;
     private long burnQueuedMonoNs;
     private int burnSentAtReboot;
-    private boolean burnSawPending, cltWarn100;
+    private boolean burnSawPending, burnWindowHealthy, cltWarn100;
 
     int proveHave() { return Math.min(doubt.size(), ecu.points()); }
 
@@ -163,6 +165,7 @@ final class Tuner {
         if (configChanged) {
             double t = last != null ? last.t : 0;
             cancelBurn(t, "Burn cancelado: configuração alterada no TunerStudio.");
+            canAcceptNewBase = false;
             restart(read(), t);
             if (armed) disarm(t, "Configuração de combustível/carga alterada no TunerStudio. Acerto desligado e aprendizado reiniciado.");
             else if (announce && last != null) event(t, Level.INFO, "Configuração alterada no TunerStudio: aprendizado reiniciado para o novo mapa.");
@@ -292,14 +295,16 @@ final class Tuner {
             if (rebooted) {
                 reboots++;
                 rearmAfterGapPending = false;
+                canAcceptNewBase = false;
                 if (burnState == BurnState.QUEUED) {
                     burnState = BurnState.IDLE;
                     burnMessage = "Burn cancelado porque a ECU reiniciou.";
                     burnStatusUntil = f.t + 10.0;
                     event(f.t, Level.WARN, burnMessage);
                 } else if (burnState == BurnState.SENT) {
+                    burnWindowHealthy = false;
                     burnState = BurnState.UNCONFIRMED;
-                    burnMessage = "Burn sem confirmação (a ECU reiniciou).";
+                    burnMessage = "Burn não confirmado, repita.";
                     burnStatusUntil = f.t + 10.0;
                     event(f.t, Level.WARN, burnMessage);
                 }
@@ -325,9 +330,11 @@ final class Tuner {
                 logDrop(gapS, last.secl, last.rpm, last.volt, f.t);
                 logSink.accept(fmtConn("RECONNECT", gapS, last.secl, f.secl, false, f.rpm, f.volt, f.t));
                 liveDropLogged = false;
+                canAcceptNewBase = false;
                 if (burnState == BurnState.SENT) {
+                    burnWindowHealthy = false;
                     burnState = BurnState.UNCONFIRMED;
-                    burnMessage = "Burn enviado, sem confirmação (queda de conexão).";
+                    burnMessage = "Burn não confirmado, repita.";
                     burnStatusUntil = f.t + 10.0;
                     event(f.t, Level.WARN, burnMessage);
                 }
@@ -533,6 +540,7 @@ final class Tuner {
             prePinnedSnap = null;
             recheck(t, 1.2);
             cancelBurn(t, "Burn cancelado: VE alterada externamente.");
+            canAcceptNewBase = false;
             if ((restoreWatchAfterReboot || restoreFromDisk || restoreDiffCount > 0) && !restoreDismissed) {
                 refreshRestoreOffer(now);
             }
@@ -605,6 +613,7 @@ final class Tuner {
         if (ecu.replay()) throw new IllegalStateException("Log em reprodução: Burn bloqueado.");
         if (!verified) throw new IllegalStateException("Tabela ainda não conferida com a ECU.");
         if (burnState == BurnState.SENT) return;
+        canAcceptNewBase = false;
         burnState = BurnState.QUEUED;
         burnQueuedAt = t;
         burnQueuedMonoNs = monoClock.getAsLong();
@@ -643,14 +652,17 @@ final class Tuner {
             burnSentAt = t;
             burnSentAtReboot = reboots;
             burnSawPending = false;
+            burnWindowHealthy = false;
+            canAcceptNewBase = false;
             burnState = BurnState.UNCONFIRMED;
-            burnMessage = "Burn enviado, sem confirmação (timeout na interface).";
+            burnMessage = "Burn não confirmado, repita.";
             burnStatusUntil = t + 10.0;
             event(t, Level.WARN, burnMessage + " " + e.getMessage());
             return;
         } catch (Exception e) {
             burnState = BurnState.IDLE;
             burnMessage = "";
+            canAcceptNewBase = false;
             event(t, Level.WARN, "Falha ao enviar Burn: " + e.getMessage());
             return;
         }
@@ -658,6 +670,8 @@ final class Tuner {
         burnSentAt = t;
         burnSentAtReboot = reboots;
         burnSawPending = false;
+        burnWindowHealthy = true;
+        canAcceptNewBase = false;
         burnState = BurnState.SENT;
         burnMessage = "Burn enviado… aguardando confirmação.";
         boolean trackPending = ecu.hasBurnPending() || (last != null && last.burnPendingKnown);
@@ -688,20 +702,49 @@ final class Tuner {
                 executeBurn(f.t);
             }
         } else if (burnState == BurnState.SENT) {
+            if (!ecu.online() || !verified || f.volt < BURN_MIN_VOLT || liveDropLogged) {
+                burnWindowHealthy = false;
+            }
             if (f.burnPending) {
                 burnSawPending = true;
             } else if (burnSawPending && verified && !liveDropLogged) {
                 acceptAfterBurn(f.t, true);
+            } else if (!burnSawPending && f.t - burnSentAt >= BURN_NO_FLAG_WINDOW_S) {
+                if (burnWindowHealthy && verified && ecu.online() && !liveDropLogged) {
+                    burnState = BurnState.UNCONFIRMED;
+                    burnMessage = BURN_NO_FLAG_MSG;
+                    burnStatusUntil = -1;
+                    canAcceptNewBase = true;
+                    event(f.t, Level.INFO, BURN_NO_FLAG_MSG);
+                } else {
+                    markBurnUnconfirmed(f.t, "Burn não confirmado, repita.");
+                }
             } else if (f.t - burnSentAt >= BURN_CONFIRM_TIMEOUT_S) {
-                markBurnUnconfirmed(f.t, "Burn enviado, sem confirmação");
+                markBurnUnconfirmed(f.t, "Burn não confirmado, repita.");
             }
         }
+    }
+
+    /** Explicit operator confirmation after a healthy Burn window without a {@code burnPending} pulse. */
+    void acceptNewBase(double t) {
+        if (!canAcceptNewBase) throw new IllegalStateException("Nenhuma confirmação pendente de Burn.");
+        if (!verified) throw new IllegalStateException("Tabela não conferida com a ECU.");
+        canAcceptNewBase = false;
+        burnState = BurnState.IDLE;
+        burnMessage = "";
+        burnStatusUntil = -1;
+        learner.rebase(current);
+        base = current;
+        prePinnedSnap = null;
+        saveGoodVe(current);
+        event(t, Level.INFO, "Nova base em RAM aceita pelo operador (limite ±8% reiniciado).");
     }
 
     private void markBurnUnconfirmed(double t, String msg) {
         burnState = BurnState.UNCONFIRMED;
         burnMessage = msg;
         burnStatusUntil = t + 8.0;
+        canAcceptNewBase = false;
         // [H1] Do NOT rebase, change base, or overwrite lastGoodVe without confirmed burnPending transition!
         event(t, Level.WARN, msg + " — base mantida (não confirmada via burnPending).");
     }
@@ -727,8 +770,9 @@ final class Tuner {
             return;
         }
         burnState = confirmed ? BurnState.CONFIRMED : BurnState.UNCONFIRMED;
-        burnMessage = confirmed ? "Gravado" : "Burn enviado, sem confirmação";
+        burnMessage = confirmed ? "Gravado" : "Burn não confirmado, repita.";
         burnStatusUntil = t + 8.0;
+        canAcceptNewBase = false;
         learner.rebase(current);
         base = current;
         prePinnedSnap = null;
@@ -908,6 +952,7 @@ final class Tuner {
     void undo(double t) throws Exception {
         armed = false;
         rearmAfterGapPending = false;
+        canAcceptNewBase = false;
         prePinnedSnap = null;
         cancelBurn(t, "Burn cancelado: VE desfeita.");
         if (!read().sameAxes(base)) throw new IllegalStateException("o mapa aberto tem outros eixos");

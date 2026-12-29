@@ -23,7 +23,7 @@ final class Session {
         double[] rpm, load, now, base, wanted, need, sd, seconds, lean;
         boolean[] settled;
         int[] region;
-        boolean armed, live, verified, proven, learning, itb, connected, track, finished, revert, canBurn, thermalPaused, rearmPending, restoreFromDisk;
+        boolean armed, live, verified, proven, learning, itb, connected, track, finished, revert, canBurn, canAcceptNewBase, thermalPaused, rearmPending, restoreFromDisk;
         int writes, pending, limit, edited, next = -1, spike = -1, reboots, phase, regionFocus = -1, proveHave, proveNeed, restoreDiffCount;
         long restoreSavedAtMs;
         Tuner.BurnState burnState = Tuner.BurnState.IDLE;
@@ -61,6 +61,7 @@ final class Session {
     private final Path persistDir;
     private ConfigFingerprint storeFp;
     private volatile boolean stop, asleep, disarmRequested;
+    private volatile String cancelBurnReason = "Fila de Burn cancelada pela tecla ESPAÇO.";
     private final java.util.concurrent.atomic.AtomicInteger cancelBurnSeq = new java.util.concurrent.atomic.AtomicInteger();
     private volatile int lastHandledCancelSeq;
     private volatile String disarmReason = "Acerto desligado.";
@@ -144,6 +145,7 @@ final class Session {
     void disarmNow(String why) {
         tuner.ecu.cancelPending();
         disarmReason = why;
+        cancelBurnReason = "Fila de Burn cancelada pela tecla ESPAÇO.";
         disarmRequested = true;
         cancelBurnSeq.incrementAndGet();
     }
@@ -158,6 +160,7 @@ final class Session {
     void sleep() {
         tuner.ecu.cancelPending();
         disarmReason = "Janela fechada: acerto desligado.";
+        cancelBurnReason = "Fila de Burn cancelada ao fechar a janela.";
         disarmRequested = true;
         cancelBurnSeq.incrementAndGet();
         asleep = true;
@@ -389,12 +392,12 @@ final class Session {
                 while ((c = commands.poll()) != null) {
                     // [H5] Check kill-switches before AND after every queued command so SPACE beats requestBurn
                     if (cancelBurnSeq.get() != lastHandledCancelSeq && tuner.burnState == Tuner.BurnState.QUEUED) {
-                        tuner.cancelBurn(now(), "Fila de Burn cancelada pela tecla ESPAÇO.");
+                        tuner.cancelBurn(now(), cancelBurnReason);
                         publish();
                     }
                     c.run();
                     if (cancelBurnSeq.get() != lastHandledCancelSeq && tuner.burnState == Tuner.BurnState.QUEUED) {
-                        tuner.cancelBurn(now(), "Fila de Burn cancelada pela tecla ESPAÇO.");
+                        tuner.cancelBurn(now(), cancelBurnReason);
                         publish();
                     }
                     if (disarmRequested) {
@@ -407,7 +410,7 @@ final class Session {
                 }
                 if (cancelBurnSeq.get() != lastHandledCancelSeq) {
                     if (tuner.burnState == Tuner.BurnState.QUEUED) {
-                        tuner.cancelBurn(now(), "Fila de Burn cancelada pela tecla ESPAÇO.");
+                        tuner.cancelBurn(now(), cancelBurnReason);
                         publish();
                     }
                     lastHandledCancelSeq = cancelBurnSeq.get() == seqStart ? cancelBurnSeq.get() : seqStart;
@@ -576,6 +579,7 @@ final class Session {
         v.verified = q.verified;
         v.proven = q.proven;
         v.canBurn = q.ecu.canBurn();
+        v.canAcceptNewBase = q.canAcceptNewBase;
         v.burnState = q.burnState;
         v.burnMessage = q.burnMessage;
         v.thermalPaused = q.thermalPaused;

@@ -1539,7 +1539,11 @@ public final class EngineTest {
                 w100Count == 1 && notPausedAt101 && w100AfterReset == 2,
                 "w100=" + w100Count + " notPaused101=" + notPausedAt101 + " afterReset=" + w100AfterReset);
 
-        // 12. Red-Team H1: burnPending always false -> timeout -> UNCONFIRMED (NO rebase/NO lastGoodVe overwrite); gap while SENT -> UNCONFIRMED; replay blocks Burn
+        // 12. Red-Team H1 + firmware no-flag UX:
+        // (a) Healthy 3s window with no burnPending pulse (<= 15 bytes at idle or missed pulse) -> INFO + canAcceptNewBase (NO auto-rebase!)
+        // (b) Unhealthy window (volt < 10.8V) -> WARN "Burn não confirmado, repita." + canAcceptNewBase=false
+        // (c) Gap > 1.5s while SENT -> WARN "Burn não confirmado, repita." + canAcceptNewBase=false
+        // (d) replay blocks Burn
         Simulator sH1 = sim(34);
         sH1.publishBurnPending = true;
         Tuner qH1 = new Tuner(sH1);
@@ -1556,21 +1560,68 @@ public final class EngineTest {
         Grid baseH1 = qH1.base;
         Grid goodH1 = qH1.current.with(Grid.copy(baseH1.v));
         qH1.lastGoodVe = goodH1;
+        int ev0 = qH1.events.size();
         qH1.requestBurn(h1i * 0.1);
-        // Never assert burnPending=true for 6 s -> must timeout as UNCONFIRMED without rebase or lastGoodVe overwrite
-        for (int k = 0; k < 65; k++, h1i++) {
+        // Never assert burnPending=true for 3.5 s (healthy window: <= 15 bytes at idle / missed pulse)
+        for (int k = 0; k < 35; k++, h1i++) {
             Frame f = steady(qH1, h1i, 900, 36, 1.0);
             f.t = h1i * 0.1; f.secl = 10 + Math.floor(f.t); f.tps = 0.5; f.volt = 12.8; f.burnPendingKnown = true; f.burnPending = false;
             qH1.offer(f);
         }
-        boolean h1TimeoutOk = qH1.burnState == Tuner.BurnState.UNCONFIRMED && qH1.base == baseH1 && qH1.lastGoodVe == goodH1;
-        // Gap > 1.5s while SENT -> UNCONFIRMED without rebase
+        boolean infoNoFlag = qH1.burnState == Tuner.BurnState.UNCONFIRMED
+                && qH1.canAcceptNewBase
+                && Tuner.BURN_NO_FLAG_MSG.equals(qH1.burnMessage)
+                && qH1.base == baseH1 && qH1.lastGoodVe == goodH1
+                && qH1.events.subList(ev0, qH1.events.size()).stream().anyMatch(e -> e.level == Tuner.Level.INFO && e.text.equals(Tuner.BURN_NO_FLAG_MSG));
+        // canAcceptNewBase clears on new requestBurn, gap > 1.5s, reboot, and undo()
         qH1.requestBurn(h1i * 0.1);
-        boolean sentNow = qH1.burnState == Tuner.BurnState.SENT;
+        boolean clearedOnNewBurn = !qH1.canAcceptNewBase && qH1.burnState == Tuner.BurnState.SENT;
+        // Gap > 1.5s while SENT -> WARN "Burn não confirmado, repita." without rebase or button
         Frame fGapH1 = steady(qH1, h1i, 900, 36, 1.0);
         fGapH1.t = h1i * 0.1 + 2.0; fGapH1.secl = 10 + Math.floor(fGapH1.t); fGapH1.tps = 0.5; fGapH1.volt = 12.8; fGapH1.burnPendingKnown = true; fGapH1.burnPending = false;
         qH1.offer(fGapH1);
-        boolean h1GapOk = sentNow && qH1.burnState == Tuner.BurnState.UNCONFIRMED && qH1.base == baseH1;
+        boolean h1GapOk = qH1.burnState == Tuner.BurnState.UNCONFIRMED && !qH1.canAcceptNewBase && "Burn não confirmado, repita.".equals(qH1.burnMessage) && qH1.base == baseH1;
+        // Low voltage during 3s window -> WARN "Burn não confirmado, repita." without button
+        for (int k = 0; k < 25; k++, h1i++) {
+            Frame f = steady(qH1, h1i, 900, 36, 1.0);
+            f.t = fGapH1.t + (k + 1) * 0.1; f.secl = 10 + Math.floor(f.t); f.tps = 0.5; f.volt = 12.8; f.burnPendingKnown = true; f.burnPending = false;
+            qH1.offer(f);
+        }
+        double tLv0 = qH1.last.t;
+        qH1.requestBurn(tLv0 + 0.05);
+        for (int k = 0; k < 35; k++) {
+            Frame f = steady(qH1, h1i++, 900, 36, 1.0);
+            f.t = tLv0 + 0.1 + k * 0.1; f.secl = 10 + Math.floor(f.t); f.tps = 0.5;
+            f.volt = k == 5 ? 10.4 : 12.8; // voltage dip breaks healthy window
+            f.burnPendingKnown = true; f.burnPending = false;
+            qH1.offer(f);
+        }
+        boolean lowVWarnOk = qH1.burnState == Tuner.BurnState.UNCONFIRMED && !qH1.canAcceptNewBase && "Burn não confirmado, repita.".equals(qH1.burnMessage) && qH1.base == baseH1;
+        // Explicit acceptNewBase() after healthy no-flag window resets +-8% and hides button; undo() before click works too
+        double tNb0 = qH1.last.t;
+        qH1.requestBurn(tNb0 + 0.05);
+        for (int k = 0; k < 35; k++) {
+            Frame f = steady(qH1, h1i++, 900, 36, 1.0);
+            f.t = tNb0 + 0.1 + k * 0.1; f.secl = 10 + Math.floor(f.t); f.tps = 0.5; f.volt = 12.8; f.burnPendingKnown = true; f.burnPending = false;
+            qH1.offer(f);
+        }
+        boolean offerBeforeClick = qH1.canAcceptNewBase;
+        qH1.acceptNewBase(qH1.last.t + 0.1);
+        boolean acceptedManual = !qH1.canAcceptNewBase && qH1.base.same(qH1.current.v) && qH1.burnState == Tuner.BurnState.IDLE;
+        // Clear canAcceptNewBase on undo(), gap > 1.5s, and reboot
+        qH1.canAcceptNewBase = true;
+        qH1.undo(qH1.last.t + 0.2);
+        boolean clearedOnUndo = !qH1.canAcceptNewBase;
+        qH1.canAcceptNewBase = true;
+        Frame fGpClear = steady(qH1, h1i++, 900, 36, 1.0);
+        fGpClear.t = qH1.last.t + 2.0; fGpClear.secl = 10 + Math.floor(fGpClear.t); fGpClear.volt = 12.8;
+        qH1.offer(fGpClear);
+        boolean clearedOnGap = !qH1.canAcceptNewBase;
+        qH1.canAcceptNewBase = true;
+        Frame fRbClear = steady(qH1, h1i++, 900, 36, 1.0);
+        fRbClear.t = qH1.last.t + 0.1; fRbClear.secl = 0; fRbClear.volt = 12.8;
+        qH1.offer(fRbClear);
+        boolean clearedOnReb = !qH1.canAcceptNewBase;
         // Replay blocks requestBurn & readyToBurnNow
         final boolean[] isRep = {true};
         Ecu repEcu = new Ecu() {
@@ -1592,9 +1643,11 @@ public final class EngineTest {
         qRep.verified = true;
         boolean repBlocked = false;
         try { qRep.requestBurn(1.0); } catch (IllegalStateException ex) { repBlocked = ex.getMessage().contains("reprodução"); }
-        check("Red-Team H1: timeout/gap sem burnPending -> UNCONFIRMED sem rebase; replay bloqueia Burn",
-                h1TimeoutOk && h1GapOk && repBlocked,
-                "timeout=" + h1TimeoutOk + " gap=" + h1GapOk + " replay=" + repBlocked);
+        check("Burn no-flag UX + H1: <=15 cél. INFO + botão; gap/lowV WARN; aceite manual; limpa em undo/gap/reboot/novo Burn; replay bloqueia",
+                infoNoFlag && clearedOnNewBurn && h1GapOk && lowVWarnOk && offerBeforeClick && acceptedManual
+                        && clearedOnUndo && clearedOnGap && clearedOnReb && repBlocked,
+                String.format("info=%s new=%s gap=%s lowV=%s offer=%s acc=%s undo=%s gp=%s rb=%s rep=%s",
+                        infoNoFlag, clearedOnNewBurn, h1GapOk, lowVWarnOk, offerBeforeClick, acceptedManual, clearedOnUndo, clearedOnGap, clearedOnReb, repBlocked));
 
         // 13. Red-Team H2: secl wraparound with gapS >= 10s AND gapS >= 3s with secl <= 2 trigger reboot!
         Tuner qH2 = new Tuner(sim(35));

@@ -1022,7 +1022,10 @@ final class Cockpit extends JComponent {
         boolean recentWarnOrStop = n > 0 && v.events.get(n - 1).level != Tuner.Level.INFO;
         if (System.currentTimeMillis() < noteUntil) ink.para(g, note, x + 14 * s, ey + 21 * s, w - 28 * s, 3, 16, ink.text(12.5, true), ink.accent);
         else if (!recentWarnOrStop && (v.burnState == Tuner.BurnState.QUEUED || !v.burnMessage.isEmpty()))
-            ink.para(g, v.burnMessage, x + 14 * s, ey + 21 * s, w - 28 * s, 3, 16, ink.text(12.5, true), v.burnState == Tuner.BurnState.CONFIRMED ? ink.good : v.burnState == Tuner.BurnState.QUEUED ? ink.warn : ink.accent);
+            ink.para(g, v.burnMessage, x + 14 * s, ey + 21 * s, w - 28 * s, 3, 16, ink.text(12.0, true),
+                    v.burnState == Tuner.BurnState.CONFIRMED ? ink.good
+                            : v.burnState == Tuner.BurnState.QUEUED ? ink.warn
+                            : ink.accent);
         else if (n == 0) ink.para(g, "Avisos importantes aparecem aqui: reinício da ECU, temperatura, mistura pobre em carga e Burn.", x + 14 * s, ey + 21 * s, w - 28 * s, 3, 16, ink.text(11.5, false), ink.soft);
         else {
             Tuner.Event e = v.events.get(n - 1);
@@ -1241,6 +1244,12 @@ final class Cockpit extends JComponent {
                 boolean canClickBurn = v.canBurn && v.connected && !v.replay && v.burnState != Tuner.BurnState.SENT && (v.edited > 0 || v.limit > 0);
                 a += button(g, "aceitar", burnLbl, a, y, h, v.limit > 0 ? 2 : 0, canClickBurn ? () -> accept(q, v) : null,
                         "Grava a VE atual na ECU via Burn (parado ou lenta estável por 2 s)", tight) + (tight ? 1.2 : compact ? 1.5 : 2.0) * gap;
+            }
+            if (v.canAcceptNewBase) {
+                String nbLbl = tight ? "Nova base" : "Usar como nova base";
+                a += button(g, "usar_nova_base", nbLbl, a, y, h, 1,
+                        () -> q.post("Usar como nova base", () -> q.tuner.acceptNewBase(q.now())),
+                        "Aceita o mapa atual como nova base (±8% reinicia). A ECU não mostrou burnPending (normal com poucas células).", tight) + gap;
             }
             if (v.restoreDiffCount > 0) {
                 String whenTxt = formatBackupTime(v.restoreSavedAtMs);
@@ -1588,7 +1597,7 @@ final class Cockpit extends JComponent {
                 (v.spike < 0 ? "" : "CONFIRA " + Coach.point(v, v.spike) + ": ficou destacada das vizinhas (" + Math.round(v.base[v.spike]) + " › " + Math.round(v.now[v.spike]) + "). Pode ser real num mapa de ITB, mas olhe antes.\n")
                         + v.edited + " células mudaram em RAM desde a última base.\n"
                         + whenMsg + "\n"
-                        + "A nova base só é aceita depois que o Burn é confirmado (burnPending) ou enviado.");
+                        + "A nova base só é aceita quando confirmada via burnPending, ou pelo clique explícito em \"Usar como nova base\" quando a ECU não mostra a flag.");
         z.yes = "Gravar na ECU (Burn)";
         z.run = () -> q.post("Gravar na ECU (Burn)", () -> q.tuner.requestBurn(q.now()));
         if (!v.canBurn) z.blocked = "Burn indisponível nesta fonte.";
