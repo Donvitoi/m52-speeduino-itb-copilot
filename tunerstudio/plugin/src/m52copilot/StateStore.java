@@ -54,6 +54,7 @@ final class StateStore {
     private final AtomicReference<byte[]> pendingVe = new AtomicReference<>();
     private final AtomicLong serializations = new AtomicLong();
     private volatile boolean dirty;
+    private volatile long lastSnapshotMs;
     private volatile long lastSavedMs;
     private volatile long lastVeSavedMs;
     private volatile boolean stopped;
@@ -63,6 +64,7 @@ final class StateStore {
         this.file = file;
         this.veFile = veBackupPathFor(file);
         this.logFile = logPathFor(file);
+        this.lastSnapshotMs = System.currentTimeMillis();
         this.ioThread = new Thread(this::ioLoop, "m52-io");
         this.ioThread.setDaemon(true);
         this.ioThread.start();
@@ -109,9 +111,10 @@ final class StateStore {
     /** Switches target checkpoint path when the live tune's {@link ConfigFingerprint} changes. */
     void rotateTarget(Path nextFile) {
         synchronized (ioLock) {
-            pending.set(null);
-            pendingVe.set(null);
+            flushPending();
+            flushPendingVe();
             dirty = false;
+            lastSnapshotMs = System.currentTimeMillis();
             file = nextFile;
             veFile = veBackupPathFor(nextFile);
             logFile = logPathFor(nextFile);
@@ -126,19 +129,21 @@ final class StateStore {
     boolean isDirty() { return dirty; }
 
     boolean isSaveDue(long nowMs) {
-        return !stopped && dirty && nowMs - lastSavedMs >= COALESCE_MS;
+        return !stopped && dirty && nowMs - lastSnapshotMs >= COALESCE_MS;
     }
 
     long serializationCount() { return serializations.get(); }
 
-    /** Serializes the learner on the owning worker thread ({@code m52-copilot}) and queues bytes for {@code m52-io}. */
+    long lastSavedMs() { return lastSavedMs; }
+
+    /** Serializes the learner on the owning worker thread ({@code m52-copilot}) and queues bytes for immediate write on {@code m52-io}. */
     void snapshotNow(Learner learner, ConfigFingerprint fp) {
         if (stopped || learner == null || fp == null) return;
         try {
             byte[] payload = serialize(learner, fp);
             serializations.incrementAndGet();
             dirty = false;
-            lastSavedMs = System.currentTimeMillis();
+            lastSnapshotMs = System.currentTimeMillis();
             pending.set(payload);
         } catch (IOException ignored) {
             // fail-closed: keep previous good file on disk
@@ -182,7 +187,9 @@ final class StateStore {
             writeAtomic(file, payload);
             pending.set(null);
             dirty = false;
-            lastSavedMs = System.currentTimeMillis();
+            long now = System.currentTimeMillis();
+            lastSnapshotMs = now;
+            lastSavedMs = now;
         }
     }
 
@@ -204,7 +211,8 @@ final class StateStore {
             if (pendingVe.get() != null && now - lastVeSavedMs >= VE_COALESCE_MS) {
                 flushPendingVe();
             }
-            if (pending.get() != null && now - lastSavedMs >= COALESCE_MS) {
+            // snapshotNow() already enforces COALESCE_MS for periodic saves; flush queued snapshots immediately.
+            if (pending.get() != null) {
                 flushPending();
             }
         }
@@ -423,11 +431,17 @@ final class StateStore {
         }
     }
 
+    static int estimatedCapacity(Learner l, ConfigFingerprint fp) {
+        int rows = l.base.rows(), cols = l.base.cols(), n = l.x.length;
+        // Exact upper-triangular UDU^T payload (~274 KiB / 280,928 B for 16x16):
+        // magic+ver+fpLen(16) + fp + base axes/grid + u+d (n*(n+1)*4) + x+6 arrays+visits (n*60) + margin(256).
+        int cap = 16 + fp.digest.length() + (rows + cols + rows * cols) * 8 + n * (n + 1) * 4 + n * 60 + 256;
+        return Math.max(4096, cap);
+    }
+
     static byte[] serialize(Learner l, ConfigFingerprint fp) throws IOException {
         int rows = l.base.rows(), cols = l.base.cols(), n = l.x.length;
-        // Pre-size exact upper-triangular UDU^T payload (~271 KB for 16x16) to eliminate buffer reallocations.
-        int cap = 16 + fp.digest.length() + (rows + cols + rows * cols) * 8 + n * (n + 1) * 4 + n * 52 + 256;
-        ByteArrayOutputStream bos = new ByteArrayOutputStream(Math.max(4096, cap));
+        ByteArrayOutputStream bos = new ByteArrayOutputStream(estimatedCapacity(l, fp));
         DataOutputStream out = new DataOutputStream(bos);
         out.write(MAGIC);
         out.writeInt(FORMAT_VERSION);

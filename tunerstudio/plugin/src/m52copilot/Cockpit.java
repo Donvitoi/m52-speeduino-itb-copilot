@@ -21,6 +21,7 @@ import java.awt.event.ActionEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.MouseWheelEvent;
+import java.awt.event.WindowStateListener;
 import java.awt.geom.Arc2D;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.Path2D;
@@ -119,16 +120,18 @@ final class Cockpit extends JComponent {
     private Ink ink = Ink.NIGHT;
     private final Settings settings = new Settings();
     private Settings draftSettings;
-    private double s = 1, uiScale = 1.0, scroll, scrollMax, cost, fps = 15, detectedDeviceScale = 1.0;
+    private double s = 1, uiScale = 1.0, scroll, scrollMax, detectedDeviceScale = 1.0;
+    private volatile double cost, fps = 15;
     private int phase = -1, mode, voiceLevel;
     private int prefW = 1180, prefH = 740, dragResW = 1180, dragResH = 740;
-    private boolean briefed, displayOpen, settingsOpen, dirty = true, wasMinimized;
+    private boolean briefed, displayOpen, settingsOpen, dirty = true, wasMinimized, hasPainted;
+    private Window listenedWindow;
     private Session.View lastHeaderView;
     private Ink lastHeaderInk;
     private boolean lastHeaderHot;
     private HeaderModel cachedHeader;
     private long lastVisualSig = Long.MIN_VALUE;
-    private long lastPaintWallMs;
+    private long lastPaintNs;
     volatile int repaints, skippedRepaints;
     java.util.function.BooleanSupplier minimizedProbe;
     private boolean noteWasActive;
@@ -138,7 +141,7 @@ final class Cockpit extends JComponent {
     private Rectangle2D scaleTrack, resTrack, dragTrack;
     private BufferedImage gridCache, goalsCache;
     private long gridImmSig = Long.MIN_VALUE, gridTintSig = Long.MIN_VALUE, goalsSig = Long.MIN_VALUE;
-    private long lastGridBuildMs;
+    private long lastGridBuildNs;
     private int cacheW, cacheH, gCacheW, gCacheH;
     volatile int gridBuilds;
     private final List<String[]> cachedGoalHits = new ArrayList<>();
@@ -151,6 +154,18 @@ final class Cockpit extends JComponent {
     private long noteUntil, spokenAt, lastFrameNs;
     private File folder;
     private final Timer timer = new Timer(Settings.FLUENCY_DELAY_MS[Settings.FLUENCY_NORMAL], e -> tick());
+    private final WindowStateListener windowStateListener = e -> {
+        boolean nowMin = isMinimized();
+        if (!nowMin && wasMinimized) {
+            wasMinimized = false;
+            dirty = true;
+            timer.setDelay(windowActive() ? settings.targetDelayMs() : Settings.UNFOCUSED_DELAY_MS);
+            tickBody();
+        } else if (nowMin && !wasMinimized) {
+            wasMinimized = true;
+            timer.setDelay(Settings.MINIMIZED_DELAY_MS);
+        }
+    };
 
     Cockpit() {
         loadUiPrefs();
@@ -245,13 +260,26 @@ final class Cockpit extends JComponent {
         });
     }
 
+    private void syncWindowListener() {
+        Window w = SwingUtilities.getWindowAncestor(this);
+        if (w == listenedWindow) return;
+        if (listenedWindow != null) listenedWindow.removeWindowStateListener(windowStateListener);
+        listenedWindow = w;
+        if (listenedWindow != null) listenedWindow.addWindowStateListener(windowStateListener);
+    }
+
     @Override public void addNotify() {
         super.addNotify();
+        syncWindowListener();
         timer.start();
     }
 
     @Override public void removeNotify() {
         timer.stop();
+        if (listenedWindow != null) {
+            listenedWindow.removeWindowStateListener(windowStateListener);
+            listenedWindow = null;
+        }
         super.removeNotify();
     }
 
@@ -333,9 +361,11 @@ final class Cockpit extends JComponent {
     void applySettings(Settings next, boolean save) {
         if (next == null) return;
         settings.copyFrom(next);
+        lastHeaderView = null;
+        cachedHeader = null;
         if (live != null) live.applySettings(settings);
         if (other != null) other.applySettings(settings);
-        timer.setDelay(windowActive() ? settings.targetDelayMs() : Settings.UNFOCUSED_DELAY_MS);
+        timer.setDelay(isMinimized() ? Settings.MINIMIZED_DELAY_MS : windowActive() ? settings.targetDelayMs() : Settings.UNFOCUSED_DELAY_MS);
         dirty = true;
         if (save) saveUiPrefs();
         repaint();
@@ -353,8 +383,11 @@ final class Cockpit extends JComponent {
         return new Session.PerfSnapshot(fps, cost, repaints, skippedRepaints, gridBuilds);
     }
 
-    static boolean shouldRepaint(long sig, long lastSig, boolean dirty, boolean animating, boolean noteChanged, long nowMs, long lastPaintMs) {
-        return dirty || sig != lastSig || animating || noteChanged || (nowMs - lastPaintMs >= 1000L);
+    static final long SAFETY_NET_NS = 1_000_000_000L;
+    static final long TINT_REBUILD_INTERVAL_NS = 500_000_000L;
+
+    static boolean shouldRepaint(long sig, long lastSig, boolean dirty, boolean animating, boolean noteChanged, long nowNs, long lastPaintNs, boolean hasPainted) {
+        return dirty || !hasPainted || sig != lastSig || animating || noteChanged || (nowNs - lastPaintNs >= SAFETY_NET_NS);
     }
 
     boolean isMinimized() {
@@ -768,9 +801,11 @@ final class Cockpit extends JComponent {
     }
 
     private void tickBody() {
+        syncWindowListener();
         Session q = session();
         Session.View v = q == null ? null : q.view;
         long t = System.currentTimeMillis();
+        long nowNs = System.nanoTime();
         boolean minimized = isMinimized();
         boolean active = windowActive();
         int targetDelay = minimized
@@ -821,7 +856,7 @@ final class Cockpit extends JComponent {
         boolean noteChanged = noteActive != noteWasActive;
         noteWasActive = noteActive;
         long sig = v == null ? (error.hashCode() * 31L + (ink == Ink.NIGHT ? 1 : 2)) : visualSignature(q, v, phase < 0 ? v.phase : phase, headerModel(v));
-        if (shouldRepaint(sig, lastVisualSig, dirty, animating, noteChanged, t, lastPaintWallMs)) {
+        if (shouldRepaint(sig, lastVisualSig, dirty, animating, noteChanged, nowNs, lastPaintNs, hasPainted)) {
             dirty = false;
             lastVisualSig = sig;
             repaints++;
@@ -838,7 +873,8 @@ final class Cockpit extends JComponent {
             skippedRepaints++;
             return;
         }
-        lastPaintWallMs = System.currentTimeMillis();
+        lastPaintNs = System.nanoTime();
+        hasPainted = true;
         Graphics2D g = (Graphics2D) g0.create();
         long begun = System.nanoTime();
         try {
@@ -1147,9 +1183,9 @@ final class Cockpit extends JComponent {
         int bh = Math.max(16, (int) Math.ceil(logicalH * bufScale));
         long immSig = gridImmediateSignature(v, bw, bh, bufScale);
         long tintSig = gridTintSignature(v);
-        long nowMs = System.currentTimeMillis();
+        long nowNs = System.nanoTime();
         boolean mustRebuild = gridCache == null || cacheW != bw || cacheH != bh || immSig != gridImmSig;
-        boolean tintRebuild = !mustRebuild && tintSig != gridTintSig && (nowMs - lastGridBuildMs >= 500L);
+        boolean tintRebuild = !mustRebuild && tintSig != gridTintSig && (nowNs - lastGridBuildNs >= TINT_REBUILD_INTERVAL_NS);
         if (mustRebuild || tintRebuild) {
             if (gridCache == null || cacheW != bw || cacheH != bh) {
                 gridCache = new BufferedImage(bw, bh, BufferedImage.TYPE_INT_RGB);
@@ -1206,7 +1242,7 @@ final class Cockpit extends JComponent {
             }
             gridImmSig = immSig;
             gridTintSig = tintSig;
-            lastGridBuildMs = nowMs;
+            lastGridBuildNs = nowNs;
             gridBuilds++;
         }
         g.drawImage(gridCache, (int) Math.round(ox), (int) Math.round(oy), (int) Math.round(logicalW), (int) Math.round(logicalH), null);

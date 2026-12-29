@@ -1781,13 +1781,17 @@ public final class EngineTest {
             }
         }
 
-        // 19. v2.4.1: StateStore lazy dirty + <= 1 serialization per 30s + final snapshot on stop() & sleep() reloads (M52UDU2)
+        // 19. v2.4.1 (+ Red-Team H1/M1/L3): StateStore lazy dirty, exact presize (zero doubling),
+        //     immediate flush on sleep() WITHOUT stop(), no redundant snapshot when clean, and stop() reloads M52UDU2
         java.nio.file.Path tmpSt = java.nio.file.Files.createTempDirectory("m52_lazy_st_");
         try {
             Simulator sLz = sim(39);
             ConfigFingerprint fpLz = ConfigFingerprint.of(sLz);
             java.nio.file.Path stFile = tmpSt.resolve("state_" + fpLz.shortId() + ".bin");
             Session ses = new Session(Session.Kind.LIVE, sLz, stFile);
+            int estCap = StateStore.estimatedCapacity(ses.tuner.learner, fpLz);
+            int exactLen = StateStore.serialize(ses.tuner.learner, fpLz).length;
+            boolean noDoubling = exactLen <= estCap;
             for (int k = 0; k < 60; k++) {
                 Frame f = steady(ses.tuner, k, 2200, 46, 1.05);
                 f.t = k * 0.1; f.secl = Math.floor(f.t);
@@ -1796,23 +1800,56 @@ public final class EngineTest {
             ses.start();
             Thread.sleep(500);
             long serDuringBurst = ses.stateSerializations();
-            // Sleep triggers an immediate final snapshot on worker thread
+            // Sleep queues snapshotNow() -> m52-io MUST flush to disk within ~1.5s WITHOUT calling stop()!
             ses.sleep();
-            Thread.sleep(300);
+            long sleepWaitStart = System.currentTimeMillis();
+            boolean flushedWithoutStop = false;
+            while (System.currentTimeMillis() - sleepWaitStart < 2000L) {
+                if (java.nio.file.Files.isRegularFile(stFile)) {
+                    flushedWithoutStop = true;
+                    break;
+                }
+                Thread.sleep(50);
+            }
             long serAfterSleep = ses.stateSerializations();
             // Stop stays non-blocking and closes store cleanly
             long tStop0 = System.nanoTime();
             ses.stop();
             long stopMs = (System.nanoTime() - tStop0) / 1_000_000L;
-            Thread.sleep(400);
+            Thread.sleep(300);
             Learner reloaded = new Learner(ses.tuner.base, 14.7);
             boolean loadedOk = StateStore.load(stFile, reloaded, fpLz);
-            check("v2.4.1: StateStore lazy (<=1/30s), snapshot em sleep/stop não-bloqueante recarrega M52UDU2",
-                    serDuringBurst <= 1 && serAfterSleep >= 1 && stopMs < 200 && loadedOk && reloaded.observations > 0,
-                    "burst=" + serDuringBurst + " sleep=" + serAfterSleep + " stopMs=" + stopMs + " loaded=" + loadedOk + " obs=" + reloaded.observations);
+            // Verify [H1] periodic cadence via lastSnapshotMs (not starved by lastSavedMs)
+            java.nio.file.Path stCad = tmpSt.resolve("state_cadence.bin");
+            StateStore cadStore = new StateStore(stCad);
+            cadStore.markDirty();
+            long tBase = System.currentTimeMillis();
+            boolean dueBefore = cadStore.isSaveDue(tBase + 30_000L);
+            cadStore.snapshotNow(reloaded, fpLz);
+            boolean notDueRightAfter = !cadStore.isSaveDue(tBase + 1000L);
+            Thread.sleep(1300L);
+            boolean diskAdvanced = cadStore.lastSavedMs() > 0 && java.nio.file.Files.isRegularFile(stCad);
+            cadStore.markDirty();
+            boolean dueNext30s = cadStore.isSaveDue(tBase + 31_000L);
+            cadStore.close();
+            // Verify [L3]: loaded session with observations > 0 and zero new observations does NOT re-serialize on sleep/stop
+            Session cleanSes = new Session(Session.Kind.LIVE, sim(40), stFile);
+            cleanSes.start();
+            Thread.sleep(200);
+            cleanSes.sleep();
+            Thread.sleep(200);
+            cleanSes.stop();
+            Thread.sleep(200);
+            boolean noRedundantSer = cleanSes.stateSerializations() == 0;
+            check("v2.4.1 (H1/M1/L3): presize exato (sem dobra), flush sleep() <1.5s sem stop(), cadência 30s sem starvation, sem re-serialização limpa",
+                    noDoubling && serDuringBurst == 0 && flushedWithoutStop && serAfterSleep == 1 && stopMs < 200
+                            && loadedOk && reloaded.observations > 0 && dueBefore && notDueRightAfter && diskAdvanced && dueNext30s && noRedundantSer,
+                    String.format("len=%d/%d burst=%d sleepFlushed=%s ser=%d stopMs=%d loaded=%s obs=%d cad=%s/%s/%s/%s cleanSer=%d",
+                            exactLen, estCap, serDuringBurst, flushedWithoutStop, serAfterSleep, stopMs, loadedOk, reloaded.observations,
+                            dueBefore, notDueRightAfter, diskAdvanced, dueNext30s, cleanSes.stateSerializations()));
             // Also verify stop() on never-started Session finalizes cleanly
             java.nio.file.Path stNever = tmpSt.resolve("state_never.bin");
-            Session neverStarted = new Session(Session.Kind.LIVE, sim(40), stNever);
+            Session neverStarted = new Session(Session.Kind.LIVE, sim(41), stNever);
             neverStarted.stop();
             check("v2.4.1: Session.stop() sem start() fecha StateStore com segurança", true, "ok");
         } finally {

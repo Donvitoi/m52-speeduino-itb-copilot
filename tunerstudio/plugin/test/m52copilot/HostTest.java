@@ -765,13 +765,14 @@ public final class HostTest {
     }
 
     private static void v241PerfTests() throws Exception {
-        // 1. Visual signature: unchanged -> 0 repaints; 1s safety net -> repaints; every safety field change -> immediate signature change
-        boolean quiet = !Cockpit.shouldRepaint(123L, 123L, false, false, false, 1500L, 1000L);
-        boolean net1s = Cockpit.shouldRepaint(123L, 123L, false, false, false, 2001L, 1000L);
-        boolean sigChanged = Cockpit.shouldRepaint(124L, 123L, false, false, false, 1050L, 1000L);
-        check("v2.4.1: shouldRepaint (inalterado=false, safety-net 1s=true, mudança=true)",
-                quiet && net1s && sigChanged,
-                "quiet=" + quiet + " net1s=" + net1s + " sigChanged=" + sigChanged);
+        // 1. Visual signature: unchanged -> 0 repaints; 1s monotonic ns safety net -> repaints; every safety field change -> immediate signature change
+        boolean quiet = !Cockpit.shouldRepaint(123L, 123L, false, false, false, 1_500_000_000L, 1_000_000_000L, true);
+        boolean net1s = Cockpit.shouldRepaint(123L, 123L, false, false, false, 2_000_000_001L, 1_000_000_000L, true);
+        boolean sigChanged = Cockpit.shouldRepaint(124L, 123L, false, false, false, 1_050_000_000L, 1_000_000_000L, true);
+        boolean firstPaint = Cockpit.shouldRepaint(123L, 123L, false, false, false, 100L, 0L, false);
+        check("v2.4.1: shouldRepaint monotônico ns (inalterado=false, safety-net 1s=true, mudança=true, first=true)",
+                quiet && net1s && sigChanged && firstPaint,
+                "quiet=" + quiet + " net1s=" + net1s + " sigChanged=" + sigChanged + " first=" + firstPaint);
 
         Host h = new Host(41);
         h.still = true;
@@ -807,6 +808,20 @@ public final class HostTest {
         check("v2.4.1: assinatura inalterada -> 0 repaints extras",
                 zeroRepaintUnchanged,
                 "dRepaint=" + (cp.repaints() - r0) + " dSkip=" + (cp.skippedRepaints() - sk0));
+
+        // [L1] applySettings clears header cache so pauseTemp change updates visualSignature immediately without a new View
+        long sigBeforeTemp = cp.currentVisualSignature();
+        double savedClt = origV.frame.clt;
+        origV.frame.clt = 100.0;
+        edt(() -> cp.applySettings(new Settings(103, 106, 75, true, 1), false));
+        long sigAt103 = cp.currentVisualSignature();
+        edt(() -> cp.applySettings(new Settings(99, 105, 75, true, 1), false));
+        long sigAt99 = cp.currentVisualSignature();
+        origV.frame.clt = savedClt;
+        edt(() -> cp.applySettings(new Settings(103, 106, 75, true, 1), false));
+        check("v2.4.1 (L1): applySettings invalida cache do cabeçalho (cor CLT muda imediatamente)",
+                sigAt99 != sigAt103 && sigAt103 != sigBeforeTemp,
+                "before=" + sigBeforeTemp + " at103=" + sigAt103 + " at99=" + sigAt99);
 
         // 2. Minimized (ICONIFIED): skips repaint & slows timer to 500ms while Session keeps reading/disarming
         final boolean[] min = {true};

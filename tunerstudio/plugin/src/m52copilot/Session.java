@@ -172,7 +172,7 @@ final class Session {
         }
         // Clear lingering interrupt flag before taking final snapshot on worker exit.
         Thread.interrupted();
-        if (tuner.fingerprint != null && (stateStore.isDirty() || tuner.learner.observations > 0)) {
+        if (tuner.fingerprint != null && stateStore.isDirty()) {
             stateStore.snapshotNow(tuner.learner, tuner.fingerprint);
         }
         Frame lf = tuner.last;
@@ -470,7 +470,7 @@ final class Session {
                 if (asleep) {
                     if (sleepSnapshotRequested) {
                         sleepSnapshotRequested = false;
-                        if (stateStore != null && tuner.fingerprint != null && (stateStore.isDirty() || tuner.learner.observations > 0)) {
+                        if (stateStore != null && tuner.fingerprint != null && stateStore.isDirty()) {
                             stateStore.snapshotNow(tuner.learner, tuner.fingerprint);
                         }
                     }
@@ -534,6 +534,9 @@ final class Session {
                 if (stateStore != null && tuner.fingerprint != null) {
                     if (storeFp == null || !tuner.fingerprint.matchesExact(storeFp)) {
                         String oldFp = storeFp == null ? "none" : storeFp.shortId();
+                        if (storeFp != null && stateStore.isDirty()) {
+                            stateStore.snapshotNow(tuner.learner, storeFp);
+                        }
                         Path nextTarget = persistDir != null
                                 ? persistDir.resolve("state_" + tuner.fingerprint.shortId() + ".bin")
                                 : StateStore.defaultPath(tuner.fingerprint);
