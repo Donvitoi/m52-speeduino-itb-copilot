@@ -471,8 +471,8 @@ final class Session {
                         tuner.disarm(now(), "Conexão USB perdida (> 1,5 s): acerto desligado por segurança." + (willRearm ? " Religo ao reconferir a tabela." : ""));
                         tuner.rearmAfterGapPending = willRearm;
                         voice.accept("Conexão perdida. Acerto desligado.");
-                        publish();
                     }
+                    publish();
                 }
                 tuner.checkBurnQueueWall(now());
                 if (watch != 0 && !tuner.ecu.online()) {

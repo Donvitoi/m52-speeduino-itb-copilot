@@ -1247,8 +1247,9 @@ final class Cockpit extends JComponent {
             }
             if (v.canAcceptNewBase) {
                 String nbLbl = tight ? "Nova base" : "Usar como nova base";
+                boolean nbReady = v.connected && !v.replay && v.verified;
                 a += button(g, "usar_nova_base", nbLbl, a, y, h, 1,
-                        () -> q.post("Usar como nova base", () -> q.tuner.acceptNewBase(q.now())),
+                        nbReady ? () -> q.post("Usar como nova base", () -> q.tuner.acceptNewBase(q.now())) : null,
                         "Aceita o mapa atual como nova base (±8% reinicia). A ECU não mostrou burnPending (normal com poucas células).", tight) + gap;
             }
             if (v.restoreDiffCount > 0) {

@@ -1295,7 +1295,7 @@ public final class EngineTest {
         qNoBp.requestBurn(3.0);
         check("v2.4 Burn sem canal burnPending -> UNCONFIRMED sem rebase da base",
                 sNoBp.burns == 1 && qNoBp.burnState == Tuner.BurnState.UNCONFIRMED
-                        && "Burn enviado, sem confirmação".equals(qNoBp.burnMessage)
+                        && "Burn não confirmado, repita.".equals(qNoBp.burnMessage)
                         && !qNoBp.base.same(qNoBp.current.v),
                 qNoBp.burnState + " / " + qNoBp.burnMessage);
 
@@ -1608,20 +1608,37 @@ public final class EngineTest {
         boolean offerBeforeClick = qH1.canAcceptNewBase;
         qH1.acceptNewBase(qH1.last.t + 0.1);
         boolean acceptedManual = !qH1.canAcceptNewBase && qH1.base.same(qH1.current.v) && qH1.burnState == Tuner.BurnState.IDLE;
-        // Clear canAcceptNewBase on undo(), gap > 1.5s, and reboot
-        qH1.canAcceptNewBase = true;
+        // Clear canAcceptNewBase AND burnMessage on undo(), gap > 1.5s, reboot, logDrop(), refresh(), and RAM write (n > 0)
+        qH1.canAcceptNewBase = true; qH1.burnState = Tuner.BurnState.UNCONFIRMED; qH1.burnMessage = Tuner.BURN_NO_FLAG_MSG;
         qH1.undo(qH1.last.t + 0.2);
-        boolean clearedOnUndo = !qH1.canAcceptNewBase;
-        qH1.canAcceptNewBase = true;
+        boolean clearedOnUndo = !qH1.canAcceptNewBase && qH1.burnMessage.isEmpty() && qH1.burnState == Tuner.BurnState.IDLE;
+        qH1.canAcceptNewBase = true; qH1.burnState = Tuner.BurnState.UNCONFIRMED; qH1.burnMessage = Tuner.BURN_NO_FLAG_MSG;
+        qH1.logDrop(2.0, qH1.last.secl, qH1.last.rpm, qH1.last.volt, qH1.last.t + 2.0);
+        boolean clearedOnLogDrop = !qH1.canAcceptNewBase && qH1.burnMessage.isEmpty() && qH1.burnState == Tuner.BurnState.IDLE;
+        qH1.liveDropLogged = false;
+        qH1.canAcceptNewBase = true; qH1.burnState = Tuner.BurnState.UNCONFIRMED; qH1.burnMessage = Tuner.BURN_NO_FLAG_MSG;
         Frame fGpClear = steady(qH1, h1i++, 900, 36, 1.0);
         fGpClear.t = qH1.last.t + 2.0; fGpClear.secl = 10 + Math.floor(fGpClear.t); fGpClear.volt = 12.8;
         qH1.offer(fGpClear);
-        boolean clearedOnGap = !qH1.canAcceptNewBase;
-        qH1.canAcceptNewBase = true;
+        boolean clearedOnGap = !qH1.canAcceptNewBase && qH1.burnMessage.isEmpty();
+        qH1.canAcceptNewBase = true; qH1.burnState = Tuner.BurnState.UNCONFIRMED; qH1.burnMessage = Tuner.BURN_NO_FLAG_MSG;
         Frame fRbClear = steady(qH1, h1i++, 900, 36, 1.0);
         fRbClear.t = qH1.last.t + 0.1; fRbClear.secl = 0; fRbClear.volt = 12.8;
         qH1.offer(fRbClear);
-        boolean clearedOnReb = !qH1.canAcceptNewBase;
+        boolean clearedOnReb = !qH1.canAcceptNewBase && qH1.burnMessage.isEmpty();
+        qH1.canAcceptNewBase = true; qH1.burnState = Tuner.BurnState.UNCONFIRMED; qH1.burnMessage = Tuner.BURN_NO_FLAG_MSG;
+        double[][] refEd = Grid.copy(qH1.current.v); refEd[2][3] += 2; sH1.setTable("veTable", refEd);
+        qH1.refresh(qH1.last.t + 0.2);
+        boolean clearedOnRefresh = !qH1.canAcceptNewBase && qH1.burnMessage.isEmpty() && qH1.burnState == Tuner.BurnState.IDLE;
+        // Write (n > 0) clears pending base offer so post-Burn RAM edits cannot be accepted as burned!
+        Simulator sWr = sim(38);
+        Tuner qWr = new Tuner(sWr);
+        for (int k = 0; k < 40; k++) qWr.offer(steady(qWr, k, 2200, 46, 1.10));
+        qWr.arm(qWr.last.t);
+        qWr.canAcceptNewBase = true; qWr.burnState = Tuner.BurnState.UNCONFIRMED; qWr.burnMessage = Tuner.BURN_NO_FLAG_MSG;
+        int w0 = qWr.writes;
+        for (int k = 40; k < 80 && qWr.writes == w0; k++) qWr.offer(steady(qWr, k, 2200, 46, 1.10));
+        boolean clearedOnWrite = qWr.writes > w0 && !qWr.canAcceptNewBase && qWr.burnMessage.isEmpty() && qWr.burnState == Tuner.BurnState.IDLE;
         // Replay blocks requestBurn & readyToBurnNow
         final boolean[] isRep = {true};
         Ecu repEcu = new Ecu() {
@@ -1643,11 +1660,11 @@ public final class EngineTest {
         qRep.verified = true;
         boolean repBlocked = false;
         try { qRep.requestBurn(1.0); } catch (IllegalStateException ex) { repBlocked = ex.getMessage().contains("reprodução"); }
-        check("Burn no-flag UX + H1: <=15 cél. INFO + botão; gap/lowV WARN; aceite manual; limpa em undo/gap/reboot/novo Burn; replay bloqueia",
+        check("Burn no-flag UX + H1: <=15 cél. INFO + botão; gap/lowV WARN; aceite manual; limpa em undo/logDrop/write/refresh/gap/reboot/novo Burn; replay bloqueia",
                 infoNoFlag && clearedOnNewBurn && h1GapOk && lowVWarnOk && offerBeforeClick && acceptedManual
-                        && clearedOnUndo && clearedOnGap && clearedOnReb && repBlocked,
-                String.format("info=%s new=%s gap=%s lowV=%s offer=%s acc=%s undo=%s gp=%s rb=%s rep=%s",
-                        infoNoFlag, clearedOnNewBurn, h1GapOk, lowVWarnOk, offerBeforeClick, acceptedManual, clearedOnUndo, clearedOnGap, clearedOnReb, repBlocked));
+                        && clearedOnUndo && clearedOnLogDrop && clearedOnWrite && clearedOnRefresh && clearedOnGap && clearedOnReb && repBlocked,
+                String.format("info=%s new=%s gap=%s lowV=%s offer=%s acc=%s undo=%s drop=%s wr=%s ref=%s gp=%s rb=%s rep=%s",
+                        infoNoFlag, clearedOnNewBurn, h1GapOk, lowVWarnOk, offerBeforeClick, acceptedManual, clearedOnUndo, clearedOnLogDrop, clearedOnWrite, clearedOnRefresh, clearedOnGap, clearedOnReb, repBlocked));
 
         // 13. Red-Team H2: secl wraparound with gapS >= 10s AND gapS >= 3s with secl <= 2 trigger reboot!
         Tuner qH2 = new Tuner(sim(35));
