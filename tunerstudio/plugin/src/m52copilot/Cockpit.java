@@ -125,7 +125,7 @@ final class Cockpit extends JComponent {
     private int phase = -1, mode, voiceLevel;
     private int prefW = 1180, prefH = 740, dragResW = 1180, dragResH = 740;
     private boolean briefed, displayOpen, settingsOpen, dirty = true, wasMinimized, hasPainted;
-    private Window listenedWindow;
+    private Window[] listenedWindows = new Window[0];
     private Session.View lastHeaderView;
     private Ink lastHeaderInk;
     private boolean lastHeaderHot;
@@ -261,11 +261,21 @@ final class Cockpit extends JComponent {
     }
 
     private void syncWindowListener() {
-        Window w = SwingUtilities.getWindowAncestor(this);
-        if (w == listenedWindow) return;
-        if (listenedWindow != null) listenedWindow.removeWindowStateListener(windowStateListener);
-        listenedWindow = w;
-        if (listenedWindow != null) listenedWindow.addWindowStateListener(windowStateListener);
+        Window head = SwingUtilities.getWindowAncestor(this);
+        int count = 0;
+        boolean same = true;
+        for (Window w = head; w != null; w = w.getOwner()) {
+            if (count >= listenedWindows.length || listenedWindows[count] != w) same = false;
+            count++;
+        }
+        if (same && count == listenedWindows.length) return;
+        for (Window old : listenedWindows) old.removeWindowStateListener(windowStateListener);
+        listenedWindows = new Window[count];
+        int i = 0;
+        for (Window w = head; w != null; w = w.getOwner()) {
+            w.addWindowStateListener(windowStateListener);
+            listenedWindows[i++] = w;
+        }
     }
 
     @Override public void addNotify() {
@@ -276,10 +286,8 @@ final class Cockpit extends JComponent {
 
     @Override public void removeNotify() {
         timer.stop();
-        if (listenedWindow != null) {
-            listenedWindow.removeWindowStateListener(windowStateListener);
-            listenedWindow = null;
-        }
+        for (Window old : listenedWindows) old.removeWindowStateListener(windowStateListener);
+        listenedWindows = new Window[0];
         super.removeNotify();
     }
 

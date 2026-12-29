@@ -1852,6 +1852,43 @@ public final class EngineTest {
             Session neverStarted = new Session(Session.Kind.LIVE, sim(41), stNever);
             neverStarted.stop();
             check("v2.4.1: Session.stop() sem start() fecha StateStore com segurança", true, "ok");
+            // [H1-R2] Rotating fingerprint MUST preserve state_<oldFp>.bin intact (never overwrite with new blank Learner!)
+            Simulator sRot = sim(42);
+            ConfigFingerprint oldFpRot = ConfigFingerprint.of(sRot);
+            java.nio.file.Path oldRotFile = tmpSt.resolve("state_" + oldFpRot.shortId() + ".bin");
+            Session rotSes = new Session(Session.Kind.LIVE, sRot, oldRotFile);
+            for (int k = 0; k < 50; k++) {
+                Frame f = steady(rotSes.tuner, k, 2200, 46, 1.05);
+                f.t = k * 0.1; f.secl = Math.floor(f.t);
+                rotSes.feed(f);
+            }
+            rotSes.start();
+            Thread.sleep(400);
+            rotSes.sleep();
+            Thread.sleep(1300); // wait for oldFp file to land on disk
+            Learner oldSaved = new Learner(rotSes.tuner.base, 14.7);
+            boolean oldLoadedBefore = StateStore.load(oldRotFile, oldSaved, oldFpRot);
+            int savedOldObs = oldSaved.observations;
+            rotSes.wake();
+            // Feed more frames so dirty=true, then change stoich & reloadSettings() so tuner.learner becomes blank under newFp
+            for (int k = 50; k < 70; k++) {
+                Frame f = steady(rotSes.tuner, k, 2200, 46, 1.05);
+                f.t = k * 0.1; f.secl = Math.floor(f.t);
+                rotSes.feed(f);
+            }
+            Thread.sleep(300);
+            rotSes.post("rot", () -> {
+                sRot.setScalar("stoich", 14.0);
+                rotSes.tuner.reloadSettings();
+            });
+            Thread.sleep(500);
+            rotSes.stop();
+            Thread.sleep(300);
+            Learner oldAfter = new Learner(rotSes.tuner.base, 14.7);
+            boolean oldIntactAfter = StateStore.load(oldRotFile, oldAfter, oldFpRot) && oldAfter.observations == savedOldObs && savedOldObs > 0;
+            check("v2.4.1 (H1-R2): rotação de fingerprint preserva state_<oldFp>.bin intacto",
+                    oldLoadedBefore && oldIntactAfter,
+                    "before=" + oldLoadedBefore + " obsBefore=" + savedOldObs + " obsAfter=" + oldAfter.observations);
         } finally {
             try (java.util.stream.Stream<java.nio.file.Path> walk = java.nio.file.Files.walk(tmpSt)) {
                 walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());

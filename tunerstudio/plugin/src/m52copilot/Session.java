@@ -172,7 +172,7 @@ final class Session {
         }
         // Clear lingering interrupt flag before taking final snapshot on worker exit.
         Thread.interrupted();
-        if (tuner.fingerprint != null && stateStore.isDirty()) {
+        if (tuner.fingerprint != null && storeFp != null && tuner.fingerprint.matchesExact(storeFp) && stateStore.isDirty()) {
             stateStore.snapshotNow(tuner.learner, tuner.fingerprint);
         }
         Frame lf = tuner.last;
@@ -470,7 +470,8 @@ final class Session {
                 if (asleep) {
                     if (sleepSnapshotRequested) {
                         sleepSnapshotRequested = false;
-                        if (stateStore != null && tuner.fingerprint != null && stateStore.isDirty()) {
+                        if (stateStore != null && tuner.fingerprint != null && storeFp != null
+                                && tuner.fingerprint.matchesExact(storeFp) && stateStore.isDirty()) {
                             stateStore.snapshotNow(tuner.learner, tuner.fingerprint);
                         }
                     }
@@ -534,9 +535,7 @@ final class Session {
                 if (stateStore != null && tuner.fingerprint != null) {
                     if (storeFp == null || !tuner.fingerprint.matchesExact(storeFp)) {
                         String oldFp = storeFp == null ? "none" : storeFp.shortId();
-                        if (storeFp != null && stateStore.isDirty()) {
-                            stateStore.snapshotNow(tuner.learner, storeFp);
-                        }
+                        // Do NOT snapshot the already-replaced tuner.learner under oldFp! rotateTarget() flushes any prior pending oldFp snapshot.
                         Path nextTarget = persistDir != null
                                 ? persistDir.resolve("state_" + tuner.fingerprint.shortId() + ".bin")
                                 : StateStore.defaultPath(tuner.fingerprint);
