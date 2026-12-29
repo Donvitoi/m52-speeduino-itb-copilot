@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "release/**"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Nota: M52-CoPilot.jar nao e recompilado no CI porque TunerStudioPluginAPI.jar
+# e proprietario da EFI Analytics e nunca e versionado neste repositorio.
+jobs:
+  ubuntu:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Verify RELEASE_SHA256 manifest
+        run: |
+          if ! sha256sum -c dist/RELEASE_SHA256.txt; then
+            echo "::error::Falha na verificacao SHA-256 de dist/RELEASE_SHA256.txt"
+            exit 1
+          fi
+
+      - name: Validate Stage A and Stage B MSQ tunes
+        run: |
+          if ! python3 scripts/validate_msq_tunes.py --audit dist/M52_StageA_ReadyToRun.msq --profile stage_a --ini dist/speeduino_m52_adv.ini; then
+            echo "::error::Falha na validacao do mapa dist/M52_StageA_ReadyToRun.msq (stage_a)"
+            exit 1
+          fi
+          if ! python3 scripts/validate_msq_tunes.py --audit dist/M52_StageB_ITB_Blended.msq --profile stage_b --ini dist/speeduino_m52_adv.ini; then
+            echo "::error::Falha na validacao do mapa dist/M52_StageB_ITB_Blended.msq (stage_b)"
+            exit 1
+          fi
+
+      - name: Run Python unit tests
+        run: |
+          if ! python3 -m unittest tests/test_eco_dash.py tests/test_virtual_dyno.py tests/test_serial_recovery.py tests/test_benchmark_mac.py tests/test_release_kit.py; then
+            echo "::error::Falha nos testes unitarios Python (eco_dash/virtual_dyno/serial_recovery/benchmark_mac/release_kit)"
+            exit 1
+          fi
+
+      - name: Build release kit (dry run)
+        run: |
+          if ! python3 scripts/build_release_kit.py --root . --tag ci --out build/kit-ci; then
+            echo "::error::Falha ao montar o kit de release com scripts/build_release_kit.py"
+            exit 1
+          fi
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check /bin/bash version and syntax of .command tools
+        run: |
+          /bin/bash --version
+          if ! /bin/bash -n tools/*.command; then
+            echo "::error::Erro de sintaxe em tools/*.command com /bin/bash"
+            exit 1
+          fi
+
+      - name: Run benchmark_mac unit tests using /bin/bash
+        run: |
+          echo "Using bash: $(command -v bash) (system: /bin/bash)"
+          if ! PATH="/bin:$PATH" python3 -m unittest tests/test_benchmark_mac.py; then
+            echo "::error::Falha em tests/test_benchmark_mac.py no macOS"
+            exit 1
+          fi
+
+      - name: Smoke-run benchmark_mac.command (10s)
+        run: |
+          BENCH_DIR="$RUNNER_TEMP/m52_bench"
+          rm -rf "$BENCH_DIR"
+          mkdir -p "$BENCH_DIR"
+          if ! M52_BENCH_OUT_DIR="$BENCH_DIR" /bin/bash tools/benchmark_mac.command 10; then
+            echo "::error::Falha ao executar tools/benchmark_mac.command 10 no macOS"
+            exit 1
+          fi
+          CSV_COUNT=$(find "$BENCH_DIR" -maxdepth 1 -type f -name '*.csv' | wc -l | tr -d ' ')
+          TXT_COUNT=$(find "$BENCH_DIR" -maxdepth 1 -type f -name '*_resumo.txt' | wc -l | tr -d ' ')
+          if [ "$CSV_COUNT" != "1" ] || [ "$TXT_COUNT" != "1" ]; then
+            echo "::error::Esperado 1 .csv e 1 _resumo.txt em $BENCH_DIR, obtido csv=$CSV_COUNT resumo=$TXT_COUNT"
+            ls -la "$BENCH_DIR"
+            exit 1
+          fi

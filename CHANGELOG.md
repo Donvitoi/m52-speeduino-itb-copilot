@@ -21,6 +21,8 @@ Registro cronológico das fases, decisões técnicas, auditorias independentes, 
 
 ## v4.4.0 (29/12/2026) — Stage B v3.1, M52 Co-Pilot v2.4.0, Menu `M52 Acerto` e Diagnóstico USB
 
+> *Não publicada como GitHub Release separada; incorporada na `v4.4.1`.*
+
 - **Stage B v3.1 (`scripts/build_stage_b_v31.py` + 5 `.msqpart` em `tunes/stage_b_v31_parts/`):** gerado a partir de `tunes/M52_StageB_2026-12-29_usuario.msq` (rollback exato do `CurrentTune.msq` de 29/12).
   - **VE & eixos:** `load 46 → 44` e `rpm 1600→1500, +2100, -6400`; ajuste LSQ regularizado em `28.414` frames com regra estrita de suporte (`cw >= 8` altera, `cw >= 20` empobrece, nos folds CV e no fit final) e arredondamento inteiro estritamente dentro dos limites vs *prior* float: `CV wRMSE 3.798% → 3.708%`, `CV wMAE 2.728% → 2.672%`, `MAE in-sample 1.988% → 1.952%`, `93` células alteradas (`48` mais pobres, `45` mais ricas, máx `±5`), zero violações de arredondamento, zero hits `R19`.
   - **Lambda/AFR:** rampa suave `40=1.00 → 44=0.97 → 50=0.93 → 54=0.90 → 58=0.88 → 62=0.87 → 68=0.86 → >=76=0.85` com teto por RPM a partir de `4200 RPM`.
@@ -34,6 +36,47 @@ Registro cronológico das fases, decisões técnicas, auditorias independentes, 
   - `EngineTest 152/152`, `HostTest 59/59`; CPU steady-state Xvfb Linux (`60 s` warm-up + `60 s`): `7.880s → 4.960s` (`-37,06%` CPU total; frio inicial `60 s`: `12.880s → 9.470s`, `-26,5%`).
 - **INI, Ferramentas & Auditoria:** menu **`"M52 Acerto"`** (37 itens), eixo Y **`"Carga (kPa ou %ITB): "`**, [`scripts/virtual_dyno.py`](scripts/virtual_dyno.py), [`tools/diagnostico_conexao_mac.command`](tools/diagnostico_conexao_mac.command), [`tests/test_serial_recovery.py`](tests/test_serial_recovery.py), [`docs/CONEXAO_USB.md`](docs/CONEXAO_USB.md) e [`docs/MAPA_DE_PROGRESSO.md`](docs/MAPA_DE_PROGRESSO.md).
 - **Firmware de produção preservado:** `dist/speeduino_m52_202501.7_pazi88.hex` mantém exatamente `SHA-256 137309df8a6ab309c355641dbd5439e56a394fa5e527e438fb8d33f9b6ff16c8`.
+
+---
+
+## v4.3.0 (28/12/2026) — Firmware `M52v3.1-LTPS-AVR`, Stage B/A v3.0 e M52 Co-Pilot v2.3.1
+
+- Tag: `v4.3.0-m52-fw-v3.1-stageb-v3`
+- **Firmware `M52v3.1-LTPS-AVR`:** Flash `216.426/253.952 B` (`85,2%`), SRAM `7.457/8.192 B` (`735 B` livres, `-35 B` vs `v3.0`), `m52State = 22 B`, `M52_STACK = 94 B`, `SHA-256: 137309df8a6ab309c355641dbd5439e56a394fa5e527e438fb8d33f9b6ff16c8`.
+- **Stage B/A `v3.0`:** `reqFuel = 13.4 ms`, VE WOT `29–106%` / `27–106%`, compensação de `ChargeTemp`, eixos pares `fuelLoadBins [10..100]`, `rpmBins [600..6800]`, `itbSwitchTps [27.5, 32.0, 38.0, 45.5, 51.0, 54.0]`, `flexAdvAdj = 0` e `fuelTempTable = 100%`.
+- **M52-CoPilot `v2.3.1`:** suporte a bins pares do Stage B (`28/34`), `TsEcu.caps()` dinâmico (`128/128` `EngineTest`, `49/49` `HostTest`).
+
+---
+
+## v4.2.2 (25/12/2026) — M52 Co-Pilot v2.3.0 (Escala, Resolução e Renderizador em Cache)
+
+- Tag: `v4.2.2-m52-copilot-v2.3`
+- Controles interativos de **UI Scale (`70%–150%`)**, **resolução de janela** e **qualidade de renderização** com persistência em `~/.m52copilot/ui.properties`.
+- Cache offscreen HiDPI da grade `16×16` e caches de `Font`/`BasicStroke` reduzindo travamentos na interface (`3,10 ms/frame` medidos em ambiente de teste).
+
+---
+
+## v4.2.1 (24/12/2026) — M52 Co-Pilot v2.2.0 (Seleção Auto/Manual e Foco por Faixa)
+
+- Tag: `v4.2.1-m52-copilot-v2.2`
+- Alternância **`AUTO / MANUAL`** das etapas do guia (mantendo travas técnicas obrigatórias) e barra **`Faixa-alvo`** (`Todas`, `Lenta`, `Cruzeiro`, `Carga parcial`, `Carga alta`) mantendo proteção de carga alta.
+
+---
+
+## v4.2.0 (24/12/2026) — M52 Co-Pilot v2.1.0, Stage A/B v2.3 e Preset `ODG Dakar`
+
+- Tag: `v4.2.0-m52-copilot-v2.1`
+- Preset de 1 clique **`ODG Dakar (0.2-4.8V = 8.6-17.3 AFR)`** no `.ini` (`dist/` e espelho).
+- Refinamento de **50 células** no Stage A `v2.3` (com regeneração do Stage B e `.msqpart`) com base nos logs de 23–24/12/2026.
+- Log automático em `~/.m52copilot/copilot_session.log` (rotação `2 MiB`) e aprendizado de rua mais rápido mantendo os limites de segurança.
+
+---
+
+## v4.1.0 (24/12/2026) — M52 Co-Pilot v2.0.0 e Stage A v2.2
+
+- Tag: `v4.1.0-m52-copilot-v2`
+- `M52-CoPilot v2.0.0` (Java 8, Bierman `UDU^T` + Matérn-3/2, Huber IRLS, Tobit/Mills, handshake `FirmwareCaps`, kill-switch `ESPAÇO`, `StateStore` CRC-32, `OfflineRunner` e `scripts/offline_lolo_cv.py`).
+- `Stage A v2.2` / `Stage B v2.2` / `.msqpart` e `.ini` (`blockingFactor = 121`, `tableBlockingFactor = 64`), remoção de `MSDROID_COMPAT`, curva barométrica unificada e `hardRevMode = Coolant based`.
 
 ---
 

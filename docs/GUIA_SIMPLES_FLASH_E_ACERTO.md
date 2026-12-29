@@ -2,17 +2,18 @@
 
 Guia direto ao ponto, sem jargões técnicos, para **baixar o projeto em qualquer notebook (Windows, Mac ou Linux)**, atualizar a ECU **Pazi88 MS41 rev 1.3** para **`Speeduino 2025.01.7 M52 v3`** e dar a primeira partida com segurança. O acerto do mapa está em **[CO_PILOT.md](CO_PILOT.md)**.
 
-> **Nota:** Todas as validações automáticas de firmware, memória (`735 B` livres de SRAM), silício (`simavr`), segurança do catalisador (`Fuel Only 6650/6800 RPM`), `.msq`/`.ini` e Co-Pilot v2.3.1 (Hard Gates 1–6) são executadas antes da publicação via `python3 scripts/preflight_car_check.py`. No notebook da oficina (Mac/Windows/Linux), confirme a integridade dos 8 arquivos baixados com `shasum -a 256 -c dist/RELEASE_SHA256.txt` (`8/8 OK`) antes de carregar na ECU.  
+> **Nota:** Todas as validações automáticas de firmware, memória (`735 B` livres de SRAM), silício (`simavr`), segurança do catalisador (`Fuel Only 6650/6800 RPM`), `.msq`/`.ini` e Co-Pilot `v2.4.1` são executadas antes da publicação via `python3 scripts/preflight_car_check.py`. No notebook da oficina (Mac/Windows/Linux), confirme a integridade dos arquivos baixados com `shasum -a 256 -c SHA256SUMS.txt` (do pacote de release) ou `shasum -a 256 -c dist/RELEASE_SHA256.txt` (no repositório completo) antes de carregar na ECU.  
 > *(Para a referência técnica completa de engenharia, consulte [KOEO_ZERO_STIM_CHECKLIST.md](KOEO_ZERO_STIM_CHECKLIST.md).)*
 
 ---
 
 ## Parte 1 — Como baixar no notebook da oficina (Windows, Mac ou Linux)
 
-### Opção A — Sem instalar Git (mais fácil)
-1. Acesse no navegador: **`https://github.com/Donvitoi/m52-speeduino-itb-copilot`**
-2. Clique no botão verde **`<> Code`** → **`Download ZIP`**.
-3. Extraia o arquivo `.zip` em uma pasta simples (ex.: `Área de Trabalho/m52-speeduino-itb-copilot`).
+### Opção A — Baixar o pacote pronto `M52-Kit.zip` (mais fácil)
+1. Acesse no navegador: **`https://github.com/Donvitoi/m52-speeduino-itb-copilot/releases/latest`**
+2. Baixe **`M52-Kit.zip`** (já traz o plugin, `.ini`, mapas, firmware, dashboard leve, scripts do Mac e guias organizados em pastas).
+3. Extraia o arquivo `.zip` em uma pasta simples (ex.: `Área de Trabalho/M52-Kit`).
+4. Abra o **`LEIA-ME.txt`** dentro da pasta extraída. *(Vindo da `v4.3.0`, atualize apenas `.jar`, `.ini` e Stage B — não precisa regravar o `.hex`.)*
 
 ### Opção B — Com Git instalado
 ```bash

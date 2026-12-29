@@ -21,6 +21,7 @@ __pycache__/
 *.egg-info/
 
 # Build & temporary files (keep speeduino-m52-adv/ source code tracked!)
+build/
 speeduino-m52-adv/.pio/
 speeduino-m52-adv/.git/
 .pio/

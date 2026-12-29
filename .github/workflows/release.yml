@@ -1,0 +1,93 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+# Nota: M52-CoPilot.jar nao e recompilado no CI porque TunerStudioPluginAPI.jar
+# e proprietario da EFI Analytics e nunca e versionado neste repositorio.
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TAG_NAME: ${{ github.ref_name }}
+      PREV_TAG: v4.3.0-m52-fw-v3.1-stageb-v3
+      PREV_TITLE: "M52 Co-Pilot v2.3.1 / Firmware v3.1 / Stage B v3.0"
+    steps:
+      - name: Checkout repository with full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Verify RELEASE_SHA256 manifest and unit tests
+        run: |
+          if ! sha256sum -c dist/RELEASE_SHA256.txt; then
+            echo "::error::Falha na verificacao SHA-256 de dist/RELEASE_SHA256.txt"
+            exit 1
+          fi
+          if ! python3 -m unittest tests/test_eco_dash.py tests/test_virtual_dyno.py tests/test_serial_recovery.py tests/test_benchmark_mac.py tests/test_release_kit.py; then
+            echo "::error::Falha nos testes unitarios antes da publicacao da release"
+            exit 1
+          fi
+
+      - name: Backfill previous rollback release (v4.3.0) if missing
+        run: |
+          if ! gh release view "$PREV_TAG" >/dev/null 2>&1; then
+            if [ ! -f "docs/releases/${PREV_TAG}.md" ]; then
+              echo "::error::Notas ausentes para release anterior: docs/releases/${PREV_TAG}.md"
+              exit 1
+            fi
+            PREV_DIR="$(mktemp -d)"
+            PREV_OUT="$(mktemp -d)"
+            git archive --format=tar "$PREV_TAG" | tar -x -C "$PREV_DIR"
+            if ! python3 scripts/build_release_kit.py --root "$PREV_DIR" --tag "$PREV_TAG" --out "$PREV_OUT"; then
+              echo "::error::Falha ao gerar kit para release anterior $PREV_TAG"
+              exit 1
+            fi
+            gh release create "$PREV_TAG" \
+              --title "$PREV_TITLE" \
+              --notes-file "docs/releases/${PREV_TAG}.md" \
+              --latest=false \
+              --verify-tag \
+              "$PREV_OUT"/*
+            rm -rf "$PREV_DIR" "$PREV_OUT"
+          else
+            echo "Release anterior $PREV_TAG ja existe; mantendo intacta."
+          fi
+
+      - name: Verify release notes exist for pushed tag
+        run: |
+          if [ ! -f "docs/releases/${TAG_NAME}.md" ]; then
+            echo "::error::Arquivo de notas nao encontrado: docs/releases/${TAG_NAME}.md"
+            exit 1
+          fi
+
+      - name: Build and publish release for pushed tag
+        run: |
+          OUT_DIR="$(mktemp -d)"
+          if ! python3 scripts/build_release_kit.py --root . --tag "$TAG_NAME" --out "$OUT_DIR"; then
+            echo "::error::Falha ao gerar kit para a tag $TAG_NAME"
+            exit 1
+          fi
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "$OUT_DIR"/* --clobber
+          else
+            gh release create "$TAG_NAME" \
+              --title "M52 Co-Pilot & Speeduino — ${TAG_NAME}" \
+              --notes-file "docs/releases/${TAG_NAME}.md" \
+              --latest \
+              --verify-tag \
+              "$OUT_DIR"/*
+          fi
+          rm -rf "$OUT_DIR"
