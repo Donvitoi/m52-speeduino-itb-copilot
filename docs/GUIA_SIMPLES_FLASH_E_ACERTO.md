@@ -28,7 +28,7 @@ Guarde uma cópia de backup do seu projeto/mapa atual do TunerStudio antes de co
 | **`dist/speeduino_m52_202501.7_pazi88.hex`** | Firmware **FW v3.1 (`M52v3.1-LTPS-AVR`)** para gravar na ECU via SpeedyLoader (`SHA-256: 137309df...`) — **obrigatório regravar para usar Stage B v3 e `ADCFILTER_TPS = 8`** |
 | **`dist/speeduino_m52_adv.ini`** | Definição atualizada do projeto no TunerStudio (Page 15 M52, `m52FwTarget`, preset 1-clique `ODG Dakar (0.2-4.8V = 8.6-17.3 AFR)` e `blockingFactor = 121` / `tableBlockingFactor = 64`) |
 | **`dist/M52_StageA_ReadyToRun.msq`** | **Mapa fallback Stage A v3.0 (MAP)** — `reqFuel = 13.4 ms`, VE física (`27–106%`), `NEW_R2` (`600..6800 RPM`), baro unificado `70..112 kPa` e `afrProtect` ativo |
-| **`tunerstudio/M52-CoPilot.jar`** | **Plugin M52 Co-Pilot v2.4.0** para o TunerStudio (acerto ao vivo em RAM, botão manual `Gravar na ECU (Burn)`, folha `Ajustes` `103/106 °C`, `Fluidez` `8/15/30 fps`, backup `ve_good_<fp>.bin` e kill-switch `ESPAÇO`) |
+| **`tunerstudio/M52-CoPilot.jar`** | **Plugin M52 Co-Pilot v2.4.1** para o TunerStudio (acerto ao vivo em RAM, botão manual `Gravar na ECU (Burn)`, folha `Ajustes` `103/106 °C`, `Fluidez` `Economia 8 fps (carro)` / `15` / `30 fps`, otimizado para MacBook Air, backup `ve_good_<fp>.bin` e kill-switch `ESPAÇO`) |
 | **`dist/M52_StageB_ITB_Blended.msq`** | **Mapa ITB Stage B v3.1 (MAP + TPS)** — `reqFuel = 13.4 ms`, novos eixos (`load 44`, `rpm 1500/2100`), VE ajustada em 28–29/12 (`cw >= 8 / >= 20`, `CV wRMSE = 3,71%`, `CV wMAE = 2,67%`, `MAE in-sample = 1,95%`), rampa Lambda, ignição de cruzeiro (`WOT <= 28°`), AE/DFCO e partida/lenta. Partes individuais em `tunes/stage_b_v31_parts/` e rollback em `tunes/M52_StageB_2026-12-29_usuario.msq`. |
 
 > **ATENÇÃO (`reqFuel = 13.4 ms`):** a ECU só aplica o novo `reqFuel` depois de **reiniciar (desligar a chave)**. Sempre carregue o mapa **com o motor parado**, clique em **Burn**, **desligue a chave por 5 segundos e ligue novamente**, e confirme **`Required Fuel = 13.4 ms`** e **`m52FwTarget = M52v3.1-LTPS-AVR`** antes de dar partida (nunca carregue em cima do mapa antigo com o motor ligado — a VE foi dividida por 2!).
@@ -118,7 +118,7 @@ Ainda **sem bobinas** e **sem o fusível `#18` da bomba**:
 ---
 
 ### PASSO 7 — Acertar o mapa
-Daqui em diante o acerto é feito dentro do TunerStudio com o **M52 Co-Pilot v2.4.0** (`tunerstudio/M52-CoPilot.jar`), usando o menu **`M52 Acerto`** no `.ini` atualizado e acompanhando a evolução em **[MAPA_DE_PROGRESSO.md](MAPA_DE_PROGRESSO.md)**. Para instabilidade USB ou quedas com reboot DTR, consulte **[CONEXAO_USB.md](CONEXAO_USB.md)**.
+Daqui em diante o acerto é feito dentro do TunerStudio com o **M52 Co-Pilot v2.4.1** (`tunerstudio/M52-CoPilot.jar`), usando o menu **`M52 Acerto`** no `.ini` atualizado e acompanhando a evolução em **[MAPA_DE_PROGRESSO.md](MAPA_DE_PROGRESSO.md)**. Para instabilidade USB ou quedas com reboot DTR, consulte **[CONEXAO_USB.md](CONEXAO_USB.md)**; para reduzir aquecimento e CPU no Mac (incluindo o dashboard opcional [`M52_Eco.dash`](../tunerstudio/dashboards/M52_Eco.dash)), veja **[DESEMPENHO_MAC.md](DESEMPENHO_MAC.md)**.
 
 - Primeiro confirme lenta estável, nível de água completado/sangrado (estava ~3 dedos abaixo) e `CLT <= 96 °C`.
 - Se já tem um `M52_StageB_ITB_Blended.msq` baixado antes de 29/12/2026, **apague-o** — use exclusivamente o Stage B v3.1 (`reqFuel = 13.4 ms`, eixos pares `10..100 %Load`) junto com o FW v3.1 (`M52v3.1-LTPS-AVR`).

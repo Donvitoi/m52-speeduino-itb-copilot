@@ -4,6 +4,20 @@ Registro cronológico das fases, decisões técnicas, auditorias independentes, 
 
 ---
 
+## v4.4.1 (29/12/2026) — M52 Co-Pilot v2.4.1 (Desempenho no Mac), Dashboard Eco e Benchmark
+
+- **M52 Co-Pilot v2.4.1 (`tunerstudio/M52-CoPilot.jar`):**
+  - Dirty-checking visual completo em `Cockpit.tick()` (com rede de segurança de `1 s`) e cache da grade de mapa limitado a `2×/s` para mudanças apenas de cor.
+  - Pausa completa de pintura quando a janela ou qualquer owner está minimizado (`ICONIFIED`), mantendo `Session`, aprendizado, proteções fail-closed e voz ativos, com restauração imediata ao desminimizar.
+  - Correção da serialização excessiva no `StateStore`: marca sujo de forma barata e serializa os `~274 KiB` (buffer pré-dimensionado sem cópia dupla) apenas no vencimento do ciclo de `30 s` (na thread `m52-copilot`, passando bytes para `m52-io`), no `sleep` e no `stop()` não-bloqueante.
+  - Migração automática de `renderQuality=0` legado (sem chave `fluency`) para **`Economia 8 fps (carro)`** e log periódico **`[PERF]`** a cada `60 s`.
+- **Dashboard Eco & Benchmark Mac:**
+  - Novo [`tunerstudio/dashboards/M52_Eco.dash`](tunerstudio/dashboards/M52_Eco.dash) (`scripts/build_eco_dash.py` + `tests/test_eco_dash.py`): 11 `Basic Readout` digitais ultraleves com `antiAliasing="false"` no cluster e em todos os componentes.
+  - Novo [`tools/benchmark_mac.command`](tools/benchmark_mac.command) (somente leitura, sem `sudo`, `5 min` padrão) e guia [`docs/DESEMPENHO_MAC.md`](docs/DESEMPENHO_MAC.md) (incluindo avaliação JDK 17/21 + Metal e recomendação `Data Rate = 15/s`).
+- **Firmware, `.ini` e mapas intactos:** `.hex` permanece `137309df8a6ab309c355641dbd5439e56a394fa5e527e438fb8d33f9b6ff16c8`.
+
+---
+
 ## v4.4.0 (29/12/2026) — Stage B v3.1, M52 Co-Pilot v2.4.0, Menu `M52 Acerto` e Diagnóstico USB
 
 - **Stage B v3.1 (`scripts/build_stage_b_v31.py` + 5 `.msqpart` em `tunes/stage_b_v31_parts/`):** gerado a partir de `tunes/M52_StageB_2026-12-29_usuario.msq` (rollback exato do `CurrentTune.msq` de 29/12).

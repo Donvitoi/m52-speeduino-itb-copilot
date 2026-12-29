@@ -17,7 +17,7 @@ Protocolo operacional sequencial para gravar **`Speeduino 2025.01.7 M52 v3`** (`
 | **Corte de giro (catalisador)** | `engineProtectType = "Fuel Only"`, `hardCutType = "Full"`, Soft `6650 RPM` (`6600+50`, `SoftLimMax = 0.4 s` escala para corte duro em FW v3.1 inclusive sob `Coolant based`), Hard `6800 RPM` (`Coolant based`: `102 °C -> 4500`, `106 °C -> 3000`), Histerese `120 RPM` |
 | **Tune fallback (Stage A v3.0)** | `dist/M52_StageA_ReadyToRun.msq` (FW v3.1 `M52v3.1-LTPS-AVR`, `reqFuel = 13.4 ms`, `advTable2 = 0`/`spark2Mode = Off`, `ADCFILTER_TPS = 8`, `ADCFILTER_BARO = 48`, `afrProtectEnabled = Table mode`, `CrankAng = 11°`, `primePulse = [8,5,2.5,1] ms`, `MSDROID_COMPAT` off) |
 | **Tune ITB (Stage B v3.1)** | `dist/M52_StageB_ITB_Blended.msq` (FW v3.1 `M52v3.1-LTPS-AVR`, `reqFuel = 13.4 ms`, eixos `load 44` / `rpm 1500,2100`, VE `28.414` frames `CV wRMSE = 3,71%`, `CV wMAE = 2,67%`, `MAE in-sample = 1,95%`, `cw >= 8 / >= 20`, rampa Lambda, ignição cruzeiro `WOT <= 28°`, AE/DFCO e partida/lenta; rollback em `tunes/M52_StageB_2026-12-29_usuario.msq`) |
-| **Plugin Co-Pilot v2.4.0** | `tunerstudio/M52-CoPilot.jar` (`VERSION = 2.4.0`, botão manual `Gravar na ECU (Burn)` com `burnPending`, folha `Ajustes` `103/106 °C`, aviso `100 °C`, `Fluidez 8/15/30 fps`, backup `ve_good_<fp>.bin`, logs `[DROP]/[RECONNECT]`, kill-switch `ESPAÇO`) |
+| **Plugin Co-Pilot v2.4.1** | `tunerstudio/M52-CoPilot.jar` (`VERSION = 2.4.1`, botão manual `Gravar na ECU (Burn)` com `burnPending`, folha `Ajustes` `103/106 °C`, aviso `100 °C`, `Fluidez` `Economia 8 fps (carro)` / `15` / `30 fps`, dirty-check visual, pausa minimizada, `StateStore` coalescido, backup `ve_good_<fp>.bin`, logs `[DROP]/[RECONNECT]/[PERF]`, kill-switch `ESPAÇO`) |
 
 ---
 

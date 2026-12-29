@@ -1,0 +1,777 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<dsh xmlns="http://www.EFIAnalytics.com/:dsh">
+    <bibliography author="M52 Co-Pilot (scripts/build_eco_dash.py)" company="m52-speeduino-itb-copilot" writeDate="2026-12-29" />
+    <versionInfo fileFormat="3.0" firmwareSignature="speeduino 202501" />
+    <gaugeCluster antiAliasing="false" backgroundDitherColor="-16119026" clusterBackgroundColor="-16119026" clusterBackgroundImageFileName="" clusterBackgroundImageStyle="Center" forceAspect="false" forceAspectHeight="9.0" forceAspectWidth="16.0">
+        <dashComp type="Gauge">
+            <Value type="double">0.0</Value>
+            <Units type="String">rpm</Units>
+            <Dirty type="boolean">false</Dirty>
+            <RunDemo type="boolean">false</RunDemo>
+            <Max type="double">7500.0</Max>
+            <MaxVP type="ValueProvider">7500.0</MaxVP>
+            <Min type="double">0.0</Min>
+            <MinVP type="ValueProvider">0.0</MinVP>
+            <GroupId type="int">0</GroupId>
+            <MustPaint type="boolean">false</MustPaint>
+            <BackColor alpha="255" blue="29" green="23" red="20" type="Color">-15460579</BackColor>
+            <BackgroundImageFileName type="String">null</BackgroundImageFileName>
+            <BorderWidth type="int">1</BorderWidth>
+            <CriticalColor alpha="255" blue="48" green="59" red="255" type="Color">-50384</CriticalColor>
+            <DefaultMax type="double">7500.0</DefaultMax>
+            <DefaultMin type="double">0.0</DefaultMin>
+            <DisplayValue type="String">0</DisplayValue>
+            <FaceAngle type="int">360</FaceAngle>
+            <FontColor alpha="255" blue="248" green="244" red="242" type="Color">-854792</FontColor>
+            <FontSizeAdjustment type="int">3</FontSizeAdjustment>
+            <GaugePainter type="GaugePainter">Basic Readout</GaugePainter>
+            <GaugeStyle type="String">Basic Readout</GaugeStyle>
+            <HighCritical type="double">6800.0</HighCritical>
+            <HighCriticalVP type="ValueProvider">6800.0</HighCriticalVP>
+            <HighWarning type="double">6600.0</HighWarning>
+            <HighWarningVP type="ValueProvider">6600.0</HighWarningVP>
+            <HistoricalPeakValue type="double">0.0</HistoricalPeakValue>
+            <HistoryDelay type="int">0</HistoryDelay>
+            <LabelDigits type="int">0</LabelDigits>
+            <LowCritical type="double">0.0</LowCritical>
+            <LowCriticalVP type="ValueProvider">0.0</LowCriticalVP>
+            <LowWarning type="double">0.0</LowWarning>
+            <LowWarningVP type="ValueProvider">0.0</LowWarningVP>
+            <MajorTicks type="double">-1.0</MajorTicks>
+            <MinorTicks type="double">-1.0</MinorTicks>
+            <NeedleColor alpha="0" blue="0" green="0" red="0" type="Color">0</NeedleColor>
+            <NeedleImageFileName type="String">null</NeedleImageFileName>
+            <NeedleSmoothing type="int">1</NeedleSmoothing>
+            <RelativeBorderWidth2 type="double">0.005</RelativeBorderWidth2>
+            <ShortestSize type="int">80</ShortestSize>
+            <SmoothedValue type="double">0.0</SmoothedValue>
+            <StartAngle type="int">0</StartAngle>
+            <SweepAngle type="int">300</SweepAngle>
+            <SweepBeginDegree type="int">300</SweepBeginDegree>
+            <TrimColor alpha="255" blue="62" green="50" red="43" type="Color">-13946306</TrimColor>
+            <ValueDigits type="int">0</ValueDigits>
+            <ValueDigitsVP type="ValueProvider">0.0</ValueDigitsVP>
+            <WarnColor alpha="255" blue="28" green="159" red="255" type="Color">-24804</WarnColor>
+            <CounterClockwise type="boolean">false</CounterClockwise>
+            <DisplayValueAt180 type="boolean">false</DisplayValueAt180>
+            <PegLimits type="boolean">true</PegLimits>
+            <ShapeLockedToAspect type="boolean">false</ShapeLockedToAspect>
+            <ShowHistory type="boolean">false</ShowHistory>
+            <GoingDead type="boolean">false</GoingDead>
+            <Title type="String">RPM</Title>
+            <OutputChannel type="String">rpm</OutputChannel>
+            <LongClickAction type="String" />
+            <ShortClickAction type="String" />
+            <Id type="String" />
+            <EcuConfigurationName type="String" />
+            <RelativeHeight type="double">0.280000</RelativeHeight>
+            <RelativeWidth type="double">0.306000</RelativeWidth>
+            <RelativeX type="double">0.020000</RelativeX>
+            <RelativeY type="double">0.040000</RelativeY>
+            <AntialiasingOn type="boolean">false</AntialiasingOn>
+            <InvalidState type="boolean">false</InvalidState>
+            <ItalicFont type="boolean">false</ItalicFont>
+            <FontFamily type="String" />
+        </dashComp>
+        <dashComp type="Gauge">
+            <Value type="double">0.0</Value>
+            <Units type="String">λ</Units>
+            <Dirty type="boolean">false</Dirty>
+            <RunDemo type="boolean">false</RunDemo>
+            <Max type="double">1.5</Max>
+            <MaxVP type="ValueProvider">1.5</MaxVP>
+            <Min type="double">0.5</Min>
+            <MinVP type="ValueProvider">0.5</MinVP>
+            <GroupId type="int">0</GroupId>
+            <MustPaint type="boolean">false</MustPaint>
+            <BackColor alpha="255" blue="29" green="23" red="20" type="Color">-15460579</BackColor>
+            <BackgroundImageFileName type="String">null</BackgroundImageFileName>
+            <BorderWidth type="int">1</BorderWidth>
+            <CriticalColor alpha="255" blue="48" green="59" red="255" type="Color">-50384</CriticalColor>
+            <DefaultMax type="double">1.5</DefaultMax>
+            <DefaultMin type="double">0.5</DefaultMin>
+            <DisplayValue type="String">0</DisplayValue>
+            <FaceAngle type="int">360</FaceAngle>
+            <FontColor alpha="255" blue="248" green="244" red="242" type="Color">-854792</FontColor>
+            <FontSizeAdjustment type="int">3</FontSizeAdjustment>
+            <GaugePainter type="GaugePainter">Basic Readout</GaugePainter>
+            <GaugeStyle type="String">Basic Readout</GaugeStyle>
+            <HighCritical type="double">1.12</HighCritical>
+            <HighCriticalVP type="ValueProvider">1.12</HighCriticalVP>
+            <HighWarning type="double">1.06</HighWarning>
+            <HighWarningVP type="ValueProvider">1.06</HighWarningVP>
+            <HistoricalPeakValue type="double">0.0</HistoricalPeakValue>
+            <HistoryDelay type="int">0</HistoryDelay>
+            <LabelDigits type="int">3</LabelDigits>
+            <LowCritical type="double">0.72</LowCritical>
+            <LowCriticalVP type="ValueProvider">0.72</LowCriticalVP>
+            <LowWarning type="double">0.78</LowWarning>
+            <LowWarningVP type="ValueProvider">0.78</LowWarningVP>
+            <MajorTicks type="double">-1.0</MajorTicks>
+            <MinorTicks type="double">-1.0</MinorTicks>
+            <NeedleColor alpha="0" blue="0" green="0" red="0" type="Color">0</NeedleColor>
+            <NeedleImageFileName type="String">null</NeedleImageFileName>
+            <NeedleSmoothing type="int">1</NeedleSmoothing>
+            <RelativeBorderWidth2 type="double">0.005</RelativeBorderWidth2>
+            <ShortestSize type="int">80</ShortestSize>
+            <SmoothedValue type="double">0.0</SmoothedValue>
+            <StartAngle type="int">0</StartAngle>
+            <SweepAngle type="int">300</SweepAngle>
+            <SweepBeginDegree type="int">300</SweepBeginDegree>
+            <TrimColor alpha="255" blue="62" green="50" red="43" type="Color">-13946306</TrimColor>
+            <ValueDigits type="int">3</ValueDigits>
+            <ValueDigitsVP type="ValueProvider">3.0</ValueDigitsVP>
+            <WarnColor alpha="255" blue="28" green="159" red="255" type="Color">-24804</WarnColor>
+            <CounterClockwise type="boolean">false</CounterClockwise>
+            <DisplayValueAt180 type="boolean">false</DisplayValueAt180>
+            <PegLimits type="boolean">true</PegLimits>
+            <ShapeLockedToAspect type="boolean">false</ShapeLockedToAspect>
+            <ShowHistory type="boolean">false</ShowHistory>
+            <GoingDead type="boolean">false</GoingDead>
+            <Title type="String">Lambda</Title>
+            <OutputChannel type="String">lambda</OutputChannel>
+            <LongClickAction type="String" />
+            <ShortClickAction type="String" />
+            <Id type="String" />
+            <EcuConfigurationName type="String" />
+            <RelativeHeight type="double">0.280000</RelativeHeight>
+            <RelativeWidth type="double">0.306000</RelativeWidth>
+            <RelativeX type="double">0.347000</RelativeX>
+            <RelativeY type="double">0.040000</RelativeY>
+            <AntialiasingOn type="boolean">false</AntialiasingOn>
+            <InvalidState type="boolean">false</InvalidState>
+            <ItalicFont type="boolean">false</ItalicFont>
+            <FontFamily type="String" />
+        </dashComp>
+        <dashComp type="Gauge">
+            <Value type="double">0.0</Value>
+            <Units type="String">AFR</Units>
+            <Dirty type="boolean">false</Dirty>
+            <RunDemo type="boolean">false</RunDemo>
+            <Max type="double">22.0</Max>
+            <MaxVP type="ValueProvider">22.0</MaxVP>
+            <Min type="double">7.0</Min>
+            <MinVP type="ValueProvider">7.0</MinVP>
+            <GroupId type="int">0</GroupId>
+            <MustPaint type="boolean">false</MustPaint>
+            <BackColor alpha="255" blue="29" green="23" red="20" type="Color">-15460579</BackColor>
+            <BackgroundImageFileName type="String">null</BackgroundImageFileName>
+            <BorderWidth type="int">1</BorderWidth>
+            <CriticalColor alpha="255" blue="48" green="59" red="255" type="Color">-50384</CriticalColor>
+            <DefaultMax type="double">22.0</DefaultMax>
+            <DefaultMin type="double">7.0</DefaultMin>
+            <DisplayValue type="String">0</DisplayValue>
+            <FaceAngle type="int">360</FaceAngle>
+            <FontColor alpha="255" blue="248" green="244" red="242" type="Color">-854792</FontColor>
+            <FontSizeAdjustment type="int">3</FontSizeAdjustment>
+            <GaugePainter type="GaugePainter">Basic Readout</GaugePainter>
+            <GaugeStyle type="String">Basic Readout</GaugeStyle>
+            <HighCritical type="double">16.5</HighCritical>
+            <HighCriticalVP type="ValueProvider">16.5</HighCriticalVP>
+            <HighWarning type="double">15.6</HighWarning>
+            <HighWarningVP type="ValueProvider">15.6</HighWarningVP>
+            <HistoricalPeakValue type="double">0.0</HistoricalPeakValue>
+            <HistoryDelay type="int">0</HistoryDelay>
+            <LabelDigits type="int">2</LabelDigits>
+            <LowCritical type="double">10.6</LowCritical>
+            <LowCriticalVP type="ValueProvider">10.6</LowCriticalVP>
+            <LowWarning type="double">11.5</LowWarning>
+            <LowWarningVP type="ValueProvider">11.5</LowWarningVP>
+            <MajorTicks type="double">-1.0</MajorTicks>
+            <MinorTicks type="double">-1.0</MinorTicks>
+            <NeedleColor alpha="0" blue="0" green="0" red="0" type="Color">0</NeedleColor>
+            <NeedleImageFileName type="String">null</NeedleImageFileName>
+            <NeedleSmoothing type="int">1</NeedleSmoothing>
+            <RelativeBorderWidth2 type="double">0.005</RelativeBorderWidth2>
+            <ShortestSize type="int">80</ShortestSize>
+            <SmoothedValue type="double">0.0</SmoothedValue>
+            <StartAngle type="int">0</StartAngle>
+            <SweepAngle type="int">300</SweepAngle>
+            <SweepBeginDegree type="int">300</SweepBeginDegree>
+            <TrimColor alpha="255" blue="62" green="50" red="43" type="Color">-13946306</TrimColor>
+            <ValueDigits type="int">2</ValueDigits>
+            <ValueDigitsVP type="ValueProvider">2.0</ValueDigitsVP>
+            <WarnColor alpha="255" blue="28" green="159" red="255" type="Color">-24804</WarnColor>
+            <CounterClockwise type="boolean">false</CounterClockwise>
+            <DisplayValueAt180 type="boolean">false</DisplayValueAt180>
+            <PegLimits type="boolean">true</PegLimits>
+            <ShapeLockedToAspect type="boolean">false</ShapeLockedToAspect>
+            <ShowHistory type="boolean">false</ShowHistory>
+            <GoingDead type="boolean">false</GoingDead>
+            <Title type="String">AFR</Title>
+            <OutputChannel type="String">afr</OutputChannel>
+            <LongClickAction type="String" />
+            <ShortClickAction type="String" />
+            <Id type="String" />
+            <EcuConfigurationName type="String" />
+            <RelativeHeight type="double">0.280000</RelativeHeight>
+            <RelativeWidth type="double">0.306000</RelativeWidth>
+            <RelativeX type="double">0.674000</RelativeX>
+            <RelativeY type="double">0.040000</RelativeY>
+            <AntialiasingOn type="boolean">false</AntialiasingOn>
+            <InvalidState type="boolean">false</InvalidState>
+            <ItalicFont type="boolean">false</ItalicFont>
+            <FontFamily type="String" />
+        </dashComp>
+        <dashComp type="Gauge">
+            <Value type="double">0.0</Value>
+            <Units type="String">°C</Units>
+            <Dirty type="boolean">false</Dirty>
+            <RunDemo type="boolean">false</RunDemo>
+            <Max type="double">120.0</Max>
+            <MaxVP type="ValueProvider">120.0</MaxVP>
+            <Min type="double">-20.0</Min>
+            <MinVP type="ValueProvider">-20.0</MinVP>
+            <GroupId type="int">0</GroupId>
+            <MustPaint type="boolean">false</MustPaint>
+            <BackColor alpha="255" blue="29" green="23" red="20" type="Color">-15460579</BackColor>
+            <BackgroundImageFileName type="String">null</BackgroundImageFileName>
+            <BorderWidth type="int">1</BorderWidth>
+            <CriticalColor alpha="255" blue="48" green="59" red="255" type="Color">-50384</CriticalColor>
+            <DefaultMax type="double">120.0</DefaultMax>
+            <DefaultMin type="double">-20.0</DefaultMin>
+            <DisplayValue type="String">0</DisplayValue>
+            <FaceAngle type="int">360</FaceAngle>
+            <FontColor alpha="255" blue="248" green="244" red="242" type="Color">-854792</FontColor>
+            <FontSizeAdjustment type="int">2</FontSizeAdjustment>
+            <GaugePainter type="GaugePainter">Basic Readout</GaugePainter>
+            <GaugeStyle type="String">Basic Readout</GaugeStyle>
+            <HighCritical type="double">103.0</HighCritical>
+            <HighCriticalVP type="ValueProvider">103.0</HighCriticalVP>
+            <HighWarning type="double">100.0</HighWarning>
+            <HighWarningVP type="ValueProvider">100.0</HighWarningVP>
+            <HistoricalPeakValue type="double">0.0</HistoricalPeakValue>
+            <HistoryDelay type="int">0</HistoryDelay>
+            <LabelDigits type="int">0</LabelDigits>
+            <LowCritical type="double">-40.0</LowCritical>
+            <LowCriticalVP type="ValueProvider">-40.0</LowCriticalVP>
+            <LowWarning type="double">-40.0</LowWarning>
+            <LowWarningVP type="ValueProvider">-40.0</LowWarningVP>
+            <MajorTicks type="double">-1.0</MajorTicks>
+            <MinorTicks type="double">-1.0</MinorTicks>
+            <NeedleColor alpha="0" blue="0" green="0" red="0" type="Color">0</NeedleColor>
+            <NeedleImageFileName type="String">null</NeedleImageFileName>
+            <NeedleSmoothing type="int">1</NeedleSmoothing>
+            <RelativeBorderWidth2 type="double">0.005</RelativeBorderWidth2>
+            <ShortestSize type="int">80</ShortestSize>
+            <SmoothedValue type="double">0.0</SmoothedValue>
+            <StartAngle type="int">0</StartAngle>
+            <SweepAngle type="int">300</SweepAngle>
+            <SweepBeginDegree type="int">300</SweepBeginDegree>
+            <TrimColor alpha="255" blue="62" green="50" red="43" type="Color">-13946306</TrimColor>
+            <ValueDigits type="int">0</ValueDigits>
+            <ValueDigitsVP type="ValueProvider">0.0</ValueDigitsVP>
+            <WarnColor alpha="255" blue="28" green="159" red="255" type="Color">-24804</WarnColor>
+            <CounterClockwise type="boolean">false</CounterClockwise>
+            <DisplayValueAt180 type="boolean">false</DisplayValueAt180>
+            <PegLimits type="boolean">true</PegLimits>
+            <ShapeLockedToAspect type="boolean">false</ShapeLockedToAspect>
+            <ShowHistory type="boolean">false</ShowHistory>
+            <GoingDead type="boolean">false</GoingDead>
+            <Title type="String">CLT</Title>
+            <OutputChannel type="String">coolant</OutputChannel>
+            <LongClickAction type="String" />
+            <ShortClickAction type="String" />
+            <Id type="String" />
+            <EcuConfigurationName type="String" />
+            <RelativeHeight type="double">0.280000</RelativeHeight>
+            <RelativeWidth type="double">0.225000</RelativeWidth>
+            <RelativeX type="double">0.020000</RelativeX>
+            <RelativeY type="double">0.360000</RelativeY>
+            <AntialiasingOn type="boolean">false</AntialiasingOn>
+            <InvalidState type="boolean">false</InvalidState>
+            <ItalicFont type="boolean">false</ItalicFont>
+            <FontFamily type="String" />
+        </dashComp>
+        <dashComp type="Gauge">
+            <Value type="double">0.0</Value>
+            <Units type="String">°C</Units>
+            <Dirty type="boolean">false</Dirty>
+            <RunDemo type="boolean">false</RunDemo>
+            <Max type="double">100.0</Max>
+            <MaxVP type="ValueProvider">100.0</MaxVP>
+            <Min type="double">-20.0</Min>
+            <MinVP type="ValueProvider">-20.0</MinVP>
+            <GroupId type="int">0</GroupId>
+            <MustPaint type="boolean">false</MustPaint>
+            <BackColor alpha="255" blue="29" green="23" red="20" type="Color">-15460579</BackColor>
+            <BackgroundImageFileName type="String">null</BackgroundImageFileName>
+            <BorderWidth type="int">1</BorderWidth>
+            <CriticalColor alpha="255" blue="48" green="59" red="255" type="Color">-50384</CriticalColor>
+            <DefaultMax type="double">100.0</DefaultMax>
+            <DefaultMin type="double">-20.0</DefaultMin>
+            <DisplayValue type="String">0</DisplayValue>
+            <FaceAngle type="int">360</FaceAngle>
+            <FontColor alpha="255" blue="248" green="244" red="242" type="Color">-854792</FontColor>
+            <FontSizeAdjustment type="int">2</FontSizeAdjustment>
+            <GaugePainter type="GaugePainter">Basic Readout</GaugePainter>
+            <GaugeStyle type="String">Basic Readout</GaugeStyle>
+            <HighCritical type="double">80.0</HighCritical>
+            <HighCriticalVP type="ValueProvider">80.0</HighCriticalVP>
+            <HighWarning type="double">65.0</HighWarning>
+            <HighWarningVP type="ValueProvider">65.0</HighWarningVP>
+            <HistoricalPeakValue type="double">0.0</HistoricalPeakValue>
+            <HistoryDelay type="int">0</HistoryDelay>
+            <LabelDigits type="int">0</LabelDigits>
+            <LowCritical type="double">-40.0</LowCritical>
+            <LowCriticalVP type="ValueProvider">-40.0</LowCriticalVP>
+            <LowWarning type="double">-40.0</LowWarning>
+            <LowWarningVP type="ValueProvider">-40.0</LowWarningVP>
+            <MajorTicks type="double">-1.0</MajorTicks>
+            <MinorTicks type="double">-1.0</MinorTicks>
+            <NeedleColor alpha="0" blue="0" green="0" red="0" type="Color">0</NeedleColor>
+            <NeedleImageFileName type="String">null</NeedleImageFileName>
+            <NeedleSmoothing type="int">1</NeedleSmoothing>
+            <RelativeBorderWidth2 type="double">0.005</RelativeBorderWidth2>
+            <ShortestSize type="int">80</ShortestSize>
+            <SmoothedValue type="double">0.0</SmoothedValue>
+            <StartAngle type="int">0</StartAngle>
+            <SweepAngle type="int">300</SweepAngle>
+            <SweepBeginDegree type="int">300</SweepBeginDegree>
+            <TrimColor alpha="255" blue="62" green="50" red="43" type="Color">-13946306</TrimColor>
+            <ValueDigits type="int">0</ValueDigits>
+            <ValueDigitsVP type="ValueProvider">0.0</ValueDigitsVP>
+            <WarnColor alpha="255" blue="28" green="159" red="255" type="Color">-24804</WarnColor>
+            <CounterClockwise type="boolean">false</CounterClockwise>
+            <DisplayValueAt180 type="boolean">false</DisplayValueAt180>
+            <PegLimits type="boolean">true</PegLimits>
+            <ShapeLockedToAspect type="boolean">false</ShapeLockedToAspect>
+            <ShowHistory type="boolean">false</ShowHistory>
+            <GoingDead type="boolean">false</GoingDead>
+            <Title type="String">IAT</Title>
+            <OutputChannel type="String">iat</OutputChannel>
+            <LongClickAction type="String" />
+            <ShortClickAction type="String" />
+            <Id type="String" />
+            <EcuConfigurationName type="String" />
+            <RelativeHeight type="double">0.280000</RelativeHeight>
+            <RelativeWidth type="double">0.225000</RelativeWidth>
+            <RelativeX type="double">0.265000</RelativeX>
+            <RelativeY type="double">0.360000</RelativeY>
+            <AntialiasingOn type="boolean">false</AntialiasingOn>
+            <InvalidState type="boolean">false</InvalidState>
+            <ItalicFont type="boolean">false</ItalicFont>
+            <FontFamily type="String" />
+        </dashComp>
+        <dashComp type="Gauge">
+            <Value type="double">0.0</Value>
+            <Units type="String">kPa</Units>
+            <Dirty type="boolean">false</Dirty>
+            <RunDemo type="boolean">false</RunDemo>
+            <Max type="double">115.0</Max>
+            <MaxVP type="ValueProvider">115.0</MaxVP>
+            <Min type="double">0.0</Min>
+            <MinVP type="ValueProvider">0.0</MinVP>
+            <GroupId type="int">0</GroupId>
+            <MustPaint type="boolean">false</MustPaint>
+            <BackColor alpha="255" blue="29" green="23" red="20" type="Color">-15460579</BackColor>
+            <BackgroundImageFileName type="String">null</BackgroundImageFileName>
+            <BorderWidth type="int">1</BorderWidth>
+            <CriticalColor alpha="255" blue="48" green="59" red="255" type="Color">-50384</CriticalColor>
+            <DefaultMax type="double">115.0</DefaultMax>
+            <DefaultMin type="double">0.0</DefaultMin>
+            <DisplayValue type="String">0</DisplayValue>
+            <FaceAngle type="int">360</FaceAngle>
+            <FontColor alpha="255" blue="248" green="244" red="242" type="Color">-854792</FontColor>
+            <FontSizeAdjustment type="int">2</FontSizeAdjustment>
+            <GaugePainter type="GaugePainter">Basic Readout</GaugePainter>
+            <GaugeStyle type="String">Basic Readout</GaugeStyle>
+            <HighCritical type="double">105.0</HighCritical>
+            <HighCriticalVP type="ValueProvider">105.0</HighCriticalVP>
+            <HighWarning type="double">98.0</HighWarning>
+            <HighWarningVP type="ValueProvider">98.0</HighWarningVP>
+            <HistoricalPeakValue type="double">0.0</HistoricalPeakValue>
+            <HistoryDelay type="int">0</HistoryDelay>
+            <LabelDigits type="int">0</LabelDigits>
+            <LowCritical type="double">0.0</LowCritical>
+            <LowCriticalVP type="ValueProvider">0.0</LowCriticalVP>
+            <LowWarning type="double">0.0</LowWarning>
+            <LowWarningVP type="ValueProvider">0.0</LowWarningVP>
+            <MajorTicks type="double">-1.0</MajorTicks>
+            <MinorTicks type="double">-1.0</MinorTicks>
+            <NeedleColor alpha="0" blue="0" green="0" red="0" type="Color">0</NeedleColor>
+            <NeedleImageFileName type="String">null</NeedleImageFileName>
+            <NeedleSmoothing type="int">1</NeedleSmoothing>
+            <RelativeBorderWidth2 type="double">0.005</RelativeBorderWidth2>
+            <ShortestSize type="int">80</ShortestSize>
+            <SmoothedValue type="double">0.0</SmoothedValue>
+            <StartAngle type="int">0</StartAngle>
+            <SweepAngle type="int">300</SweepAngle>
+            <SweepBeginDegree type="int">300</SweepBeginDegree>
+            <TrimColor alpha="255" blue="62" green="50" red="43" type="Color">-13946306</TrimColor>
+            <ValueDigits type="int">0</ValueDigits>
+            <ValueDigitsVP type="ValueProvider">0.0</ValueDigitsVP>
+            <WarnColor alpha="255" blue="28" green="159" red="255" type="Color">-24804</WarnColor>
+            <CounterClockwise type="boolean">false</CounterClockwise>
+            <DisplayValueAt180 type="boolean">false</DisplayValueAt180>
+            <PegLimits type="boolean">true</PegLimits>
+            <ShapeLockedToAspect type="boolean">false</ShapeLockedToAspect>
+            <ShowHistory type="boolean">false</ShowHistory>
+            <GoingDead type="boolean">false</GoingDead>
+            <Title type="String">MAP</Title>
+            <OutputChannel type="String">map</OutputChannel>
+            <LongClickAction type="String" />
+            <ShortClickAction type="String" />
+            <Id type="String" />
+            <EcuConfigurationName type="String" />
+            <RelativeHeight type="double">0.280000</RelativeHeight>
+            <RelativeWidth type="double">0.225000</RelativeWidth>
+            <RelativeX type="double">0.510000</RelativeX>
+            <RelativeY type="double">0.360000</RelativeY>
+            <AntialiasingOn type="boolean">false</AntialiasingOn>
+            <InvalidState type="boolean">false</InvalidState>
+            <ItalicFont type="boolean">false</ItalicFont>
+            <FontFamily type="String" />
+        </dashComp>
+        <dashComp type="Gauge">
+            <Value type="double">0.0</Value>
+            <Units type="String">%</Units>
+            <Dirty type="boolean">false</Dirty>
+            <RunDemo type="boolean">false</RunDemo>
+            <Max type="double">100.0</Max>
+            <MaxVP type="ValueProvider">100.0</MaxVP>
+            <Min type="double">0.0</Min>
+            <MinVP type="ValueProvider">0.0</MinVP>
+            <GroupId type="int">0</GroupId>
+            <MustPaint type="boolean">false</MustPaint>
+            <BackColor alpha="255" blue="29" green="23" red="20" type="Color">-15460579</BackColor>
+            <BackgroundImageFileName type="String">null</BackgroundImageFileName>
+            <BorderWidth type="int">1</BorderWidth>
+            <CriticalColor alpha="255" blue="48" green="59" red="255" type="Color">-50384</CriticalColor>
+            <DefaultMax type="double">100.0</DefaultMax>
+            <DefaultMin type="double">0.0</DefaultMin>
+            <DisplayValue type="String">0</DisplayValue>
+            <FaceAngle type="int">360</FaceAngle>
+            <FontColor alpha="255" blue="248" green="244" red="242" type="Color">-854792</FontColor>
+            <FontSizeAdjustment type="int">2</FontSizeAdjustment>
+            <GaugePainter type="GaugePainter">Basic Readout</GaugePainter>
+            <GaugeStyle type="String">Basic Readout</GaugeStyle>
+            <HighCritical type="double">101.0</HighCritical>
+            <HighCriticalVP type="ValueProvider">101.0</HighCriticalVP>
+            <HighWarning type="double">101.0</HighWarning>
+            <HighWarningVP type="ValueProvider">101.0</HighWarningVP>
+            <HistoricalPeakValue type="double">0.0</HistoricalPeakValue>
+            <HistoryDelay type="int">0</HistoryDelay>
+            <LabelDigits type="int">1</LabelDigits>
+            <LowCritical type="double">-1.0</LowCritical>
+            <LowCriticalVP type="ValueProvider">-1.0</LowCriticalVP>
+            <LowWarning type="double">-1.0</LowWarning>
+            <LowWarningVP type="ValueProvider">-1.0</LowWarningVP>
+            <MajorTicks type="double">-1.0</MajorTicks>
+            <MinorTicks type="double">-1.0</MinorTicks>
+            <NeedleColor alpha="0" blue="0" green="0" red="0" type="Color">0</NeedleColor>
+            <NeedleImageFileName type="String">null</NeedleImageFileName>
+            <NeedleSmoothing type="int">1</NeedleSmoothing>
+            <RelativeBorderWidth2 type="double">0.005</RelativeBorderWidth2>
+            <ShortestSize type="int">80</ShortestSize>
+            <SmoothedValue type="double">0.0</SmoothedValue>
+            <StartAngle type="int">0</StartAngle>
+            <SweepAngle type="int">300</SweepAngle>
+            <SweepBeginDegree type="int">300</SweepBeginDegree>
+            <TrimColor alpha="255" blue="62" green="50" red="43" type="Color">-13946306</TrimColor>
+            <ValueDigits type="int">1</ValueDigits>
+            <ValueDigitsVP type="ValueProvider">1.0</ValueDigitsVP>
+            <WarnColor alpha="255" blue="28" green="159" red="255" type="Color">-24804</WarnColor>
+            <CounterClockwise type="boolean">false</CounterClockwise>
+            <DisplayValueAt180 type="boolean">false</DisplayValueAt180>
+            <PegLimits type="boolean">true</PegLimits>
+            <ShapeLockedToAspect type="boolean">false</ShapeLockedToAspect>
+            <ShowHistory type="boolean">false</ShowHistory>
+            <GoingDead type="boolean">false</GoingDead>
+            <Title type="String">TPS</Title>
+            <OutputChannel type="String">tps</OutputChannel>
+            <LongClickAction type="String" />
+            <ShortClickAction type="String" />
+            <Id type="String" />
+            <EcuConfigurationName type="String" />
+            <RelativeHeight type="double">0.280000</RelativeHeight>
+            <RelativeWidth type="double">0.225000</RelativeWidth>
+            <RelativeX type="double">0.755000</RelativeX>
+            <RelativeY type="double">0.360000</RelativeY>
+            <AntialiasingOn type="boolean">false</AntialiasingOn>
+            <InvalidState type="boolean">false</InvalidState>
+            <ItalicFont type="boolean">false</ItalicFont>
+            <FontFamily type="String" />
+        </dashComp>
+        <dashComp type="Gauge">
+            <Value type="double">0.0</Value>
+            <Units type="String">%</Units>
+            <Dirty type="boolean">false</Dirty>
+            <RunDemo type="boolean">false</RunDemo>
+            <Max type="double">100.0</Max>
+            <MaxVP type="ValueProvider">100.0</MaxVP>
+            <Min type="double">0.0</Min>
+            <MinVP type="ValueProvider">0.0</MinVP>
+            <GroupId type="int">0</GroupId>
+            <MustPaint type="boolean">false</MustPaint>
+            <BackColor alpha="255" blue="29" green="23" red="20" type="Color">-15460579</BackColor>
+            <BackgroundImageFileName type="String">null</BackgroundImageFileName>
+            <BorderWidth type="int">1</BorderWidth>
+            <CriticalColor alpha="255" blue="48" green="59" red="255" type="Color">-50384</CriticalColor>
+            <DefaultMax type="double">100.0</DefaultMax>
+            <DefaultMin type="double">0.0</DefaultMin>
+            <DisplayValue type="String">0</DisplayValue>
+            <FaceAngle type="int">360</FaceAngle>
+            <FontColor alpha="255" blue="248" green="244" red="242" type="Color">-854792</FontColor>
+            <FontSizeAdjustment type="int">2</FontSizeAdjustment>
+            <GaugePainter type="GaugePainter">Basic Readout</GaugePainter>
+            <GaugeStyle type="String">Basic Readout</GaugeStyle>
+            <HighCritical type="double">101.0</HighCritical>
+            <HighCriticalVP type="ValueProvider">101.0</HighCriticalVP>
+            <HighWarning type="double">101.0</HighWarning>
+            <HighWarningVP type="ValueProvider">101.0</HighWarningVP>
+            <HistoricalPeakValue type="double">0.0</HistoricalPeakValue>
+            <HistoryDelay type="int">0</HistoryDelay>
+            <LabelDigits type="int">0</LabelDigits>
+            <LowCritical type="double">-1.0</LowCritical>
+            <LowCriticalVP type="ValueProvider">-1.0</LowCriticalVP>
+            <LowWarning type="double">-1.0</LowWarning>
+            <LowWarningVP type="ValueProvider">-1.0</LowWarningVP>
+            <MajorTicks type="double">-1.0</MajorTicks>
+            <MinorTicks type="double">-1.0</MinorTicks>
+            <NeedleColor alpha="0" blue="0" green="0" red="0" type="Color">0</NeedleColor>
+            <NeedleImageFileName type="String">null</NeedleImageFileName>
+            <NeedleSmoothing type="int">1</NeedleSmoothing>
+            <RelativeBorderWidth2 type="double">0.005</RelativeBorderWidth2>
+            <ShortestSize type="int">80</ShortestSize>
+            <SmoothedValue type="double">0.0</SmoothedValue>
+            <StartAngle type="int">0</StartAngle>
+            <SweepAngle type="int">300</SweepAngle>
+            <SweepBeginDegree type="int">300</SweepBeginDegree>
+            <TrimColor alpha="255" blue="62" green="50" red="43" type="Color">-13946306</TrimColor>
+            <ValueDigits type="int">0</ValueDigits>
+            <ValueDigitsVP type="ValueProvider">0.0</ValueDigitsVP>
+            <WarnColor alpha="255" blue="28" green="159" red="255" type="Color">-24804</WarnColor>
+            <CounterClockwise type="boolean">false</CounterClockwise>
+            <DisplayValueAt180 type="boolean">false</DisplayValueAt180>
+            <PegLimits type="boolean">true</PegLimits>
+            <ShapeLockedToAspect type="boolean">false</ShapeLockedToAspect>
+            <ShowHistory type="boolean">false</ShowHistory>
+            <GoingDead type="boolean">false</GoingDead>
+            <Title type="String">ITB Load</Title>
+            <OutputChannel type="String">m52ItbLoad</OutputChannel>
+            <LongClickAction type="String" />
+            <ShortClickAction type="String" />
+            <Id type="String" />
+            <EcuConfigurationName type="String" />
+            <RelativeHeight type="double">0.280000</RelativeHeight>
+            <RelativeWidth type="double">0.225000</RelativeWidth>
+            <RelativeX type="double">0.020000</RelativeX>
+            <RelativeY type="double">0.680000</RelativeY>
+            <AntialiasingOn type="boolean">false</AntialiasingOn>
+            <InvalidState type="boolean">false</InvalidState>
+            <ItalicFont type="boolean">false</ItalicFont>
+            <FontFamily type="String" />
+        </dashComp>
+        <dashComp type="Gauge">
+            <Value type="double">0.0</Value>
+            <Units type="String">V</Units>
+            <Dirty type="boolean">false</Dirty>
+            <RunDemo type="boolean">false</RunDemo>
+            <Max type="double">18.0</Max>
+            <MaxVP type="ValueProvider">18.0</MaxVP>
+            <Min type="double">8.0</Min>
+            <MinVP type="ValueProvider">8.0</MinVP>
+            <GroupId type="int">0</GroupId>
+            <MustPaint type="boolean">false</MustPaint>
+            <BackColor alpha="255" blue="29" green="23" red="20" type="Color">-15460579</BackColor>
+            <BackgroundImageFileName type="String">null</BackgroundImageFileName>
+            <BorderWidth type="int">1</BorderWidth>
+            <CriticalColor alpha="255" blue="48" green="59" red="255" type="Color">-50384</CriticalColor>
+            <DefaultMax type="double">18.0</DefaultMax>
+            <DefaultMin type="double">8.0</DefaultMin>
+            <DisplayValue type="String">0</DisplayValue>
+            <FaceAngle type="int">360</FaceAngle>
+            <FontColor alpha="255" blue="248" green="244" red="242" type="Color">-854792</FontColor>
+            <FontSizeAdjustment type="int">2</FontSizeAdjustment>
+            <GaugePainter type="GaugePainter">Basic Readout</GaugePainter>
+            <GaugeStyle type="String">Basic Readout</GaugeStyle>
+            <HighCritical type="double">15.5</HighCritical>
+            <HighCriticalVP type="ValueProvider">15.5</HighCriticalVP>
+            <HighWarning type="double">14.8</HighWarning>
+            <HighWarningVP type="ValueProvider">14.8</HighWarningVP>
+            <HistoricalPeakValue type="double">0.0</HistoricalPeakValue>
+            <HistoryDelay type="int">0</HistoryDelay>
+            <LabelDigits type="int">1</LabelDigits>
+            <LowCritical type="double">11.5</LowCritical>
+            <LowCriticalVP type="ValueProvider">11.5</LowCriticalVP>
+            <LowWarning type="double">12.2</LowWarning>
+            <LowWarningVP type="ValueProvider">12.2</LowWarningVP>
+            <MajorTicks type="double">-1.0</MajorTicks>
+            <MinorTicks type="double">-1.0</MinorTicks>
+            <NeedleColor alpha="0" blue="0" green="0" red="0" type="Color">0</NeedleColor>
+            <NeedleImageFileName type="String">null</NeedleImageFileName>
+            <NeedleSmoothing type="int">1</NeedleSmoothing>
+            <RelativeBorderWidth2 type="double">0.005</RelativeBorderWidth2>
+            <ShortestSize type="int">80</ShortestSize>
+            <SmoothedValue type="double">0.0</SmoothedValue>
+            <StartAngle type="int">0</StartAngle>
+            <SweepAngle type="int">300</SweepAngle>
+            <SweepBeginDegree type="int">300</SweepBeginDegree>
+            <TrimColor alpha="255" blue="62" green="50" red="43" type="Color">-13946306</TrimColor>
+            <ValueDigits type="int">1</ValueDigits>
+            <ValueDigitsVP type="ValueProvider">1.0</ValueDigitsVP>
+            <WarnColor alpha="255" blue="28" green="159" red="255" type="Color">-24804</WarnColor>
+            <CounterClockwise type="boolean">false</CounterClockwise>
+            <DisplayValueAt180 type="boolean">false</DisplayValueAt180>
+            <PegLimits type="boolean">true</PegLimits>
+            <ShapeLockedToAspect type="boolean">false</ShapeLockedToAspect>
+            <ShowHistory type="boolean">false</ShowHistory>
+            <GoingDead type="boolean">false</GoingDead>
+            <Title type="String">Bateria</Title>
+            <OutputChannel type="String">batteryVoltage</OutputChannel>
+            <LongClickAction type="String" />
+            <ShortClickAction type="String" />
+            <Id type="String" />
+            <EcuConfigurationName type="String" />
+            <RelativeHeight type="double">0.280000</RelativeHeight>
+            <RelativeWidth type="double">0.225000</RelativeWidth>
+            <RelativeX type="double">0.265000</RelativeX>
+            <RelativeY type="double">0.680000</RelativeY>
+            <AntialiasingOn type="boolean">false</AntialiasingOn>
+            <InvalidState type="boolean">false</InvalidState>
+            <ItalicFont type="boolean">false</ItalicFont>
+            <FontFamily type="String" />
+        </dashComp>
+        <dashComp type="Gauge">
+            <Value type="double">0.0</Value>
+            <Units type="String">%</Units>
+            <Dirty type="boolean">false</Dirty>
+            <RunDemo type="boolean">false</RunDemo>
+            <Max type="double">150.0</Max>
+            <MaxVP type="ValueProvider">150.0</MaxVP>
+            <Min type="double">50.0</Min>
+            <MinVP type="ValueProvider">50.0</MinVP>
+            <GroupId type="int">0</GroupId>
+            <MustPaint type="boolean">false</MustPaint>
+            <BackColor alpha="255" blue="29" green="23" red="20" type="Color">-15460579</BackColor>
+            <BackgroundImageFileName type="String">null</BackgroundImageFileName>
+            <BorderWidth type="int">1</BorderWidth>
+            <CriticalColor alpha="255" blue="48" green="59" red="255" type="Color">-50384</CriticalColor>
+            <DefaultMax type="double">150.0</DefaultMax>
+            <DefaultMin type="double">50.0</DefaultMin>
+            <DisplayValue type="String">0</DisplayValue>
+            <FaceAngle type="int">360</FaceAngle>
+            <FontColor alpha="255" blue="248" green="244" red="242" type="Color">-854792</FontColor>
+            <FontSizeAdjustment type="int">2</FontSizeAdjustment>
+            <GaugePainter type="GaugePainter">Basic Readout</GaugePainter>
+            <GaugeStyle type="String">Basic Readout</GaugeStyle>
+            <HighCritical type="double">115.0</HighCritical>
+            <HighCriticalVP type="ValueProvider">115.0</HighCriticalVP>
+            <HighWarning type="double">110.0</HighWarning>
+            <HighWarningVP type="ValueProvider">110.0</HighWarningVP>
+            <HistoricalPeakValue type="double">0.0</HistoricalPeakValue>
+            <HistoryDelay type="int">0</HistoryDelay>
+            <LabelDigits type="int">0</LabelDigits>
+            <LowCritical type="double">85.0</LowCritical>
+            <LowCriticalVP type="ValueProvider">85.0</LowCriticalVP>
+            <LowWarning type="double">90.0</LowWarning>
+            <LowWarningVP type="ValueProvider">90.0</LowWarningVP>
+            <MajorTicks type="double">-1.0</MajorTicks>
+            <MinorTicks type="double">-1.0</MinorTicks>
+            <NeedleColor alpha="0" blue="0" green="0" red="0" type="Color">0</NeedleColor>
+            <NeedleImageFileName type="String">null</NeedleImageFileName>
+            <NeedleSmoothing type="int">1</NeedleSmoothing>
+            <RelativeBorderWidth2 type="double">0.005</RelativeBorderWidth2>
+            <ShortestSize type="int">80</ShortestSize>
+            <SmoothedValue type="double">0.0</SmoothedValue>
+            <StartAngle type="int">0</StartAngle>
+            <SweepAngle type="int">300</SweepAngle>
+            <SweepBeginDegree type="int">300</SweepBeginDegree>
+            <TrimColor alpha="255" blue="62" green="50" red="43" type="Color">-13946306</TrimColor>
+            <ValueDigits type="int">0</ValueDigits>
+            <ValueDigitsVP type="ValueProvider">0.0</ValueDigitsVP>
+            <WarnColor alpha="255" blue="28" green="159" red="255" type="Color">-24804</WarnColor>
+            <CounterClockwise type="boolean">false</CounterClockwise>
+            <DisplayValueAt180 type="boolean">false</DisplayValueAt180>
+            <PegLimits type="boolean">true</PegLimits>
+            <ShapeLockedToAspect type="boolean">false</ShapeLockedToAspect>
+            <ShowHistory type="boolean">false</ShowHistory>
+            <GoingDead type="boolean">false</GoingDead>
+            <Title type="String">EGO Corr</Title>
+            <OutputChannel type="String">egoCorrection</OutputChannel>
+            <LongClickAction type="String" />
+            <ShortClickAction type="String" />
+            <Id type="String" />
+            <EcuConfigurationName type="String" />
+            <RelativeHeight type="double">0.280000</RelativeHeight>
+            <RelativeWidth type="double">0.225000</RelativeWidth>
+            <RelativeX type="double">0.510000</RelativeX>
+            <RelativeY type="double">0.680000</RelativeY>
+            <AntialiasingOn type="boolean">false</AntialiasingOn>
+            <InvalidState type="boolean">false</InvalidState>
+            <ItalicFont type="boolean">false</ItalicFont>
+            <FontFamily type="String" />
+        </dashComp>
+        <dashComp type="Gauge">
+            <Value type="double">0.0</Value>
+            <Units type="String">°</Units>
+            <Dirty type="boolean">false</Dirty>
+            <RunDemo type="boolean">false</RunDemo>
+            <Max type="double">50.0</Max>
+            <MaxVP type="ValueProvider">50.0</MaxVP>
+            <Min type="double">-10.0</Min>
+            <MinVP type="ValueProvider">-10.0</MinVP>
+            <GroupId type="int">0</GroupId>
+            <MustPaint type="boolean">false</MustPaint>
+            <BackColor alpha="255" blue="29" green="23" red="20" type="Color">-15460579</BackColor>
+            <BackgroundImageFileName type="String">null</BackgroundImageFileName>
+            <BorderWidth type="int">1</BorderWidth>
+            <CriticalColor alpha="255" blue="48" green="59" red="255" type="Color">-50384</CriticalColor>
+            <DefaultMax type="double">50.0</DefaultMax>
+            <DefaultMin type="double">-10.0</DefaultMin>
+            <DisplayValue type="String">0</DisplayValue>
+            <FaceAngle type="int">360</FaceAngle>
+            <FontColor alpha="255" blue="248" green="244" red="242" type="Color">-854792</FontColor>
+            <FontSizeAdjustment type="int">2</FontSizeAdjustment>
+            <GaugePainter type="GaugePainter">Basic Readout</GaugePainter>
+            <GaugeStyle type="String">Basic Readout</GaugeStyle>
+            <HighCritical type="double">48.0</HighCritical>
+            <HighCriticalVP type="ValueProvider">48.0</HighCriticalVP>
+            <HighWarning type="double">42.0</HighWarning>
+            <HighWarningVP type="ValueProvider">42.0</HighWarningVP>
+            <HistoricalPeakValue type="double">0.0</HistoricalPeakValue>
+            <HistoryDelay type="int">0</HistoryDelay>
+            <LabelDigits type="int">0</LabelDigits>
+            <LowCritical type="double">-5.0</LowCritical>
+            <LowCriticalVP type="ValueProvider">-5.0</LowCriticalVP>
+            <LowWarning type="double">0.0</LowWarning>
+            <LowWarningVP type="ValueProvider">0.0</LowWarningVP>
+            <MajorTicks type="double">-1.0</MajorTicks>
+            <MinorTicks type="double">-1.0</MinorTicks>
+            <NeedleColor alpha="0" blue="0" green="0" red="0" type="Color">0</NeedleColor>
+            <NeedleImageFileName type="String">null</NeedleImageFileName>
+            <NeedleSmoothing type="int">1</NeedleSmoothing>
+            <RelativeBorderWidth2 type="double">0.005</RelativeBorderWidth2>
+            <ShortestSize type="int">80</ShortestSize>
+            <SmoothedValue type="double">0.0</SmoothedValue>
+            <StartAngle type="int">0</StartAngle>
+            <SweepAngle type="int">300</SweepAngle>
+            <SweepBeginDegree type="int">300</SweepBeginDegree>
+            <TrimColor alpha="255" blue="62" green="50" red="43" type="Color">-13946306</TrimColor>
+            <ValueDigits type="int">0</ValueDigits>
+            <ValueDigitsVP type="ValueProvider">0.0</ValueDigitsVP>
+            <WarnColor alpha="255" blue="28" green="159" red="255" type="Color">-24804</WarnColor>
+            <CounterClockwise type="boolean">false</CounterClockwise>
+            <DisplayValueAt180 type="boolean">false</DisplayValueAt180>
+            <PegLimits type="boolean">true</PegLimits>
+            <ShapeLockedToAspect type="boolean">false</ShapeLockedToAspect>
+            <ShowHistory type="boolean">false</ShowHistory>
+            <GoingDead type="boolean">false</GoingDead>
+            <Title type="String">Avanço</Title>
+            <OutputChannel type="String">advance</OutputChannel>
+            <LongClickAction type="String" />
+            <ShortClickAction type="String" />
+            <Id type="String" />
+            <EcuConfigurationName type="String" />
+            <RelativeHeight type="double">0.280000</RelativeHeight>
+            <RelativeWidth type="double">0.225000</RelativeWidth>
+            <RelativeX type="double">0.755000</RelativeX>
+            <RelativeY type="double">0.680000</RelativeY>
+            <AntialiasingOn type="boolean">false</AntialiasingOn>
+            <InvalidState type="boolean">false</InvalidState>
+            <ItalicFont type="boolean">false</ItalicFont>
+            <FontFamily type="String" />
+        </dashComp>
+    </gaugeCluster>
+</dsh>
