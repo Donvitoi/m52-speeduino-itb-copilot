@@ -671,7 +671,7 @@ final class Cockpit extends JComponent {
             double l = f.afr / v.stoich, t = f.target / v.stoich, e = l / t - 1;
             value = new String[] {Coach.rpm(f.rpm), String.valueOf(Math.round(f.load)), String.format(Tuner.BR, "%.0f%%", v.pedal.linear(f.tps)), String.format(Tuner.BR, "%.2f", l), String.format(Tuner.BR, "%.2f", t), Math.round(f.clt) + "°", Math.round(f.ego) + "%"};
             if (f.running() && !f.dfco && !f.overrun()) c[3] = Math.abs(e) <= .03 ? ink.good : e > 0 ? ink.lean : ink.rich;
-            c[5] = f.clt >= settings.pauseTemp ? ink.stop : f.clt >= settings.releaseTemp() ? ink.warn : null;
+            c[5] = f.clt >= settings.pauseTemp ? ink.stop : (f.clt >= 100 || f.clt >= settings.releaseTemp()) ? ink.warn : null;
         }
         double from = x + leftW, step = Math.max(28, (w - leftW - right) / 7);
         Font valFont = ink.head(Math.min(23, Math.max(13, (step / s) * .38)));
@@ -1241,9 +1241,12 @@ final class Cockpit extends JComponent {
                         "Grava a VE atual na ECU via Burn (parado ou lenta estável por 2 s)", tight) + (tight ? 1.2 : compact ? 1.5 : 2.0) * gap;
             }
             if (v.restoreDiffCount > 0) {
-                String restLbl = "Restaurar " + v.restoreDiffCount + (tight ? "" : " cél.");
-                a += button(g, "restaurar_ve", restLbl, a, y, h, 1, () -> restoreVe(q, v),
-                        "Restaura a última VE boa gravada em RAM (com conferência de leitura de volta)", tight) + gap;
+                String whenTxt = formatBackupTime(v.restoreSavedAtMs);
+                String restLbl = "Restaurar " + v.restoreDiffCount + (tight ? "" : v.restoreFromDisk && !whenTxt.isEmpty() ? " (" + whenTxt + ")" : " cél.");
+                String restTip = v.restoreFromDisk
+                        ? "Backup em disco de " + (whenTxt.isEmpty() ? "sessão anterior" : whenTxt) + " (exige motor parado ou lenta)"
+                        : "Restaura a última VE boa desta sessão (com leitura de volta conferida)";
+                a += button(g, "restaurar_ve", restLbl, a, y, h, 1, () -> restoreVe(q, v), restTip, tight) + gap;
             }
             if (v.kind == Session.Kind.PRACTICE) {
                 a += button(g, "pausar", q.paused ? "Continuar" : "Pausar", a, y, h, 0, () -> q.paused = !q.paused, "", tight) + gap;
@@ -1592,7 +1595,31 @@ final class Cockpit extends JComponent {
         sheet = z;
     }
 
+    private static String formatBackupTime(long ms) {
+        if (ms <= 0) return "";
+        try {
+            return new java.text.SimpleDateFormat("dd/MM HH:mm", Tuner.BR).format(new java.util.Date(ms));
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     private void restoreVe(Session q, Session.View v) {
+        if (v.restoreFromDisk) {
+            String whenTxt = formatBackupTime(v.restoreSavedAtMs);
+            boolean tooFast = v.frame != null && v.frame.running() && (v.frame.rpm >= Tuner.BURN_IDLE_RPM || v.frame.tps >= Tuner.BURN_IDLE_TPS);
+            Sheet z = new Sheet("Restaurar backup de sessão anterior",
+                    "Backup salvo em " + (whenTxt.isEmpty() ? "data desconhecida" : whenTxt) + " (" + v.restoreDiffCount + " células diferentes).\n"
+                            + "Atenção: se você carregou outro tune de propósito, clique em Dispensar backup.\n"
+                            + "A gravação só é feita com motor parado ou em lenta (< 1.200 RPM, < 2% TPS) e conferida na leitura de volta.");
+            z.yes = "Restaurar " + v.restoreDiffCount + " células";
+            z.run = () -> q.post("Restaurar VE", () -> q.tuner.restoreSavedVe(q.now()));
+            z.also = "Dispensar backup";
+            z.alsoRun = () -> q.post("Dispensar backup", () -> q.tuner.dismissRestoreOffer(q.now()));
+            if (tooFast) z.blocked = "Pare o motor ou deixe em lenta (< 1.200 RPM, < 2% TPS).";
+            sheet = z;
+            return;
+        }
         q.post("Restaurar VE", () -> q.tuner.restoreSavedVe(q.now()));
         tell("Restaurando " + v.restoreDiffCount + " células salvas com conferência de leitura de volta…");
     }

@@ -689,6 +689,19 @@ public final class HostTest {
         check("v2.4 Host: Restaurar 2 células restaura orientação correta com readback",
                 clickedRest && wait(4, () -> view(pt).restoreDiffCount == 0 && Arrays.deepEquals(savedArr, ht.ve())),
                 "diff=" + view(pt).restoreDiffCount);
+        // Disk backup restore opens confirmation sheet with timestamp & Dispensar backup button, blocked while running > idle
+        double[][] dkArr = ht.ve();
+        dkArr[5][5] += 5;
+        Grid dkGrid = new Grid((double[]) ht.engine.tune.get("rpmBins"), (double[]) ht.engine.tune.get("fuelLoadBins"), dkArr);
+        screen(pt).session().post("offerDisk", () -> screen(pt).session().tuner.offerSavedVe(dkGrid, 1_767_000_000_000L, true));
+        wait(3, () -> view(pt).restoreDiffCount == 1 && view(pt).restoreFromDisk);
+        press(pt, "restaurar_ve");
+        draw(pt);
+        boolean hasDismiss = screen(pt).hits.containsKey("tambem");
+        press(pt, "tambem"); // Dispensar backup
+        check("v2.4.0 Host fix #3: backup em disco abre confirmação com Dispensar e limpa oferta",
+                hasDismiss && wait(3, () -> view(pt).restoreDiffCount == 0 && !view(pt).restoreFromDisk),
+                "hasDismiss=" + hasDismiss + " diff=" + view(pt).restoreDiffCount);
         edt(pt::close);
         ht.run = false;
     }

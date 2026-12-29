@@ -1368,23 +1368,171 @@ public final class EngineTest {
             modified[3][4] += 5;
             modified[6][7] -= 3;
             Grid good = qTh.current.with(modified);
-            ss.saveVeNow(good, fp);
+            ss.saveVeNow(good, fp, 1_767_000_000_000L);
             ss.close();
-            Grid loaded = StateStore.loadVe(vePath, fp);
+            StateStore.VeBackup loadedB = StateStore.loadVeBackup(vePath, fp);
+            Grid loaded = loadedB == null ? null : loadedB.grid;
             int diff = StateStore.diffCells(loaded, qTh.current);
             // Corrupt last byte -> must reject via CRC
             byte[] raw = java.nio.file.Files.readAllBytes(vePath);
             raw[raw.length - 1] ^= 0x55;
             java.nio.file.Files.write(vePath, raw);
             Grid bad = StateStore.loadVe(vePath, fp);
-            check("v2.4 backup atômico VE (save/load/diff=2/CRC rejeita)",
-                    loaded != null && diff == 2 && bad == null,
-                    "diff=" + diff + " corrupt=" + (bad != null));
+            check("v2.4 backup atômico VE (save/load/savedAtMs/diff=2/CRC rejeita)",
+                    loaded != null && loadedB.savedAtMs == 1_767_000_000_000L && diff == 2 && bad == null,
+                    "diff=" + diff + " ts=" + (loadedB == null ? 0 : loadedB.savedAtMs) + " corrupt=" + (bad != null));
         } finally {
             try (java.util.stream.Stream<java.nio.file.Path> walk = java.nio.file.Files.walk(tmpDir)) {
                 walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
             }
         }
+
+        // 7. Review Fix #1: Reboot kills QUEUED Burn (never fires after idle) and turns SENT into UNCONFIRMED (no acceptAfterBurn / no lastGoodVe overwrite)
+        Simulator sRq = sim(28);
+        Tuner qRq = new Tuner(sRq);
+        int ri = 0;
+        for (; ri < 30; ri++) {
+            Frame f = steady(qRq, ri, 2200, 46, 1.0);
+            f.t = ri * 0.1; f.secl = 20 + Math.floor(f.t); f.tps = 15; f.volt = 13.8; f.burnPendingKnown = true;
+            qRq.offer(f);
+        }
+        Grid goodVeSaved = qRq.current.with(Grid.copy(qRq.current.v));
+        qRq.lastGoodVe = goodVeSaved;
+        qRq.requestBurn(ri * 0.1);
+        Frame fRebQ = steady(qRq, ri++, 2200, 46, 1.0);
+        fRebQ.t = 3.0; fRebQ.secl = 0; fRebQ.tps = 0.5; fRebQ.volt = 13.6;
+        qRq.offer(fRebQ);
+        boolean queuedKilled = qRq.burnState == Tuner.BurnState.IDLE && qRq.burnMessage.contains("reiniciou");
+        for (int k = 0; k < 35; k++, ri++) {
+            Frame f = steady(qRq, ri, 900, 36, 1.0);
+            f.t = 3.1 + k * 0.1; f.secl = Math.floor(k * 0.1); f.tps = 0.5; f.volt = 13.6; f.burnPendingKnown = true;
+            qRq.offer(f);
+        }
+        check("v2.4.0 fix #1a: reboot mata Burn QUEUED e não dispara após 2 s de lenta",
+                queuedKilled && sRq.burns == 0 && qRq.burnState == Tuner.BurnState.IDLE,
+                "killed=" + queuedKilled + " burns=" + sRq.burns + " state=" + qRq.burnState);
+
+        Simulator sRs = sim(29);
+        sRs.publishBurnPending = true;
+        Tuner qRs = new Tuner(sRs);
+        int si = 0;
+        for (; si < 30; si++) {
+            Frame f = steady(qRs, si, 900, 36, 1.0);
+            f.t = si * 0.1; f.secl = 30 + Math.floor(f.t); f.tps = 0.5; f.volt = 13.6; f.burnPendingKnown = true;
+            qRs.offer(f);
+        }
+        double[][] editedS = Grid.copy(qRs.current.v);
+        editedS[4][4] += 3;
+        qRs.ecu.setTable("veTable", editedS);
+        qRs.current = qRs.read();
+        Grid preSentGood = qRs.base;
+        qRs.lastGoodVe = preSentGood;
+        qRs.requestBurn(si * 0.1);
+        boolean wasSent = qRs.burnState == Tuner.BurnState.SENT && sRs.burns == 1;
+        Frame fRebS = steady(qRs, si++, 900, 36, 1.0);
+        fRebS.t = 3.5; fRebS.secl = 0; fRebS.tps = 0.5; fRebS.volt = 13.6; fRebS.burnPendingKnown = true; fRebS.burnPending = false;
+        qRs.offer(fRebS);
+        boolean sentKilled = qRs.burnState == Tuner.BurnState.UNCONFIRMED
+                && qRs.lastGoodVe == preSentGood
+                && !qRs.base.same(qRs.current.v);
+        check("v2.4.0 fix #1b: reboot em Burn SENT -> UNCONFIRMED sem rebase nem overwrite de lastGoodVe",
+                wasSent && sentKilled,
+                "wasSent=" + wasSent + " state=" + qRs.burnState + " baseUnchanged=" + !qRs.base.same(qRs.current.v));
+
+        // 8. Review Fix #2: restore offer tracks delayed TunerStudio cache reload + !verified guard + lastGoodVe protection
+        Simulator sRc = sim(30);
+        Tuner qRc = new Tuner(sRc);
+        double[][] preRebV = Grid.copy(qRc.current.v);
+        double[][] newVe = Grid.copy(preRebV);
+        newVe[5][5] += 4;
+        newVe[6][6] -= 3;
+        sRc.setTable("veTable", newVe);
+        qRc.current = qRc.read();
+        qRc.lastGoodVe = qRc.current;
+        Grid goodSnap = qRc.lastGoodVe;
+        for (int k = 0; k < 15; k++) {
+            Frame f = steady(qRc, k, 2200, 46, 1.0);
+            f.t = k * 0.1; f.secl = 10 + Math.floor(f.t);
+            qRc.offer(f);
+        }
+        // Reboot while TunerStudio cache STILL shows the new VE
+        Frame fRebC = steady(qRc, 15, 2200, 46, 1.0);
+        fRebC.t = 1.6; fRebC.secl = 0;
+        qRc.offer(fRebC);
+        boolean initiallyZero = qRc.restoreDiffCount == 0 && qRc.restoreWatchAfterReboot;
+        // Try restoreSavedVe while cache == backup AND !verified -> MUST throw "não confere"
+        boolean threwUnverified = false;
+        try {
+            qRc.restoreSavedVe(1.7);
+        } catch (IllegalStateException ex) {
+            threwUnverified = ex.getMessage().contains("não confere");
+        }
+        // 3 s later, TunerStudio cache finally shows the old pre-burn VE
+        sRc.setTable("veTable", preRebV);
+        qRc.refresh(4.6);
+        boolean appearedLater = qRc.restoreDiffCount == 2;
+        // accept() while restore offer pending MUST NOT overwrite lastGoodVe
+        qRc.accept(4.7);
+        boolean protectedGood = qRc.lastGoodVe == goodSnap;
+        check("v2.4.0 fix #2: oferta acompanha cache tardio, bloqueia !verified e protege lastGoodVe",
+                initiallyZero && threwUnverified && appearedLater && protectedGood,
+                "init0=" + initiallyZero + " unv=" + threwUnverified + " later=" + appearedLater + " prot=" + protectedGood);
+
+        // 9. Review Fix #3: disk backup restore blocked above idle/TPS>=2%, allowed at idle
+        Simulator sDk = sim(31);
+        Tuner qDk = new Tuner(sDk);
+        double[][] dkArr = Grid.copy(qDk.current.v);
+        dkArr[3][3] += 5;
+        qDk.offerSavedVe(qDk.current.with(dkArr), 1_767_000_000_000L, true);
+        Frame fFast = steady(qDk, 0, 2200, 46, 1.0); fFast.t = 1.0; fFast.tps = 10; qDk.last = fFast;
+        boolean blockedDriving = false;
+        try {
+            qDk.restoreSavedVe(1.0);
+        } catch (IllegalStateException ex) {
+            blockedDriving = ex.getMessage().contains("sessão anterior");
+        }
+        Frame fIdle = steady(qDk, 1, 900, 36, 1.0); fIdle.t = 1.2; fIdle.tps = 0.5; qDk.last = fIdle;
+        qDk.restoreSavedVe(1.2);
+        check("v2.4.0 fix #3: backup em disco bloqueia andando e restaura em lenta",
+                blockedDriving && qDk.restoreDiffCount == 0 && qDk.current.v[3][3] == dkArr[3][3],
+                "blocked=" + blockedDriving + " diff=" + qDk.restoreDiffCount);
+
+        // 10. Review Fix #4: undo() updates lastGoodVe, clears restore offer and invokes onGoodVeSaved
+        Simulator sUn = sim(32);
+        Tuner qUn = new Tuner(sUn);
+        int[] savedCount = {0};
+        qUn.onGoodVeSaved = () -> savedCount[0]++;
+        Grid origBase = qUn.base;
+        double[][] modUn = Grid.copy(origBase.v);
+        modUn[4][6] += 4;
+        sUn.setTable("veTable", modUn);
+        qUn.current = qUn.read();
+        qUn.lastGoodVe = qUn.current;
+        qUn.restoreDiffCount = 1;
+        qUn.restoreWatchAfterReboot = true;
+        qUn.undo(2.0);
+        check("v2.4.0 fix #4: undo() atualiza lastGoodVe, limpa oferta e persiste",
+                qUn.lastGoodVe.same(origBase.v) && qUn.restoreDiffCount == 0 && !qUn.restoreWatchAfterReboot && savedCount[0] == 1,
+                "same=" + qUn.lastGoodVe.same(origBase.v) + " diff=" + qUn.restoreDiffCount + " saved=" + savedCount[0]);
+
+        // 11. Review Fix #5: WARN at 100 °C independent of pauseTemp=103 (fires once, resets < 97 °C)
+        Simulator sW = sim(33);
+        Tuner qW = new Tuner(sW);
+        qW.applySettings(new Settings(103, 106, 75, true, 1));
+        int warnBefore = qW.events.size();
+        Frame f99 = steady(qW, 0, 2200, 46, 1.0); f99.t = 0.1; f99.clt = 99; qW.offer(f99);
+        Frame f100 = steady(qW, 1, 2200, 46, 1.0); f100.t = 0.2; f100.clt = 100; qW.offer(f100);
+        Frame f101 = steady(qW, 2, 2200, 46, 1.0); f101.t = 0.3; f101.clt = 101; qW.offer(f101);
+        long w100Count = qW.events.subList(warnBefore, qW.events.size()).stream()
+                .filter(e -> e.level == Tuner.Level.WARN && e.text.contains("100")).count();
+        boolean notPausedAt101 = !qW.thermalPaused;
+        Frame f96 = steady(qW, 3, 2200, 46, 1.0); f96.t = 0.4; f96.clt = 96; qW.offer(f96);
+        Frame f100b = steady(qW, 4, 2200, 46, 1.0); f100b.t = 25.0; f100b.secl = 25; f100b.clt = 100; qW.offer(f100b);
+        long w100AfterReset = qW.events.subList(warnBefore, qW.events.size()).stream()
+                .filter(e -> e.level == Tuner.Level.WARN && e.text.contains("≥ 100")).count();
+        check("v2.4.0 fix #5: WARN a 100 °C independente de pauseTemp=103 (sem spam, histerese <97 °C)",
+                w100Count == 1 && notPausedAt101 && w100AfterReset == 2,
+                "w100=" + w100Count + " notPaused101=" + notPausedAt101 + " afterReset=" + w100AfterReset);
     }
 
     public static void main(String[] a) throws Exception {

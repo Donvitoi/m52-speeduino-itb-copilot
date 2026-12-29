@@ -65,14 +65,17 @@ final class Tuner {
     java.util.function.LongSupplier monoClock = System::nanoTime;
     final Settings settings = new Settings();
     Grid lastGoodVe;
+    long lastGoodVeSavedAtMs;
     int restoreDiffCount;
+    boolean restoreFromDisk, restoreWatchAfterReboot, restoreDismissed;
     BurnState burnState = BurnState.IDLE;
     String burnMessage = "";
     int burnsSent;
     boolean thermalPaused, rearmAfterGapPending, liveDropLogged;
     private double burnQueuedAt = -1, burnSentAt = -1, burnIdleSince = -1, burnStatusUntil = -1;
     private long burnQueuedMonoNs;
-    private boolean burnSawPending;
+    private int burnSentAtReboot;
+    private boolean burnSawPending, cltWarn100;
 
     int proveHave() { return Math.min(doubt.size(), ecu.points()); }
 
@@ -274,6 +277,17 @@ final class Tuner {
             if (rebooted) {
                 reboots++;
                 rearmAfterGapPending = false;
+                if (burnState == BurnState.QUEUED) {
+                    burnState = BurnState.IDLE;
+                    burnMessage = "Burn cancelado porque a ECU reiniciou.";
+                    burnStatusUntil = f.t + 10.0;
+                    event(f.t, Level.WARN, burnMessage);
+                } else if (burnState == BurnState.SENT) {
+                    burnState = BurnState.UNCONFIRMED;
+                    burnMessage = "Burn sem confirmação (a ECU reiniciou).";
+                    burnStatusUntil = f.t + 10.0;
+                    event(f.t, Level.WARN, burnMessage);
+                }
                 verified = false;
                 match.clear();
                 settle = f.t + 1;
@@ -284,7 +298,12 @@ final class Tuner {
                 logDrop(gapS, last.secl, last.rpm, last.volt, f.t);
                 logSink.accept(fmtConn("RECONNECT", gapS, last.secl, f.secl, true, f.rpm, f.volt, f.t));
                 liveDropLogged = false;
-                refreshRestoreOffer();
+                if (lastGoodVe != null) {
+                    restoreWatchAfterReboot = true;
+                    restoreDismissed = false;
+                    restoreFromDisk = false;
+                }
+                refreshRestoreOffer(current);
                 event(f.t, Level.STOP, "A ECU reiniciou" + (last.running() ? " com o motor a " + Math.round(last.rpm) + " RPM" : "") + ". O que não estava gravado em Burn se perdeu na ECU.");
                 say = was ? "A central reiniciou. Acerto desligado." : "A central reiniciou.";
             } else if (gapS > 1.5 || liveDropLogged) {
@@ -318,6 +337,14 @@ final class Tuner {
             } else {
                 event(f.t, Level.WARN, "Falha de sensor ativa na ECU (" + faultName + ").");
             }
+        }
+        if (f.clt >= 100.0) {
+            if (!cltWarn100) {
+                cltWarn100 = true;
+                event(f.t, Level.WARN, "Água a " + Math.round(f.clt) + " °C (≥ 100 °C): acompanhe temperatura; a ECU já reduz o limite de giro (coolantProtRPM desde 98 °C).");
+            }
+        } else if (cltWarn100 && f.clt < 97.0) {
+            cltWarn100 = false;
         }
         if (f.clt >= settings.criticalTemp) {
             if (!hot) {
@@ -468,9 +495,13 @@ final class Tuner {
             reloadSettings();
             Grid now = read();
             boolean axes = now.sameAxes(current);
-            if (axes && now.same(current.v)) return;
+            if (axes && now.same(current.v)) {
+                if (restoreWatchAfterReboot && !restoreDismissed) refreshRestoreOffer(now);
+                return;
+            }
             if (!axes) {
                 restart(now, t);
+                if (restoreWatchAfterReboot && !restoreDismissed) refreshRestoreOffer(now);
                 if (armed) disarm(t, "Os eixos da VE mudaram. Acerto desligado.");
                 else event(t, Level.INFO, "VE com eixos novos: comecei a leitura de novo.");
                 return;
@@ -480,6 +511,9 @@ final class Tuner {
             current = now;
             prePinnedSnap = null;
             recheck(t, 1.2);
+            if ((restoreWatchAfterReboot || restoreFromDisk || restoreDiffCount > 0) && !restoreDismissed) {
+                refreshRestoreOffer(now);
+            }
             if (!armed) return;
             foreign = t - foreignAt < 60 ? foreign + 1 : 1;
             foreignAt = t;
@@ -509,6 +543,11 @@ final class Tuner {
             throw new IllegalStateException("Sonda presa no limite pobre: aguarde a leitura voltar para a faixa antes de ligar o acerto.");
         }
         refresh(t);
+        // Explicit arm by operator clears any pending restore offer so future writes can update lastGoodVe.
+        restoreWatchAfterReboot = false;
+        restoreFromDisk = false;
+        restoreDiffCount = 0;
+        restoreDismissed = false;
         armed = true;
         foreign = 0;
         prePinnedSnap = null;
@@ -576,6 +615,7 @@ final class Tuner {
         }
         burnsSent++;
         burnSentAt = t;
+        burnSentAtReboot = reboots;
         burnSawPending = false;
         burnState = BurnState.SENT;
         burnMessage = "Burn enviado… aguardando confirmação.";
@@ -593,9 +633,10 @@ final class Tuner {
         } else {
             burnIdleSince = -1;
         }
-        if ((burnState == BurnState.CONFIRMED || burnState == BurnState.UNCONFIRMED) && f.t >= burnStatusUntil) {
-            burnState = BurnState.IDLE;
+        if ((burnState == BurnState.CONFIRMED || burnState == BurnState.UNCONFIRMED || (burnState == BurnState.IDLE && !burnMessage.isEmpty())) && burnStatusUntil > 0 && f.t >= burnStatusUntil) {
+            if (burnState != BurnState.IDLE) burnState = BurnState.IDLE;
             burnMessage = "";
+            burnStatusUntil = -1;
         }
         if (burnState == BurnState.QUEUED) {
             boolean frameExpired = burnQueuedAt >= 0 && f.t - burnQueuedAt >= BURN_QUEUE_EXPIRE_S;
@@ -616,35 +657,67 @@ final class Tuner {
         }
     }
 
+    private boolean restoreProtected() {
+        return !restoreDismissed && (restoreDiffCount > 0 || restoreWatchAfterReboot || restoreFromDisk);
+    }
+
+    private void saveGoodVe(Grid g) {
+        if (restoreProtected()) return;
+        lastGoodVe = g;
+        lastGoodVeSavedAtMs = System.currentTimeMillis();
+        restoreDiffCount = 0;
+        onGoodVeSaved.run();
+    }
+
     private void acceptAfterBurn(double t, boolean confirmed) {
+        if (reboots != burnSentAtReboot) {
+            burnState = BurnState.UNCONFIRMED;
+            burnMessage = "Burn sem confirmação (a ECU reiniciou).";
+            burnStatusUntil = t + 10.0;
+            event(t, Level.WARN, burnMessage);
+            return;
+        }
         burnState = confirmed ? BurnState.CONFIRMED : BurnState.UNCONFIRMED;
         burnMessage = confirmed ? "Gravado" : "Burn enviado, sem confirmação";
         burnStatusUntil = t + 8.0;
         learner.rebase(current);
         base = current;
         prePinnedSnap = null;
-        lastGoodVe = current;
-        restoreDiffCount = 0;
-        onGoodVeSaved.run();
+        saveGoodVe(current);
         event(t, Level.INFO, burnMessage + " — nova base em RAM aceita.");
     }
 
-    /** Offers a previously persisted good VE backup; surfaces 1-click restore iff axes match and cells differ. */
+    /** Offers a previously persisted good VE backup; surfaces restore iff axes match and cells differ. */
     void offerSavedVe(Grid saved) {
+        offerSavedVe(saved, System.currentTimeMillis(), false);
+    }
+
+    void offerSavedVe(Grid saved, long savedAtMs, boolean fromDisk) {
         if (saved == null || !saved.sameAxes(current)) {
             restoreDiffCount = 0;
             return;
         }
         lastGoodVe = saved;
+        lastGoodVeSavedAtMs = savedAtMs;
+        restoreFromDisk = fromDisk;
+        restoreDismissed = false;
         int diff = StateStore.diffCells(saved, current);
         restoreDiffCount = diff > 0 ? diff : 0;
     }
 
-    private void refreshRestoreOffer() {
+    void dismissRestoreOffer(double t) {
+        restoreDismissed = true;
+        restoreWatchAfterReboot = false;
+        restoreFromDisk = false;
+        restoreDiffCount = 0;
+        event(t, Level.INFO, "Oferta de restauração da VE dispensada.");
+    }
+
+    private void refreshRestoreOffer(Grid ecuNow) {
         try {
-            Grid ecuNow = read();
-            if (lastGoodVe != null && ecuNow.sameAxes(lastGoodVe)) {
-                int diff = StateStore.diffCells(lastGoodVe, ecuNow);
+            Grid check = ecuNow != null ? ecuNow : read();
+            if (lastGoodVe != null && check.sameAxes(lastGoodVe)) {
+                int diff = StateStore.diffCells(lastGoodVe, check);
                 restoreDiffCount = diff > 0 ? diff : 0;
             } else {
                 restoreDiffCount = 0;
@@ -654,21 +727,33 @@ final class Tuner {
         }
     }
 
-    /** One-click restore of {@link #lastGoodVe} to ECU RAM with orientation-aware write and readback check. */
+    /** Restores {@link #lastGoodVe} to ECU RAM with orientation-aware write and readback check. */
     void restoreSavedVe(double t) throws Exception {
         if (lastGoodVe == null) throw new IllegalStateException("Nenhuma VE salva para restaurar.");
+        if (restoreFromDisk && last != null && last.running() && (last.rpm >= BURN_IDLE_RPM || last.tps >= BURN_IDLE_TPS)) {
+            throw new IllegalStateException("Backup de sessão anterior: pare o motor ou deixe em lenta (< 1.200 RPM, < 2% TPS) para restaurar.");
+        }
         Grid ecuNow = read();
         if (!ecuNow.sameAxes(lastGoodVe)) throw new IllegalStateException("Os eixos do mapa atual não batem com a VE salva.");
         int n = StateStore.diffCells(lastGoodVe, ecuNow);
         if (n <= 0) {
+            if (!verified) {
+                throw new IllegalStateException("A VE da ECU não confere com a do TunerStudio; não é possível confirmar restauração.");
+            }
             restoreDiffCount = 0;
+            restoreWatchAfterReboot = false;
+            restoreFromDisk = false;
             return;
         }
         Grid back = store(lastGoodVe.v);
         current = back;
         learner.rebase(back);
         lastGoodVe = back;
+        lastGoodVeSavedAtMs = System.currentTimeMillis();
         restoreDiffCount = 0;
+        restoreWatchAfterReboot = false;
+        restoreFromDisk = false;
+        restoreDismissed = false;
         recheck(t, 1.0);
         onGoodVeSaved.run();
         event(t, Level.INFO, "VE restaurada (" + n + " células) com leitura de volta conferida.");
@@ -747,9 +832,7 @@ final class Tuner {
         lastWrite = t;
         wroteOnce = true;
         writes++;
-        lastGoodVe = back;
-        restoreDiffCount = 0;
-        onGoodVeSaved.run();
+        saveGoodVe(back);
         logSink.accept(String.format(Locale.US, "[WRITE] t=%.1fs #%d cells=%d [%s]", t, writes, n, diff));
         // Decouple writePending from verified: do not clear verified=false here so learning stays active.
         match.clear();
@@ -775,6 +858,13 @@ final class Tuner {
         prePinnedSnap = null;
         if (!read().sameAxes(base)) throw new IllegalStateException("o mapa aberto tem outros eixos");
         current = store(base.v);
+        lastGoodVe = current;
+        lastGoodVeSavedAtMs = System.currentTimeMillis();
+        restoreDiffCount = 0;
+        restoreWatchAfterReboot = false;
+        restoreFromDisk = false;
+        restoreDismissed = false;
+        onGoodVeSaved.run();
         recheck(t, 1);
         event(t, Level.INFO, "VE restaurada para o início da sessão.");
     }
@@ -784,9 +874,7 @@ final class Tuner {
         learner.rebase(current);
         base = current;
         prePinnedSnap = null;
-        lastGoodVe = current;
-        restoreDiffCount = 0;
-        onGoodVeSaved.run();
+        saveGoodVe(current);
         event(t, Level.INFO, "Mapa aceito como nova base em RAM.");
     }
 

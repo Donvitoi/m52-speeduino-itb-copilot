@@ -25,8 +25,18 @@ final class StateStore {
     private static final byte[] MAGIC = {'M', '5', '2', 'U', 'D', 'U', '2', 0};
     private static final byte[] VE_MAGIC = {'M', '5', '2', 'V', 'E', '1', 0, 0};
     private static final int FORMAT_VERSION = 2;
-    private static final int VE_FORMAT_VERSION = 1;
+    private static final int VE_FORMAT_VERSION = 2;
     private static final long COALESCE_MS = 30_000L;
+
+    static final class VeBackup {
+        final Grid grid;
+        final long savedAtMs;
+
+        VeBackup(Grid grid, long savedAtMs) {
+            this.grid = grid;
+            this.savedAtMs = savedAtMs;
+        }
+    }
     private static final long VE_COALESCE_MS = 2_000L;
     private static final long LOG_ROTATE_BYTES = 2L * 1024L * 1024L;
     private static final int LOG_QUEUE_MAX = 512;
@@ -103,10 +113,10 @@ final class StateStore {
     }
 
     /** Queues the last good RAM VE table for atomic persistence (at most every 2 s on {@code m52-io}). */
-    void markVeDirty(Grid ve, ConfigFingerprint fp) {
+    void markVeDirty(Grid ve, ConfigFingerprint fp, long savedAtMs) {
         if (stopped || ve == null || fp == null) return;
         try {
-            pendingVe = serializeVe(ve, fp);
+            pendingVe = serializeVe(ve, fp, savedAtMs > 0 ? savedAtMs : System.currentTimeMillis());
         } catch (IOException ignored) {
             // fail-closed: keep previous good backup on disk
         }
@@ -114,7 +124,11 @@ final class StateStore {
 
     /** Synchronously writes the last good VE backup (used by unit tests). */
     void saveVeNow(Grid ve, ConfigFingerprint fp) throws IOException {
-        byte[] payload = serializeVe(ve, fp);
+        saveVeNow(ve, fp, System.currentTimeMillis());
+    }
+
+    void saveVeNow(Grid ve, ConfigFingerprint fp, long savedAtMs) throws IOException {
+        byte[] payload = serializeVe(ve, fp, savedAtMs);
         synchronized (ioLock) {
             writeAtomic(veFile, payload);
             pendingVe = null;
@@ -186,11 +200,12 @@ final class StateStore {
         }
     }
 
-    static byte[] serializeVe(Grid ve, ConfigFingerprint fp) throws IOException {
+    static byte[] serializeVe(Grid ve, ConfigFingerprint fp, long savedAtMs) throws IOException {
         ByteArrayOutputStream bos = new ByteArrayOutputStream(4096);
         DataOutputStream out = new DataOutputStream(bos);
         out.write(VE_MAGIC);
         out.writeInt(VE_FORMAT_VERSION);
+        out.writeLong(savedAtMs);
         byte[] fpBytes = fp.digest.getBytes(StandardCharsets.UTF_8);
         out.writeInt(fpBytes.length);
         out.write(fpBytes);
@@ -209,12 +224,12 @@ final class StateStore {
         return bos.toByteArray();
     }
 
-    /** Loads the last persisted good VE table if magic, version, CRC-32, and fingerprint match. */
-    static Grid loadVe(Path file, ConfigFingerprint expected) {
+    /** Loads the last persisted good VE table (with saved timestamp) if magic, version, CRC-32, and fingerprint match. */
+    static VeBackup loadVeBackup(Path file, ConfigFingerprint expected) {
         if (file == null || expected == null || !Files.isRegularFile(file)) return null;
         try {
             byte[] raw = Files.readAllBytes(file);
-            if (raw.length < VE_MAGIC.length + 12) return null;
+            if (raw.length < VE_MAGIC.length + 20) return null;
             for (int i = 0; i < VE_MAGIC.length; i++) if (raw[i] != VE_MAGIC[i]) return null;
             int bodyLen = raw.length - 4;
             CRC32 crc = new CRC32();
@@ -223,6 +238,7 @@ final class StateStore {
             in.skipBytes(VE_MAGIC.length);
             int ver = in.readInt();
             if (ver != VE_FORMAT_VERSION) return null;
+            long savedAtMs = in.readLong();
             int fpLen = in.readInt();
             if (fpLen <= 0 || fpLen > 128) return null;
             byte[] fpBytes = new byte[fpLen];
@@ -237,10 +253,15 @@ final class StateStore {
             for (int j = 0; j < rows; j++) v[j] = readDoubles(in, cols);
             long storedCrc = in.readInt() & 0xffffffffL;
             if (storedCrc != crc.getValue() || in.available() != 0) return null;
-            return new Grid(rpm, load, v);
+            return new VeBackup(new Grid(rpm, load, v), savedAtMs);
         } catch (Exception e) {
             return null;
         }
+    }
+
+    static Grid loadVe(Path file, ConfigFingerprint expected) {
+        VeBackup b = loadVeBackup(file, expected);
+        return b == null ? null : b.grid;
     }
 
     /** Returns count of cells differing by &gt; 0.5 VE, or -1 if axes do not match. */

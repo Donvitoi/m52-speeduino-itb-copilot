@@ -23,8 +23,9 @@ final class Session {
         double[] rpm, load, now, base, wanted, need, sd, seconds, lean;
         boolean[] settled;
         int[] region;
-        boolean armed, live, verified, proven, learning, itb, connected, track, finished, revert, canBurn, thermalPaused, rearmPending;
+        boolean armed, live, verified, proven, learning, itb, connected, track, finished, revert, canBurn, thermalPaused, rearmPending, restoreFromDisk;
         int writes, pending, limit, edited, next = -1, spike = -1, reboots, phase, regionFocus = -1, proveHave, proveNeed, restoreDiffCount;
+        long restoreSavedAtMs;
         Tuner.BurnState burnState = Tuner.BurnState.IDLE;
         String burnMessage = "";
         Settings settings = new Settings();
@@ -86,7 +87,7 @@ final class Session {
             storeFp = tuner.fingerprint;
             stateStore = new StateStore(persistFile);
             tuner.logSink = stateStore::appendLog;
-            tuner.onGoodVeSaved = () -> stateStore.markVeDirty(tuner.lastGoodVe, tuner.fingerprint);
+            tuner.onGoodVeSaved = () -> stateStore.markVeDirty(tuner.lastGoodVe, tuner.fingerprint, tuner.lastGoodVeSavedAtMs);
             stateStore.appendLog(String.format(java.util.Locale.US,
                     "[START] M52-CoPilot v%s | kind=%s | src=%s | fw=%s | fp=%s | itb=%s | Java %s | %s",
                     OfflineRunner.VERSION, kind, ecu.label(), tuner.caps.token, tuner.fingerprint.shortId(), tuner.itb,
@@ -94,11 +95,11 @@ final class Session {
             if (StateStore.load(persistFile, tuner.learner, tuner.fingerprint)) {
                 tuner.event(0, Tuner.Level.INFO, "Sessão anterior restaurada (" + tuner.learner.observations + " trechos).");
             }
-            Grid savedVe = StateStore.loadVe(stateStore.veFile(), tuner.fingerprint);
-            if (savedVe != null) {
-                tuner.offerSavedVe(savedVe);
+            StateStore.VeBackup vb = StateStore.loadVeBackup(stateStore.veFile(), tuner.fingerprint);
+            if (vb != null) {
+                tuner.offerSavedVe(vb.grid, vb.savedAtMs, true);
                 if (tuner.restoreDiffCount > 0) {
-                    tuner.event(0, Tuner.Level.INFO, "VE anterior salva difere em " + tuner.restoreDiffCount + " células. Use Restaurar para recuperar.");
+                    tuner.event(0, Tuner.Level.INFO, "Backup anterior em disco difere em " + tuner.restoreDiffCount + " células. Use Restaurar (parado/lenta) ou dispense.");
                 }
             }
         } else {
@@ -464,8 +465,8 @@ final class Session {
                                 now(), oldFp, storeFp.shortId(), tuner.itb));
                         StateStore.load(nextTarget, tuner.learner, tuner.fingerprint);
                         lastPersistedObs = tuner.learner.observations;
-                        Grid savedVe = StateStore.loadVe(stateStore.veFile(), tuner.fingerprint);
-                        if (savedVe != null) tuner.offerSavedVe(savedVe);
+                        StateStore.VeBackup vb = StateStore.loadVeBackup(stateStore.veFile(), tuner.fingerprint);
+                        if (vb != null) tuner.offerSavedVe(vb.grid, vb.savedAtMs, true);
                     }
                     if (tuner.learner.observations != lastPersistedObs) {
                         lastPersistedObs = tuner.learner.observations;
@@ -555,6 +556,8 @@ final class Session {
         v.thermalPaused = q.thermalPaused;
         v.rearmPending = q.rearmAfterGapPending;
         v.restoreDiffCount = q.restoreDiffCount;
+        v.restoreFromDisk = q.restoreFromDisk;
+        v.restoreSavedAtMs = q.lastGoodVeSavedAtMs;
         v.settings = q.settings.copy();
         v.proveHave = q.proveHave();
         v.proveNeed = q.proveNeed();
