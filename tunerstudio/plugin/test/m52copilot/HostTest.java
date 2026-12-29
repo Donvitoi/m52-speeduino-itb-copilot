@@ -39,6 +39,7 @@ public final class HostTest {
         final Map<String, List<OutputChannelClient>> clients = new LinkedHashMap<>();
         final List<String> channels = new ArrayList<>();
         int layout, burns, updates, offThread;
+        volatile long burnPendingUntilNs;
         volatile boolean run = true, silent, still, refuse, changesOnly, online = true, math = true;
         volatile int refuseAfter = -1;          // refuses one write after this many
         volatile long now = 1;
@@ -76,7 +77,8 @@ public final class HostTest {
                     f.load = 92;
                     f.pw = 0;
                 }
-                double[] v = {f.rpm, f.map, f.baro, f.tps, f.load, f.afr, f.target, f.ego, f.ve1, f.pw, f.ae, f.wue, f.clt + 40, f.iat + 40, f.volt, f.duty, f.advance, f.vvt, f.secl, f.syncLoss, f.engine, f.flags, f.dfco ? 1 : 0, f.sync ? 1 : 0, f.hard ? 1 : 0, f.flags2, f.burnPending ? 1 : 0, f.clt * 1.8 + 32, 0};
+                boolean bp = f.burnPending || System.nanoTime() < burnPendingUntilNs;
+                double[] v = {f.rpm, f.map, f.baro, f.tps, f.load, f.afr, f.target, f.ego, f.ve1, f.pw, f.ae, f.wue, f.clt + 40, f.iat + 40, f.volt, f.duty, f.advance, f.vvt, f.secl, f.syncLoss, f.engine, f.flags, f.dfco ? 1 : 0, f.sync ? 1 : 0, f.hard ? 1 : 0, f.flags2, bp ? 1 : 0, f.clt * 1.8 + 32, 0};
                 for (int i = 0; i < channels.size(); i++) {
                     if (changesOnly && v[i] == sent[i]) continue;
                     sent[i] = v[i];
@@ -241,7 +243,11 @@ public final class HostTest {
         ControllerAccess.initialize(h, h);
         ControllerAccess a = ControllerAccess.getInstance();
         a.setConfigurationNameProvider(() -> new String[] {"M52"});
-        a.setBurnExecutor(c -> h.burns++);
+        a.setBurnExecutor(c -> {
+            h.burns++;
+            // Emulate real Speeduino burnPending bit high briefly after receiving Burn command
+            h.burnPendingUntilNs = System.nanoTime() + 120_000_000L;
+        });
         a.setMathExpressionEvaluator((c, e) -> {
             if (!h.math) throw new MathException("sem avaliador");
             return h.sent[h.channels.indexOf(e)];
@@ -670,6 +676,33 @@ public final class HostTest {
         check("v2.4 Host: botão Gravar na ECU (Burn) chama sendBurnCommand na EDT e confirma",
                 clickedBurn && wait(4, () -> h.burns == 1 && view(p).burnState == Tuner.BurnState.CONFIRMED && h.offThread == 0),
                 "burns=" + h.burns + " state=" + view(p).burnState + " offThread=" + h.offThread);
+        // Red-Team H5: SPACE kill-switch posted right after requestBurn aborts Burn cleanly
+        screen(p).session().post("resetBurn", () -> {
+            screen(p).session().tuner.burnState = Tuner.BurnState.IDLE;
+            screen(p).session().tuner.burnMessage = "";
+        });
+        wait(2, () -> view(p).burnState == Tuner.BurnState.IDLE);
+        h.burns = 0;
+        screen(p).session().post("burn", () -> screen(p).session().tuner.requestBurn(screen(p).session().now()));
+        screen(p).session().disarmNow("ESPAÇO");
+        Thread.sleep(250);
+        check("Red-Team H5 Host: ESPAÇO cancela requestBurn enfileirado na mesma fatia",
+                h.burns == 0 && view(p).burnState == Tuner.BurnState.IDLE,
+                "burns=" + h.burns + " state=" + view(p).burnState);
+        // Red-Team M2: WARN/STOP event renders cleanly with queued Burn active (keep driving so Burn stays QUEUED)
+        h.still = false;
+        h.engine.rpm = 2200;
+        h.engine.tps = 15;
+        Thread.sleep(60);
+        screen(p).session().post("warn", () -> {
+            screen(p).session().tuner.burnState = Tuner.BurnState.QUEUED;
+            screen(p).session().tuner.burnMessage = "Burn na fila";
+            screen(p).session().tuner.event(screen(p).session().now(), Tuner.Level.WARN, "Água a 100 °C");
+        });
+        wait(2, () -> view(p).burnState == Tuner.BurnState.QUEUED);
+        draw(p);
+        check("Red-Team M2 Host: botão Cancelar Burn visível mesmo com WARN recente",
+                screen(p).hits.containsKey("cancelar_burn"), screen(p).hits.containsKey("cancelar_burn"));
         edt(p::close);
         h.run = false;
 

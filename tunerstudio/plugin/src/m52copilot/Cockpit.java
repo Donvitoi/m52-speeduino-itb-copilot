@@ -1019,8 +1019,9 @@ final class Cockpit extends JComponent {
         double ey = gy + gh + 10 * s;
         ink.box(g, x, ey, w, news, 12, ink.panel, null, 0);
         int n = v.events.size();
+        boolean recentWarnOrStop = n > 0 && v.events.get(n - 1).level != Tuner.Level.INFO;
         if (System.currentTimeMillis() < noteUntil) ink.para(g, note, x + 14 * s, ey + 21 * s, w - 28 * s, 3, 16, ink.text(12.5, true), ink.accent);
-        else if (v.burnState == Tuner.BurnState.QUEUED || !v.burnMessage.isEmpty())
+        else if (!recentWarnOrStop && (v.burnState == Tuner.BurnState.QUEUED || !v.burnMessage.isEmpty()))
             ink.para(g, v.burnMessage, x + 14 * s, ey + 21 * s, w - 28 * s, 3, 16, ink.text(12.5, true), v.burnState == Tuner.BurnState.CONFIRMED ? ink.good : v.burnState == Tuner.BurnState.QUEUED ? ink.warn : ink.accent);
         else if (n == 0) ink.para(g, "Avisos importantes aparecem aqui: reinício da ECU, temperatura, mistura pobre em carga e Burn.", x + 14 * s, ey + 21 * s, w - 28 * s, 3, 16, ink.text(11.5, false), ink.soft);
         else {
@@ -1235,8 +1236,9 @@ final class Cockpit extends JComponent {
                         () -> q.post("Cancelar Burn", () -> q.tuner.cancelBurn(q.now(), "Fila de Burn cancelada pelo operador.")),
                         "Cancelar gravação na fila (ou pressione ESPAÇO)", tight) + gap;
             } else {
-                String burnLbl = v.limit > 0 ? "Burn (" + v.limit + ")" : tight ? "Burn" : compact ? "Gravar (Burn)" : "Gravar na ECU (Burn)";
-                boolean canClickBurn = v.canBurn && (v.edited > 0 || v.limit > 0);
+                String burnLbl = v.burnState == Tuner.BurnState.SENT ? "Enviando Burn…"
+                        : v.limit > 0 ? "Burn (" + v.limit + ")" : tight ? "Burn" : compact ? "Gravar (Burn)" : "Gravar na ECU (Burn)";
+                boolean canClickBurn = v.canBurn && v.connected && !v.replay && v.burnState != Tuner.BurnState.SENT && (v.edited > 0 || v.limit > 0);
                 a += button(g, "aceitar", burnLbl, a, y, h, v.limit > 0 ? 2 : 0, canClickBurn ? () -> accept(q, v) : null,
                         "Grava a VE atual na ECU via Burn (parado ou lenta estável por 2 s)", tight) + (tight ? 1.2 : compact ? 1.5 : 2.0) * gap;
             }
@@ -1302,7 +1304,7 @@ final class Cockpit extends JComponent {
         button(g, "tela_reset", resetLbl, rightX, rowY, bh, 0, () -> {
             uiScale = 1.0;
             settings.fluency = Settings.FLUENCY_NORMAL;
-            timer.setDelay(windowActive() ? settings.targetDelayMs() : Settings.UNFOCUSED_DELAY_MS);
+            applySettings(settings, false);
             applyWindowSize(1180, 740);
             tell("Escala e resolução restauradas (100% · 1180×740 · Normal 15 fps).");
         }, "Restaurar escala 100%, 1180×740 e Fluidez Normal (15 fps)", tight);
@@ -1312,8 +1314,7 @@ final class Cockpit extends JComponent {
         if (bx + width(g, fLbl, tight) <= maxL) {
             bx += button(g, "fluidez", fLbl, bx, rowY, bh, 2, () -> {
                 settings.fluency = (settings.fluency + 1) % 3;
-                timer.setDelay(windowActive() ? settings.targetDelayMs() : Settings.UNFOCUSED_DELAY_MS);
-                saveUiPrefs();
+                applySettings(settings, true);
                 tell("Fluidez: " + settings.fluencyLabel() + " (5 fps sem foco).");
             }, "Alternar Fluidez: Economia 8 fps / Normal 15 fps / Suave 30 fps", tight) + bgap;
         }
@@ -1591,6 +1592,9 @@ final class Cockpit extends JComponent {
         z.yes = "Gravar na ECU (Burn)";
         z.run = () -> q.post("Gravar na ECU (Burn)", () -> q.tuner.requestBurn(q.now()));
         if (!v.canBurn) z.blocked = "Burn indisponível nesta fonte.";
+        else if (!v.connected) z.blocked = "Sem conexão com a ECU.";
+        else if (v.replay) z.blocked = "Log em reprodução: Burn bloqueado.";
+        else if (v.burnState == Tuner.BurnState.SENT) z.blocked = "Aguardando confirmação do Burn anterior.";
         else if (!v.verified) z.blocked = "Aguardando conferência da tabela com a ECU.";
         sheet = z;
     }

@@ -285,7 +285,7 @@ final class Guide {
         boolean fresh = koeo > 1;
         g.add(new Goal(fresh && sweep == 3 ? State.OK : f != null && f.running() ? State.INFO : State.TODO, "Sensores com motor desligado", (fresh ? "MAP = Baro" : "ligue só a chave") + " · pedal " + sweep + "/3", "Chave ligada, motor parado: MAP e Baro devem marcar igual. Pise até o fundo e solte."));
         double hot = q.maxClt;
-        g.add(new Goal(hot < 0 ? State.TODO : hot < q.settings.releaseTemp() ? State.OK : State.WARN, "Temperatura sob controle", hot < 0 ? "sem dados" : "máxima " + Math.round(hot) + " °C", "Pausa em " + q.settings.pauseTemp + " °C (libera < " + q.settings.releaseTemp() + " °C), crítica em " + q.settings.criticalTemp + " °C. A ECU reduz o limite de giro a partir de 98 °C (coolantProtRPM). Ventoinha na ECU: " + opt("fanEnable") + "."));
+        g.add(new Goal(hot < 0 ? State.TODO : hot < Math.min(100, q.settings.releaseTemp()) ? State.OK : State.WARN, "Temperatura sob controle", hot < 0 ? "sem dados" : "máxima " + Math.round(hot) + " °C", "Pausa em " + q.settings.pauseTemp + " °C (libera < " + q.settings.releaseTemp() + " °C), crítica em " + q.settings.criticalTemp + " °C. A ECU reduz o limite de giro a partir de 98 °C (coolantProtRPM). Ventoinha na ECU: " + opt("fanEnable") + "."));
 
         if (f != null && f.baro > 60) {
             boolean flat = flatBaro();

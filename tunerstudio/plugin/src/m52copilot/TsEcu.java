@@ -17,6 +17,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import javax.swing.SwingUtilities;
@@ -34,7 +35,7 @@ final class TsEcu implements Ecu, OutputChannelClient {
 
     final String config;
     final List<String> missing = new ArrayList<>();
-    int layout;                                 // bit 0: transposed, bit 1: load rows upside down
+    volatile int layout;                        // bit 0: transposed, bit 1: load rows upside down
     private final ControllerAccess access;
     private final ControllerParameterServer params;
     private final OutputChannelServer channels;
@@ -46,7 +47,7 @@ final class TsEcu implements Ecu, OutputChannelClient {
     private long first, asked, since;
     private volatile long touched;
     private volatile boolean open, replay;
-    private volatile int openEpoch, writeEpoch;
+    private final AtomicInteger openEpoch = new AtomicInteger(), writeEpoch = new AtomicInteger();
     private volatile String trouble = "";
     private boolean inside;                     // EDT only: a step that started before close may finish
     private int got;
@@ -115,13 +116,13 @@ final class TsEcu implements Ecu, OutputChannelClient {
             index = found;
         }
         for (String n : found.keySet()) channels.subscribe(config, n, this);
-        openEpoch++;
+        openEpoch.incrementAndGet();
         open = true;
     }
 
     void disconnect() {
         open = false;
-        openEpoch++;
+        openEpoch.incrementAndGet();
         channels.unsubscribe(this);
         sink = f -> { };
     }
@@ -158,17 +159,20 @@ final class TsEcu implements Ecu, OutputChannelClient {
         boolean flowing = online();
         if (flowing && t - since > 1_000_000_000L) for (Map.Entry<String, Integer> e : index.entrySet()) {
             int i = e.getValue();
-            if (ever[i]) continue;
+            boolean have;
+            synchronized (value) { have = ever[i]; }
+            if (have) continue;
             try {
                 double v = access.evaluateExpression(config, e.getKey());
                 if (!Double.isNaN(v)) synchronized (value) {
                     if (!ever[i]) value[i] = v + offset[i];
                     ever[i] = true;
+                    have = true;
                 }
             } catch (Exception | LinkageError x) {
                 // named below if required
             }
-            if (!ever[i] && i < REQUIRED) lacking.append(lacking.length() > 0 ? ", " : "").append(e.getKey());
+            if (!have && i < REQUIRED) lacking.append(lacking.length() > 0 ? ", " : "").append(e.getKey());
         }
         trouble = lacking.length() == 0 ? "" : "O TunerStudio não enviou: " + lacking;
         boolean offline = false;
@@ -200,7 +204,10 @@ final class TsEcu implements Ecu, OutputChannelClient {
 
     @Override public boolean hasBurnPending() {
         Integer i = index.get("burnPending");
-        return i != null && ever[i];
+        if (i == null) return false;
+        synchronized (value) {
+            return ever[i];
+        }
     }
 
     @Override public void burn() throws Exception {
@@ -288,24 +295,24 @@ final class TsEcu implements Ecu, OutputChannelClient {
 
     @Override public String option(String k) throws Exception { return clean(get(k).getStringValue()); }
 
-    @Override public void cancelPending() { writeEpoch++; }
+    @Override public void cancelPending() { writeEpoch.incrementAndGet(); }
 
     /** One write guarded by openEpoch + writeEpoch; cannot land after disconnect, disarm, or timeout unless inside an already-started atomic block. */
     private void write(Step task) throws Exception {
-        final int epoch = openEpoch;
-        final int wEpoch = writeEpoch;
+        final int epoch = openEpoch.get();
+        final int wEpoch = writeEpoch.get();
         swing(() -> {
-            if ((!open || openEpoch != epoch || writeEpoch != wEpoch) && !inside) throw new IllegalStateException("janela fechada ou escrita cancelada");
+            if ((!open || openEpoch.get() != epoch || writeEpoch.get() != wEpoch) && !inside) throw new IllegalStateException("janela fechada ou escrita cancelada");
             task.run();
         });
     }
 
     /** All writes inside run in one bounded EDT task so closing the window cannot split them or deadlock. */
     @Override public void atomic(boolean evenClosed, Step all) throws Exception {
-        final int epoch = openEpoch;
-        final int wEpoch = writeEpoch;
+        final int epoch = openEpoch.get();
+        final int wEpoch = writeEpoch.get();
         swing(() -> {
-            if (!evenClosed && (!open || openEpoch != epoch || writeEpoch != wEpoch)) throw new IllegalStateException("janela fechada ou escrita cancelada");
+            if (!evenClosed && (!open || openEpoch.get() != epoch || writeEpoch.get() != wEpoch)) throw new IllegalStateException("janela fechada ou escrita cancelada");
             inside = true;
             try {
                 all.run();
@@ -321,9 +328,11 @@ final class TsEcu implements Ecu, OutputChannelClient {
             return;
         }
         final AtomicBoolean cancelled = new AtomicBoolean(false);
+        final AtomicBoolean started = new AtomicBoolean(false);
         CompletableFuture<Void> done = new CompletableFuture<>();
         SwingUtilities.invokeLater(() -> {
             if (cancelled.get()) return;
+            started.set(true);
             try {
                 w.run();
                 done.complete(null);
@@ -335,8 +344,10 @@ final class TsEcu implements Ecu, OutputChannelClient {
             done.get(EDT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
             cancelled.set(true);
-            writeEpoch++;
-            throw new IllegalStateException("interface do TunerStudio ocupada (timeout " + EDT_TIMEOUT_MS + " ms)", e);
+            writeEpoch.incrementAndGet();
+            String msg = "interface do TunerStudio ocupada (timeout " + EDT_TIMEOUT_MS + " ms)";
+            if (started.get()) throw new Ecu.MaybeSentException(msg, e);
+            throw new IllegalStateException(msg, e);
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
             if (cause instanceof Exception) throw (Exception) cause;

@@ -1279,7 +1279,7 @@ public final class EngineTest {
                         && "Gravado".equals(q.burnMessage) && q.base.same(q.current.v),
                 "lowV=" + blockedLowV + " short=" + blockedShortIdle + " fired=" + firedAt2s + " state=" + q.burnState + " msg=" + q.burnMessage);
 
-        // Fallback when burnPending channel is unavailable
+        // Fallback when burnPending channel is unavailable -> UNCONFIRMED without rebasing base
         Simulator sNoBp = sim(23);
         sNoBp.publishBurnPending = false;
         Tuner qNoBp = new Tuner(sNoBp);
@@ -1288,10 +1288,15 @@ public final class EngineTest {
             f.t = k * 0.1; f.tps = 0.5; f.volt = 12.8; f.burnPendingKnown = false;
             qNoBp.offer(f);
         }
+        double[][] editedNoBp = Grid.copy(qNoBp.current.v);
+        editedNoBp[5][5] += 3;
+        sNoBp.setTable("veTable", editedNoBp);
+        qNoBp.current = qNoBp.read();
         qNoBp.requestBurn(3.0);
-        check("v2.4 Burn sem canal burnPending -> 'Burn enviado, sem confirmação'",
+        check("v2.4 Burn sem canal burnPending -> UNCONFIRMED sem rebase da base",
                 sNoBp.burns == 1 && qNoBp.burnState == Tuner.BurnState.UNCONFIRMED
-                        && "Burn enviado, sem confirmação".equals(qNoBp.burnMessage),
+                        && "Burn enviado, sem confirmação".equals(qNoBp.burnMessage)
+                        && !qNoBp.base.same(qNoBp.current.v),
                 qNoBp.burnState + " / " + qNoBp.burnMessage);
 
         // 3. Gap > 1.5s WITHOUT reboot: auto re-arms after re-verify + logs [DROP]/[RECONNECT]
@@ -1533,6 +1538,158 @@ public final class EngineTest {
         check("v2.4.0 fix #5: WARN a 100 °C independente de pauseTemp=103 (sem spam, histerese <97 °C)",
                 w100Count == 1 && notPausedAt101 && w100AfterReset == 2,
                 "w100=" + w100Count + " notPaused101=" + notPausedAt101 + " afterReset=" + w100AfterReset);
+
+        // 12. Red-Team H1: burnPending always false -> timeout -> UNCONFIRMED (NO rebase/NO lastGoodVe overwrite); gap while SENT -> UNCONFIRMED; replay blocks Burn
+        Simulator sH1 = sim(34);
+        sH1.publishBurnPending = true;
+        Tuner qH1 = new Tuner(sH1);
+        int h1i = 0;
+        for (; h1i < 30; h1i++) {
+            Frame f = steady(qH1, h1i, 900, 36, 1.0);
+            f.t = h1i * 0.1; f.secl = 10 + Math.floor(f.t); f.tps = 0.5; f.volt = 12.8; f.burnPendingKnown = true; f.burnPending = false;
+            qH1.offer(f);
+        }
+        double[][] edH1 = Grid.copy(qH1.current.v);
+        edH1[5][6] += 4;
+        sH1.setTable("veTable", edH1);
+        qH1.current = qH1.read();
+        Grid baseH1 = qH1.base;
+        Grid goodH1 = qH1.current.with(Grid.copy(baseH1.v));
+        qH1.lastGoodVe = goodH1;
+        qH1.requestBurn(h1i * 0.1);
+        // Never assert burnPending=true for 6 s -> must timeout as UNCONFIRMED without rebase or lastGoodVe overwrite
+        for (int k = 0; k < 65; k++, h1i++) {
+            Frame f = steady(qH1, h1i, 900, 36, 1.0);
+            f.t = h1i * 0.1; f.secl = 10 + Math.floor(f.t); f.tps = 0.5; f.volt = 12.8; f.burnPendingKnown = true; f.burnPending = false;
+            qH1.offer(f);
+        }
+        boolean h1TimeoutOk = qH1.burnState == Tuner.BurnState.UNCONFIRMED && qH1.base == baseH1 && qH1.lastGoodVe == goodH1;
+        // Gap > 1.5s while SENT -> UNCONFIRMED without rebase
+        qH1.requestBurn(h1i * 0.1);
+        boolean sentNow = qH1.burnState == Tuner.BurnState.SENT;
+        Frame fGapH1 = steady(qH1, h1i, 900, 36, 1.0);
+        fGapH1.t = h1i * 0.1 + 2.0; fGapH1.secl = 10 + Math.floor(fGapH1.t); fGapH1.tps = 0.5; fGapH1.volt = 12.8; fGapH1.burnPendingKnown = true; fGapH1.burnPending = false;
+        qH1.offer(fGapH1);
+        boolean h1GapOk = sentNow && qH1.burnState == Tuner.BurnState.UNCONFIRMED && qH1.base == baseH1;
+        // Replay blocks requestBurn & readyToBurnNow
+        final boolean[] isRep = {true};
+        Ecu repEcu = new Ecu() {
+            @Override public boolean online() { return true; }
+            @Override public boolean replay() { return isRep[0]; }
+            @Override public boolean canBurn() { return true; }
+            @Override public boolean has(String n) { return sH1.has(n); }
+            @Override public double[][] table(String n) { return sH1.table(n); }
+            @Override public double[] array(String n) { return sH1.array(n); }
+            @Override public double scalar(String n) { return sH1.scalar(n); }
+            @Override public String option(String n) { return sH1.option(n); }
+            @Override public void setTable(String n, double[][] v) { sH1.setTable(n, v); }
+            @Override public void setArray(String n, double[] v) { sH1.setArray(n, v); }
+            @Override public void setScalar(String n, double v) { sH1.setScalar(n, v); }
+            @Override public void setOption(String n, String v) { sH1.setOption(n, v); }
+            @Override public String label() { return "REPLAY"; }
+        };
+        Tuner qRep = new Tuner(repEcu);
+        qRep.verified = true;
+        boolean repBlocked = false;
+        try { qRep.requestBurn(1.0); } catch (IllegalStateException ex) { repBlocked = ex.getMessage().contains("reprodução"); }
+        check("Red-Team H1: timeout/gap sem burnPending -> UNCONFIRMED sem rebase; replay bloqueia Burn",
+                h1TimeoutOk && h1GapOk && repBlocked,
+                "timeout=" + h1TimeoutOk + " gap=" + h1GapOk + " replay=" + repBlocked);
+
+        // 13. Red-Team H2: secl wraparound with gapS >= 10s AND gapS >= 3s with secl <= 2 trigger reboot!
+        Tuner qH2 = new Tuner(sim(35));
+        Frame fWrapStart = steady(qH2, 0, 2200, 46, 1.0); fWrapStart.t = 10.0; fWrapStart.secl = 252; qH2.offer(fWrapStart);
+        Frame fWrapFast = steady(qH2, 1, 2200, 46, 1.0); fWrapFast.t = 12.0; fWrapFast.secl = 2; qH2.offer(fWrapFast);
+        int rebAfterNormalWrap = qH2.reboots;
+        Frame fWrapSlowStart = steady(qH2, 2, 2200, 46, 1.0); fWrapSlowStart.t = 20.0; fWrapSlowStart.secl = 252; qH2.offer(fWrapSlowStart);
+        Frame fWrapSlow = steady(qH2, 3, 2200, 46, 1.0); fWrapSlow.t = 35.0; fWrapSlow.secl = 2; qH2.offer(fWrapSlow);
+        int rebAfterLongGap = qH2.reboots;
+        Frame fMidStart = steady(qH2, 4, 2200, 46, 1.0); fMidStart.t = 40.0; fMidStart.secl = 60; qH2.offer(fMidStart);
+        Frame fMidReset = steady(qH2, 5, 2200, 46, 1.0); fMidReset.t = 45.0; fMidReset.secl = 1; qH2.offer(fMidReset);
+        check("Red-Team H2: wrap rápido ok, wrap >=10s e gap >=3s secl<=2 detectam reboot",
+                rebAfterNormalWrap == 0 && rebAfterLongGap == 1 && qH2.reboots == 2,
+                "wrap=" + rebAfterNormalWrap + " long=" + rebAfterLongGap + " mid=" + qH2.reboots);
+
+        // 14. Red-Team H3: reboot preserves restoreFromDisk=true, and last==null && online() blocks disk restore
+        Tuner qH3 = new Tuner(sim(36));
+        double[][] dk3 = Grid.copy(qH3.current.v);
+        dk3[2][2] += 4;
+        qH3.offerSavedVe(qH3.current.with(dk3), 1_767_000_000_000L, true);
+        boolean blockedNoFrame = false;
+        try { qH3.restoreSavedVe(0.0); } catch (IllegalStateException ex) { blockedNoFrame = ex.getMessage().contains("aguarde leitura"); }
+        Frame h3a = steady(qH3, 0, 2200, 46, 1.0); h3a.t = 1.0; h3a.secl = 20; qH3.offer(h3a);
+        Frame h3b = steady(qH3, 1, 2200, 46, 1.0); h3b.t = 1.5; h3b.secl = 0; qH3.offer(h3b);
+        check("Red-Team H3: reboot preserva restoreFromDisk e bloqueia sem frame online",
+                blockedNoFrame && qH3.reboots == 1 && qH3.restoreFromDisk,
+                "blockedNull=" + blockedNoFrame + " fromDisk=" + qH3.restoreFromDisk);
+
+        // 15. Red-Team H4/L3: StateStore rejects out-of-range [0..255] / NaN VE backup
+        java.nio.file.Path tmpL3 = java.nio.file.Files.createTempDirectory("m52_ve_l3_");
+        try {
+            ConfigFingerprint fp3 = ConfigFingerprint.of(qH3.ecu);
+            java.nio.file.Path veL3 = tmpL3.resolve("ve_bad.bin");
+            double[][] badV = Grid.copy(qH3.current.v);
+            badV[0][0] = 300.0;
+            java.nio.file.Files.write(veL3, StateStore.serializeVe(qH3.current.with(badV), fp3, System.currentTimeMillis()));
+            check("Red-Team L3: loadVeBackup rejeita célula fora de [0..255]",
+                    StateStore.loadVeBackup(veL3, fp3) == null, "rejected");
+        } finally {
+            try (java.util.stream.Stream<java.nio.file.Path> walk = java.nio.file.Files.walk(tmpL3)) {
+                walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+            }
+        }
+
+        // 16. Red-Team H5 & M1: burnCancelled aborts requestBurn; undo/refresh/reloadSettings cancel QUEUED Burn
+        Simulator sM1 = sim(37);
+        Tuner qM1 = new Tuner(sM1);
+        for (int k = 0; k < 25; k++) {
+            Frame f = steady(qM1, k, 2200, 46, 1.0); f.t = k * 0.1; f.tps = 15; f.volt = 13.8; qM1.offer(f);
+        }
+        qM1.burnCancelled = () -> true;
+        qM1.requestBurn(2.6);
+        boolean h5Aborted = qM1.burnState == Tuner.BurnState.IDLE && sM1.burns == 0;
+        qM1.burnCancelled = () -> false;
+        qM1.requestBurn(2.7);
+        boolean q1 = qM1.burnState == Tuner.BurnState.QUEUED;
+        qM1.undo(2.8);
+        boolean cUndo = qM1.burnState == Tuner.BurnState.IDLE;
+        qM1.verified = true;
+        qM1.requestBurn(2.9);
+        double[][] ext = Grid.copy(qM1.current.v); ext[3][3] += 2; sM1.setTable("veTable", ext);
+        qM1.refresh(3.0);
+        boolean cRefresh = qM1.burnState == Tuner.BurnState.IDLE;
+        qM1.verified = true;
+        qM1.requestBurn(3.1);
+        sM1.setScalar("stoich", 14.0);
+        qM1.reloadSettings();
+        boolean cReload = qM1.burnState == Tuner.BurnState.IDLE;
+        check("Red-Team H5/M1: burnCancelled aborta requestBurn; undo/refresh/reload cancelam QUEUED",
+                h5Aborted && q1 && cUndo && cRefresh && cReload,
+                "h5=" + h5Aborted + " undo=" + cUndo + " ref=" + cRefresh + " rel=" + cReload);
+
+        // 17. Red-Team L6: MaybeSentException during burn -> UNCONFIRMED (not IDLE)
+        Ecu maybeEcu = new Ecu() {
+            @Override public boolean online() { return true; }
+            @Override public boolean canBurn() { return true; }
+            @Override public void burn() { throw new Ecu.MaybeSentException("timeout", null); }
+            @Override public boolean has(String n) { return sM1.has(n); }
+            @Override public double[][] table(String n) { return sM1.table(n); }
+            @Override public double[] array(String n) { return sM1.array(n); }
+            @Override public double scalar(String n) { return sM1.scalar(n); }
+            @Override public String option(String n) { return sM1.option(n); }
+            @Override public void setTable(String n, double[][] v) { sM1.setTable(n, v); }
+            @Override public void setArray(String n, double[] v) { sM1.setArray(n, v); }
+            @Override public void setScalar(String n, double v) { sM1.setScalar(n, v); }
+            @Override public void setOption(String n, String v) { sM1.setOption(n, v); }
+            @Override public String label() { return "MAYBE"; }
+        };
+        Tuner qL6 = new Tuner(maybeEcu);
+        for (int k = 0; k < 30; k++) {
+            Frame f = steady(qL6, k, 900, 36, 1.0); f.t = k * 0.1; f.tps = 0.5; f.volt = 12.8; qL6.offer(f);
+        }
+        qL6.requestBurn(3.0);
+        check("Red-Team L6: MaybeSentException -> UNCONFIRMED (nunca IDLE)",
+                qL6.burnState == Tuner.BurnState.UNCONFIRMED, qL6.burnState);
     }
 
     public static void main(String[] a) throws Exception {

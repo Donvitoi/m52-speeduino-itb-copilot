@@ -60,7 +60,9 @@ final class Session {
     private final StateStore stateStore;
     private final Path persistDir;
     private ConfigFingerprint storeFp;
-    private volatile boolean stop, asleep, disarmRequested, cancelBurnRequested;
+    private volatile boolean stop, asleep, disarmRequested;
+    private final java.util.concurrent.atomic.AtomicInteger cancelBurnSeq = new java.util.concurrent.atomic.AtomicInteger();
+    private volatile int lastHandledCancelSeq;
     private volatile String disarmReason = "Acerto desligado.";
     private long lastFrame, slow, watch, lastStatLog;
     private boolean statLogged;
@@ -78,6 +80,7 @@ final class Session {
     Session(Kind kind, Ecu ecu, Path persistFile) throws Exception {
         this.kind = kind;
         tuner = new Tuner(ecu);
+        tuner.burnCancelled = () -> cancelBurnSeq.get() != lastHandledCancelSeq;
         guide = new Guide(tuner);
         sim = ecu instanceof Simulator ? (Simulator) ecu : null;
         log = ecu instanceof LogFile ? (LogFile) ecu : null;
@@ -125,10 +128,13 @@ final class Session {
     void stop() {
         stop = true;
         disarmRequested = true;
+        cancelBurnSeq.incrementAndGet();
         if (stateStore != null) {
+            Frame lf = tuner.last;
+            double tNow = lf == null ? 0 : lf.t;
             stateStore.appendLog(String.format(java.util.Locale.US,
                     "[STOP] t=%.1fs obs=%d writes=%d maxClt=%.0f",
-                    now(), tuner.learner.observations, tuner.writes, tuner.maxClt));
+                    tNow, tuner.learner.observations, tuner.writes, tuner.maxClt));
             stateStore.close();
         }
         thread.interrupt();
@@ -139,7 +145,7 @@ final class Session {
         tuner.ecu.cancelPending();
         disarmReason = why;
         disarmRequested = true;
-        cancelBurnRequested = true;
+        cancelBurnSeq.incrementAndGet();
     }
 
     /** Updates operator thermal/reconnect/display settings on the worker thread. */
@@ -148,17 +154,18 @@ final class Session {
         post("Ajustes", () -> tuner.applySettings(copy));
     }
 
-    /** Window closed: stop acting, keep what was learnt for when it opens again. */
+    /** Window closed: stop acting, cancel queued Burn, keep what was learnt for when it opens again. */
     void sleep() {
         tuner.ecu.cancelPending();
         disarmReason = "Janela fechada: acerto desligado.";
         disarmRequested = true;
+        cancelBurnSeq.incrementAndGet();
         asleep = true;
     }
 
     void wake() {
         frames.clear();
-        disarmRequested = false;
+        // [M6] Do NOT clear a pending disarmRequested from sleep()!
         asleep = false;
         post("Conferir configuração", () -> tuner.reloadSettings());
     }
@@ -377,15 +384,33 @@ final class Session {
         long simClock = System.nanoTime();
         while (!stop) {
             try {
+                int seqStart = cancelBurnSeq.get();
                 Runnable c;
-                while ((c = commands.poll()) != null) c.run();
-                // Always process kill-switch AFTER pending commands so SPACE beats a same-slice "Ligar" or "Burn" click
-                if (cancelBurnRequested) {
-                    cancelBurnRequested = false;
+                while ((c = commands.poll()) != null) {
+                    // [H5] Check kill-switches before AND after every queued command so SPACE beats requestBurn
+                    if (cancelBurnSeq.get() != lastHandledCancelSeq && tuner.burnState == Tuner.BurnState.QUEUED) {
+                        tuner.cancelBurn(now(), "Fila de Burn cancelada pela tecla ESPAÇO.");
+                        publish();
+                    }
+                    c.run();
+                    if (cancelBurnSeq.get() != lastHandledCancelSeq && tuner.burnState == Tuner.BurnState.QUEUED) {
+                        tuner.cancelBurn(now(), "Fila de Burn cancelada pela tecla ESPAÇO.");
+                        publish();
+                    }
+                    if (disarmRequested) {
+                        disarmRequested = false;
+                        if (tuner.armed || tuner.rearmAfterGapPending) {
+                            tuner.disarm(now(), disarmReason);
+                            publish();
+                        }
+                    }
+                }
+                if (cancelBurnSeq.get() != lastHandledCancelSeq) {
                     if (tuner.burnState == Tuner.BurnState.QUEUED) {
                         tuner.cancelBurn(now(), "Fila de Burn cancelada pela tecla ESPAÇO.");
                         publish();
                     }
+                    lastHandledCancelSeq = cancelBurnSeq.get() == seqStart ? cancelBurnSeq.get() : seqStart;
                 }
                 if (disarmRequested) {
                     disarmRequested = false;

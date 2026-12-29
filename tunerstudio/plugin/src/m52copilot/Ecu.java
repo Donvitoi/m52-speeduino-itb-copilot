@@ -24,6 +24,11 @@ interface Ecu {
 
     void setOption(String name, String value) throws Exception;
 
+    /** Thrown when a write/burn task already started on the EDT before timing out; remote outcome is unknown. */
+    final class MaybeSentException extends IllegalStateException {
+        MaybeSentException(String msg, Throwable cause) { super(msg, cause); }
+    }
+
     /** True if this controller supports an explicit operator-triggered Burn command. */
     default boolean canBurn() { return false; }
 

@@ -14,6 +14,7 @@ import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.CRC32;
 
 /**
@@ -47,8 +48,8 @@ final class StateStore {
     private volatile Path file;
     private volatile Path veFile;
     private volatile Path logFile;
-    private volatile byte[] pending;
-    private volatile byte[] pendingVe;
+    private final AtomicReference<byte[]> pending = new AtomicReference<>();
+    private final AtomicReference<byte[]> pendingVe = new AtomicReference<>();
     private volatile long lastSavedMs;
     private volatile long lastVeSavedMs;
     private volatile boolean stopped;
@@ -104,8 +105,8 @@ final class StateStore {
     /** Switches target checkpoint path when the live tune's {@link ConfigFingerprint} changes. */
     void rotateTarget(Path nextFile) {
         synchronized (ioLock) {
-            pending = null;
-            pendingVe = null;
+            pending.set(null);
+            pendingVe.set(null);
             file = nextFile;
             veFile = veBackupPathFor(nextFile);
             logFile = logPathFor(nextFile);
@@ -116,7 +117,7 @@ final class StateStore {
     void markVeDirty(Grid ve, ConfigFingerprint fp, long savedAtMs) {
         if (stopped || ve == null || fp == null) return;
         try {
-            pendingVe = serializeVe(ve, fp, savedAtMs > 0 ? savedAtMs : System.currentTimeMillis());
+            pendingVe.set(serializeVe(ve, fp, savedAtMs > 0 ? savedAtMs : System.currentTimeMillis()));
         } catch (IOException ignored) {
             // fail-closed: keep previous good backup on disk
         }
@@ -131,7 +132,7 @@ final class StateStore {
         byte[] payload = serializeVe(ve, fp, savedAtMs);
         synchronized (ioLock) {
             writeAtomic(veFile, payload);
-            pendingVe = null;
+            pendingVe.set(null);
             lastVeSavedMs = System.currentTimeMillis();
         }
     }
@@ -140,7 +141,7 @@ final class StateStore {
     void markDirty(Learner learner, ConfigFingerprint fp) {
         if (stopped || learner == null || fp == null) return;
         try {
-            pending = serialize(learner, fp);
+            pending.set(serialize(learner, fp));
         } catch (IOException ignored) {
             // fail-closed: keep previous good file on disk
         }
@@ -151,7 +152,7 @@ final class StateStore {
         byte[] payload = serialize(learner, fp);
         synchronized (ioLock) {
             writeAtomic(file, payload);
-            pending = null;
+            pending.set(null);
             lastSavedMs = System.currentTimeMillis();
         }
     }
@@ -171,10 +172,10 @@ final class StateStore {
             }
             long now = System.currentTimeMillis();
             flushLogs();
-            if (pendingVe != null && now - lastVeSavedMs >= VE_COALESCE_MS) {
+            if (pendingVe.get() != null && now - lastVeSavedMs >= VE_COALESCE_MS) {
                 flushPendingVe();
             }
-            if (pending != null && now - lastSavedMs >= COALESCE_MS) {
+            if (pending.get() != null && now - lastSavedMs >= COALESCE_MS) {
                 flushPending();
             }
         }
@@ -187,10 +188,9 @@ final class StateStore {
 
     private void flushPendingVe() {
         synchronized (ioLock) {
-            byte[] snap = pendingVe;
+            byte[] snap = pendingVe.getAndSet(null);
             Path target = veFile;
             if (snap == null || target == null) return;
-            pendingVe = null;
             try {
                 writeAtomic(target, snap);
                 lastVeSavedMs = System.currentTimeMillis();
@@ -253,6 +253,14 @@ final class StateStore {
             for (int j = 0; j < rows; j++) v[j] = readDoubles(in, cols);
             long storedCrc = in.readInt() & 0xffffffffL;
             if (storedCrc != crc.getValue() || in.available() != 0) return null;
+            for (double r : rpm) if (!Double.isFinite(r)) return null;
+            for (double l : load) if (!Double.isFinite(l)) return null;
+            for (int j = 0; j < rows; j++) {
+                for (int i = 0; i < cols; i++) {
+                    double cell = v[j][i];
+                    if (!Double.isFinite(cell) || cell < 0.0 || cell > 255.0) return null;
+                }
+            }
             return new VeBackup(new Grid(rpm, load, v), savedAtMs);
         } catch (Exception e) {
             return null;
@@ -308,10 +316,9 @@ final class StateStore {
 
     private void flushPending() {
         synchronized (ioLock) {
-            byte[] snap = pending;
+            byte[] snap = pending.getAndSet(null);
             Path target = file;
             if (snap == null || target == null) return;
-            pending = null;
             try {
                 writeAtomic(target, snap);
                 lastSavedMs = System.currentTimeMillis();
