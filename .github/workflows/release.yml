@@ -36,7 +36,7 @@ jobs:
             echo "::error::Falha na verificacao SHA-256 de dist/RELEASE_SHA256.txt"
             exit 1
           fi
-          if ! python3 -m unittest tests/test_eco_dash.py tests/test_virtual_dyno.py tests/test_serial_recovery.py tests/test_benchmark_mac.py tests/test_release_kit.py tests/test_check_privacy.py; then
+          if ! python3 -m unittest tests/test_eco_dash.py tests/test_virtual_dyno.py tests/test_serial_recovery.py tests/test_benchmark_mac.py tests/test_release_kit.py tests/test_check_privacy.py tests/test_map_docs.py; then
             echo "::error::Falha nos testes unitarios antes da publicacao da release"
             exit 1
           fi

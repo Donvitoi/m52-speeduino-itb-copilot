@@ -2,6 +2,7 @@
 
 Índice rápido de toda a documentação em `docs/`.
 
+- **[`mapas/README.md`](mapas/README.md)** — Guia visual de cada mapa e configuração (o que cada região faz no carro, limites, decisões e como medir).
 - **[`GUIA_SIMPLES_FLASH_E_ACERTO.md`](GUIA_SIMPLES_FLASH_E_ACERTO.md)** — Como baixar o `M52-Kit.zip`, gravar o firmware, carregar o mapa e dar a primeira partida com segurança.
 - **[`CO_PILOT.md`](CO_PILOT.md)** — Manual completo do plugin nativo **M52 Co-Pilot** no TunerStudio.
 - **[`DESEMPENHO_MAC.md`](DESEMPENHO_MAC.md)** — Otimizações da `v2.4.1`, dashboard leve `M52_Eco.dash`, `Data Rate` e uso do benchmark no Mac.

@@ -66,6 +66,7 @@ Firmware ATmega2560, mapas Stage A/B e plugin nativo do TunerStudio (`M52 Co-Pil
 
 Veja o índice completo em **[`docs/README.md`](docs/README.md)**. Destaques:
 
+- [`docs/mapas/README.md`](docs/mapas/README.md) — guia visual de cada mapa (VE, Lambda, ignição, VANOS, acelerador, transientes, lenta, EGO e proteções) e o porquê de cada região.
 - [`docs/GUIA_SIMPLES_FLASH_E_ACERTO.md`](docs/GUIA_SIMPLES_FLASH_E_ACERTO.md) — gravação, primeira partida e protocolo de emergência.
 - [`docs/CO_PILOT.md`](docs/CO_PILOT.md) — uso completo do M52 Co-Pilot no TunerStudio.
 - [`docs/DESEMPENHO_MAC.md`](docs/DESEMPENHO_MAC.md) — otimizações da `v2.4.1`, `M52_Eco.dash` e benchmark no Mac.

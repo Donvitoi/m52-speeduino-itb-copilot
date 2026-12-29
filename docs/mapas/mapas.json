@@ -1,0 +1,1135 @@
+{
+  "schema_version": 1,
+  "titulo": "Guia dos Mapas e Configurações — BMW E36 328i M52B28 ITB",
+  "nota_base": "Os valores numéricos e eixos exibidos nas páginas são lidos diretamente do arquivo .msq pelo script scripts/build_map_docs.py. O arquivo docs/mapas/mapas.json guarda apenas explicações, regiões, limites e histórico de decisões. O mapa Stage B v3.1 ainda não foi rodado no carro.",
+  "msq_padrao": "dist/M52_StageB_ITB_Blended.msq",
+  "ordem_de_acerto": [
+    {
+      "passo": 1,
+      "doc": "PROTECOES.md",
+      "titulo": "Proteções, bicos, sensores e barômetro",
+      "por_que": "Define os limites de segurança (Fuel Only, 6650/6800 RPM, duty 85%, failsafe TPS) e calibra a referência de ar (barômetro e temperatura de carga) antes de ajustar qualquer tabela."
+    },
+    {
+      "passo": 2,
+      "doc": "ACELERADOR.md",
+      "titulo": "Curva de pedal (NL-TPS) e ponto de virada ITB",
+      "por_que": "Define como o eixo de carga %Load traduz pedal e MAP. Se a virada estiver errada, a VE acaba compensando o erro no lugar errado."
+    },
+    {
+      "passo": 3,
+      "doc": "PARTIDA_E_LENTA.md",
+      "titulo": "Partida, aquecimento (WUE) e marcha lenta (IAC)",
+      "por_que": "Estabiliza o motor frio e quente em lenta. Sem lenta repetível, toda a base da VE e do avanço fica imprecisa."
+    },
+    {
+      "passo": 4,
+      "doc": "VE.md",
+      "titulo": "Eficiência volumétrica (VE) em malha aberta",
+      "por_que": "Ensina a ECU quanto ar entra de fato em cada ponto. É feita primeiro com a correção da sonda (EGO) desligada para não mascarar erros reais."
+    },
+    {
+      "passo": 5,
+      "doc": "LAMBDA.md",
+      "titulo": "Alvo de mistura (Lambda)",
+      "por_que": "Com a VE real pronta, define a mistura desejada por regime (1.00 λ em cruzeiro, 0.85 λ em pé embaixo). Não corrige erro de ar."
+    },
+    {
+      "passo": 6,
+      "doc": "IGNICAO.md",
+      "titulo": "Avanço de ignição (advTable1)",
+      "por_que": "Ajustado depois que a mistura está estável, para evitar confundir mistura pobre com detonação. Permanece em MAP."
+    },
+    {
+      "passo": 7,
+      "doc": "VANOS.md",
+      "titulo": "Acionamento do VANOS (VVT)",
+      "por_que": "Muda o enchimento de ar entre 1000 e 4000 RPM em carga alta; permanece em MAP e exige revisão da VE se a janela mudar."
+    },
+    {
+      "passo": 8,
+      "doc": "MALHA_FECHADA.md",
+      "titulo": "Correção por sonda (EGO)",
+      "por_que": "Corrige apenas pequenas variações do dia a dia (±10% hoje, meta ±5%) sobre uma VE já correta."
+    },
+    {
+      "passo": 9,
+      "doc": "TRANSIENTES.md",
+      "titulo": "Aceleração rápida (AE), DFCO e X-Tau",
+      "por_que": "Acerta pisadas rápidas e cortes na desaceleração por último, porque buracos de VE em regime estável parecem falta de AE."
+    }
+  ],
+  "sintomas": [
+    {
+      "sintoma": "Acelerar mais forte em pé embaixo",
+      "mexa_aqui": "IGNICAO.md (só com virtual_dyno/dinamômetro e <= 28°) e VANOS.md (faixa útil)",
+      "nao_mexa_aqui": "VE.md (só deve refletir ar real) e LAMBDA.md (não passe de 0,85 λ — mais pobre — em plena carga)"
+    },
+    {
+      "sintoma": "Retomada fraca em giro baixo/médio",
+      "mexa_aqui": "VE.md (saída e virada), ACELERADOR.md (itbSwitchTps) e VANOS.md (ligação >= 70 kPa)",
+      "nao_mexa_aqui": "Proteções (dutyLim) ou avanço acima do limite em carga alta"
+    },
+    {
+      "sintoma": "Tranco ao soltar o pé",
+      "mexa_aqui": "TRANSIENTES.md (dfcoDelay, dfcoTaperTime, dfcoRPM/Hyster) e VE.md (desaceleração)",
+      "nao_mexa_aqui": "LAMBDA.md (o DFCO corta combustível independente do alvo)"
+    },
+    {
+      "sintoma": "Desacelerar mais solto ou mais preso",
+      "mexa_aqui": "TRANSIENTES.md (DFCO e taper) e IGNICAO.md (desaceleração 16–22 kPa; mais avanço costuma segurar menos)",
+      "nao_mexa_aqui": "VE.md (se o DFCO estiver ativo, o pulso é zero)"
+    },
+    {
+      "sintoma": "Marcha lenta instável",
+      "mexa_aqui": "PARTIDA_E_LENTA.md (IAC e idleAdvValues), depois VE.md (região lenta)",
+      "nao_mexa_aqui": "MALHA_FECHADA.md (o EGO não atua abaixo de 1000 RPM)"
+    },
+    {
+      "sintoma": "Partida difícil (fria ou quente)",
+      "mexa_aqui": "PARTIDA_E_LENTA.md (primePulse, crankingEnrich, ASE, WUE e iacCrankDuty)",
+      "nao_mexa_aqui": "VE.md (fora de lenta/partida) ou EGO (ego_sdelay = 40 s)"
+    },
+    {
+      "sintoma": "Consumo alto em uso diário",
+      "mexa_aqui": "LAMBDA.md (manter 1.00 λ em cruzeiro), IGNICAO.md (cruzeiro eficiente) e TRANSIENTES.md (DFCO curto)",
+      "nao_mexa_aqui": "VE.md (não empobreça a VE para forçar mistura)"
+    },
+    {
+      "sintoma": "Motor quente / CLT >= 100 °C",
+      "mexa_aqui": "Sistema físico de arrefecimento (nível, sangria, ventoinha, termostática, bomba d'água) e PROTECOES.md (coolantProtRPM)",
+      "nao_mexa_aqui": "VE.md ou LAMBDA.md (nos logs de 28/12, CLT quente veio parado em lenta com ventoinha ligada)"
+    },
+    {
+      "sintoma": "Buraco ou engasgo ao pisar rápido",
+      "mexa_aqui": "VE.md primeiro (eliminar buraco na virada), depois TRANSIENTES.md (taeRates e aeTime)",
+      "nao_mexa_aqui": "Ligar X-Tau com AE ligado ou sem validação em bancada"
+    },
+    {
+      "sintoma": "Ir à praia (nível do mar) ou serra",
+      "mexa_aqui": "PROTECOES.md (na praia/nível do mar ou SP frio, baixar coolantProtRPM e SoftRevLim pelo limite dos bicos Bosch 052 @ 85% duty; na serra o ar é menos denso e não exige reduzir o corte)",
+      "nao_mexa_aqui": "Subir dutyLim acima de 85%, aplainar baroFuelTable ou alterar a VE (multiplyMAP=Baro e baroFuelTable compensam o ar juntos)"
+    }
+  ],
+  "regras_ia": [
+    "Leia sempre docs/mapas/mapas.json junto com o arquivo .msq atual: o .msq é a única fonte de verdade dos números.",
+    "Não invente valores no JSON e nunca grave números de tabela à mão na documentação; altere o .msq e rode scripts/build_map_docs.py.",
+    "Respeite os limites invioláveis: Fuel Only, 6650/6800 RPM (histerese 120), dutyLim <= 85%, avanço <= 28° em >= 70 kPa, X-Tau desligado.",
+    "Mude apenas um mapa ou bloco por vez para isolar o efeito no log.",
+    "Registre cada alteração no campo decisoes do mapa correspondente (data, o que mudou, por quê, evidência e como desfazer).",
+    "Se um valor do .msq parecer inseguro ou fora do esperado, não corrija silenciosamente: aponte em aberto e peça revisão.",
+    "Depois de editar mapas.json ou o .msq, execute python3 scripts/build_map_docs.py e python3 -m unittest tests/test_map_docs.py."
+  ],
+  "mapas": {
+    "ve": {
+      "doc": "VE.md",
+      "svg": "ve.svg",
+      "titulo": "Tabela VE (Eficiência Volumétrica)",
+      "resumo": "Traduz o ar real que entra em cada ponto de RPM e carga ITB (%Load) em combustível base. Não é botão de gosto: ajuste mistura no Lambda e resposta no AE.",
+      "menu_ts": "Tuning → VE Table (ou M52 Acerto → 2.1 Tabela VE (Combustivel))",
+      "constante": "veTable",
+      "eixo_x": "rpmBins",
+      "eixo_y": "fuelLoadBins",
+      "label_x": "RPM",
+      "label_y": "%Load (ITB)",
+      "unidade": "%",
+      "aviso": "A tabela VE não deve ser suavizada à força na zona dos ITBs (44–58 %Load): os degraus ali refletem a transição física de restrição das 6 borboletas. Mistura desejada vai em Lambda; resposta de pedal vai em AE.",
+      "regioes": [
+        {
+          "id": "ve-queda-lenta",
+          "num": 1,
+          "nome": "Queda para a lenta",
+          "eixos": [{"load": [10, 18], "rpm": [600, 1000]}],
+          "objetivo": ["estabilidade", "dirigibilidade"],
+          "o_que_sente_no_carro": "Suavidade quando o giro desce até a lenta ao tirar o pé ou parar no farol.",
+          "por_que": "Baixa carga e baixo giro recebem pouco ar, mas a velocidade do fluxo cai muito; valores mais altos que o cruzeiro evitam que o motor morra ao descer o giro.",
+          "se_aumentar": "Mistura mais rica ao cair para a lenta; pode cheirar etanol ou sujar o escape se passar do ponto.",
+          "se_diminuir": "Mistura pobre ao desacelerar devagar; pode dar balanço de RPM ou apagar.",
+          "limite_seguro": "Erro médio <= 2.0% quando houver amostras estáveis; evitar degrau brusco para a lenta.",
+          "como_medir": "Logar paradas suaves em ponto morto e checar Lambda entre 600 e 1000 RPM com carga <= 18.",
+          "depende_de": ["PARTIDA_E_LENTA.md", "ACELERADOR.md"],
+          "evidencia": ["scripts/build_stage_b_v31.py", "docs/MAPA_DE_PROGRESSO.md"],
+          "confianca": "baixa",
+          "status": "Pouca amostra em 10–14 %Load no Stage B v3.1 (ainda não rodado)."
+        },
+        {
+          "id": "ve-desacel",
+          "num": 2,
+          "nome": "Desaceleração",
+          "eixos": [{"load": [10, 18], "rpm": [1300, 6800]}],
+          "objetivo": ["dirigibilidade", "economia", "proteção"],
+          "o_que_sente_no_carro": "Comportamento nos instantes antes do DFCO cortar o combustível e logo ao religar na descida de giro.",
+          "por_que": "Em borboleta fechada e giro alto o vácuo é forte; a VE acompanha o ar residual antes do DFCO zerar o pulso.",
+          "se_aumentar": "Mistura mais rica antes do corte; aumenta chance de pipoco e aquece o catalisador.",
+          "se_diminuir": "Desaceleração mais pobre e limpa, mas baixo demais pode dar falha na retomada fora do DFCO.",
+          "limite_seguro": "Sem excesso de combustível no catalisador; não usar para tentar simular DFCO.",
+          "como_medir": "Desacelerar com marcha engatada acima de 2000 RPM e ver Lambda antes/depois do DFCO.",
+          "depende_de": ["TRANSIENTES.md"],
+          "evidencia": ["scripts/build_stage_b_v31.py", "docs/MAPA_DE_PROGRESSO.md"],
+          "confianca": "baixa",
+          "status": "Poucas amostras fora de DFCO; v3.1 ainda não testado."
+        },
+        {
+          "id": "ve-lenta",
+          "num": 3,
+          "nome": "Lenta",
+          "eixos": [{"load": [22, 44], "rpm": [600, 1000]}],
+          "objetivo": ["estabilidade", "economia"],
+          "o_que_sente_no_carro": "Marcha lenta lisa, giro firme com ventoinha e faróis ligados.",
+          "por_que": "É onde o M52 quente fica parado (cerca de 683 RPM no log de 28/12, alvo 750 RPM). A VE precisa entregar ar real para manter Lambda 1.00.",
+          "se_aumentar": "Lenta mais rica; pode escurecer vela e consumir mais parado.",
+          "se_diminuir": "Lenta mais pobre; pode ficar áspera, tremer e esquentar mais.",
+          "limite_seguro": "Alvo 1.00 λ (erro <= 0.024 λ), com motor >= 75 °C e < 100 °C.",
+          "como_medir": "Ficar parado em lenta quente e observar média/oscilação de Lambda e RPM (meta 730–770 RPM).",
+          "depende_de": ["PARTIDA_E_LENTA.md", "PROTECOES.md"],
+          "evidencia": ["docs/MAPA_DE_PROGRESSO.md", "scripts/build_stage_b_v31.py"],
+          "confianca": "média",
+          "status": "Stage B v3.1 ainda não rodado; lenta no log 28/12 ficou em 683 RPM."
+        },
+        {
+          "id": "ve-cruzeiro",
+          "num": 4,
+          "nome": "Cruzeiro",
+          "eixos": [{"load": [22, 40], "rpm": [1300, 3700]}],
+          "objetivo": ["economia", "dirigibilidade"],
+          "o_que_sente_no_carro": "Andar suave em velocidade constante na cidade e estrada sem soluços.",
+          "por_que": "Concentra a maior parte do tempo de uso diário em zona controlada por pressão (MAP). Precisa refletir com exatidão o enchimento sob vácuo.",
+          "se_aumentar": "Cruzeiro rico; desperdiça etanol e força mais trabalho do EGO.",
+          "se_diminuir": "Cruzeiro pobre; pode dar hesitação leve e aquecimento.",
+          "limite_seguro": "Erro médio <= 2.0% contra Lambda alvo 1.00.",
+          "como_medir": "Rodar em velocidade constante em 3ª/4ª marcha com EGO desligado ou checando correção EGO ±5%.",
+          "depende_de": ["ACELERADOR.md", "LAMBDA.md"],
+          "evidencia": ["scripts/build_stage_b_v31.py", "docs/MAPA_DE_PROGRESSO.md"],
+          "confianca": "alta",
+          "status": "Região com maior quantidade de dados no log de 28/12; v3.1 pendente de teste no carro."
+        },
+        {
+          "id": "ve-cruzeiro-alto",
+          "num": 5,
+          "nome": "Cruzeiro em giro alto",
+          "eixos": [{"load": [22, 40], "rpm": [4200, 6800]}],
+          "objetivo": ["dirigibilidade", "economia"],
+          "o_que_sente_no_carro": "Manter velocidade em marcha curta ou aliviar levemente o pé em giro alto.",
+          "por_que": "Mantém combustível coerente se o motorista cruzar com pouca carga a partir de 4200 RPM.",
+          "se_aumentar": "Mistura mais rica em carga leve alta; aumenta consumo.",
+          "se_diminuir": "Mistura mais pobre; risco de falha seca ou pico de temperatura ao religar o pé.",
+          "limite_seguro": "Evitar degraus abruptos em relação a 3700 RPM e à linha 44.",
+          "como_medir": "Manter acelerador leve em 2ª/3ª a partir de 4200 RPM por alguns segundos e conferir Lambda.",
+          "depende_de": ["LAMBDA.md", "ACELERADOR.md"],
+          "evidencia": ["scripts/build_stage_b_v31.py"],
+          "confianca": "baixa",
+          "status": "Menos amostras em giro alto com carga baixa; v3.1 não rodado."
+        },
+        {
+          "id": "ve-virada",
+          "num": 6,
+          "nome": "Virada MAP→TPS",
+          "eixos": [
+            {"load": [44, 44], "rpm": [1300, 6800]},
+            {"load": [50, 54], "rpm": [1500, 6800]}
+          ],
+          "objetivo": ["dirigibilidade", "estabilidade"],
+          "o_que_sente_no_carro": "Transição contínua quando o pé passa do cruzeiro para a aceleração real, sem buraco nem tranco.",
+          "por_que": "Nos ITBs S54 o MAP satura perto de 90% do Baro com pouco pedal (50 %Load). A linha 44 substituiu a linha 46 no v3.1 para dar mais resolução exatamente antes dessa virada.",
+          "se_aumentar": "Aceleração progressiva fica mais rica ao cruzar 50 %Load.",
+          "se_diminuir": "Buraco pobre e engasgo bem na hora que você começa a empurrar o pé.",
+          "limite_seguro": "Degraus aqui podem ser reais dos ITBs; não force suavização cega.",
+          "como_medir": "Atravessar lentamente 44–54 %Load em 3ª marcha observando se Lambda cruza o alvo sem pico.",
+          "depende_de": ["ACELERADOR.md", "LAMBDA.md"],
+          "evidencia": ["docs/specs/w04_itb_load_axis.md", "scripts/build_stage_b_v31.py"],
+          "confianca": "média",
+          "status": "Nova linha 44 adicionada no Stage B v3.1; aguarda validação em rua."
+        },
+        {
+          "id": "ve-saida",
+          "num": 7,
+          "nome": "Saída e baixo giro com pé",
+          "eixos": [
+            {"load": [50, 54], "rpm": [600, 1300]},
+            {"load": [58, 100], "rpm": [600, 1300]}
+          ],
+          "objetivo": ["dirigibilidade", "estabilidade"],
+          "o_que_sente_no_carro": "Arrancada de semáforo e retomada de marcha alta sem engasgar nem hesitar.",
+          "por_que": "Em giro muito baixo com borboleta aberta a pressão sobe logo para perto da atmosférica e a pulsação entre cilindros cresce; a VE precisa cobrir esse ar sem empobrecer.",
+          "se_aumentar": "Arrancada mais rica e gorda; pode pesar a resposta se exagerar.",
+          "se_diminuir": "Falta de força e engasgo na saída ou ao subir rampa em giro baixo.",
+          "limite_seguro": "Nunca empobrecer sem evidência sólida; região mais sensível à falta de AE.",
+          "como_medir": "Fazer saídas progressivas em 1ª/2ª e retomadas suaves em 1000–1300 RPM.",
+          "depende_de": ["TRANSIENTES.md", "ACELERADOR.md"],
+          "evidencia": ["scripts/build_stage_b_v31.py"],
+          "confianca": "baixa",
+          "status": "Pouco tempo em regime estável; costuma misturar efeito de AE."
+        },
+        {
+          "id": "ve-parcial",
+          "num": 8,
+          "nome": "Carga parcial",
+          "eixos": [{"load": [58, 68], "rpm": [1500, 6800]}],
+          "objetivo": ["dirigibilidade", "potência"],
+          "o_que_sente_no_carro": "Ultrapassagens com meio pedal e aceleração linear até quase pé embaixo.",
+          "por_que": "Já está na zona Alpha-N (controlada por TPS). No Stage A antigo em MAP havia um vale pobre aqui (60–66 kPa); no ITB Blended a carga fica muito mais estável.",
+          "se_aumentar": "Meio-pedal mais rico e seguro, com leve perda de resposta/consumo se exagerar.",
+          "se_diminuir": "Risco de mistura pobre em ultrapassagem e temperatura de escape alta.",
+          "limite_seguro": "Conferir contra Lambda alvo (0.88–0.86 λ); sem vales entre 54 e 76 %Load.",
+          "como_medir": "Acelerações constantes de meio pedal em 3ª marcha mantendo TPS estável.",
+          "depende_de": ["ACELERADOR.md", "LAMBDA.md"],
+          "evidencia": ["docs/VE_STAGE_A_V2.md", "docs/REVISAO_22DEZ_2026.md", "scripts/build_stage_b_v31.py"],
+          "confianca": "média",
+          "status": "Bem melhorado frente ao Stage A antigo; v3.1 ainda não testado."
+        },
+        {
+          "id": "ve-wot-medio",
+          "num": 9,
+          "nome": "Pé embaixo médio",
+          "eixos": [{"load": [76, 100], "rpm": [1500, 3700]}],
+          "objetivo": ["potência", "proteção"],
+          "o_que_sente_no_carro": "Empurrão firme nas retomadas de pé embaixo em médio giro.",
+          "por_que": "Plena carga onde o VANOS está ligado (1000–4000 RPM), aumentando enchimento de ar e torque.",
+          "se_aumentar": "WOT mais rico; resfria a câmara, mas excesso reduz torque.",
+          "se_diminuir": "Risco de detonação e dano térmico; o EGO está travado desligado a partir de 85% de carga.",
+          "limite_seguro": "Só empobrecer células com muitas amostras estáveis (regra do v3.1).",
+          "como_medir": "Puxada progressiva em 3ª marcha (1500–4000 RPM) conferindo Lambda real = 0.85 λ.",
+          "depende_de": ["VANOS.md", "LAMBDA.md", "PROTECOES.md"],
+          "evidencia": ["scripts/build_stage_b_v31.py", "docs/MAPA_DE_PROGRESSO.md"],
+          "confianca": "média",
+          "status": "Regra conservadora aplicada no v3.1; aguarda log em rua."
+        },
+        {
+          "id": "ve-wot-alto",
+          "num": 10,
+          "nome": "Pé embaixo alto",
+          "eixos": [{"load": [76, 100], "rpm": [4200, 6800]}],
+          "objetivo": ["potência", "proteção"],
+          "o_que_sente_no_carro": "Potência máxima limpa até o corte sem falhar nem perder rendimento.",
+          "por_que": "Pico de enchimento do M52 com ITBs S54 (cerca de 5400 RPM) e onde os bicos Bosch 052 encostam no limite de 85% duty.",
+          "se_aumentar": "Mistura mais rica até o teto de dutyLim = 85%; acima disso o pulso não cresce mais.",
+          "se_diminuir": "Mistura pobre em potência máxima: risco grave de detonação e derretimento.",
+          "limite_seguro": "Não reduzir sem >= 100 amostras estáveis em 5000–6500 RPM; respeitar teto de giro no frio e ao nível do mar.",
+          "como_medir": "Puxada em 3ª marcha até 6000–6500 RPM (só com CLT < 96 °C) conferindo duty e Lambda = 0.85 λ.",
+          "depende_de": ["PROTECOES.md", "LAMBDA.md", "IGNICAO.md"],
+          "evidencia": ["docs/MAPA_DE_PROGRESSO.md", "scripts/build_stage_b_v31.py"],
+          "confianca": "baixa",
+          "status": "Poucas amostras estáveis acima de 5000 RPM no log de 28/12."
+        }
+      ],
+      "decisoes": [
+        {
+          "data": "2026-12-22",
+          "mudanca": "Stage A v2 fechou o vale pobre em 60–66 kPa e aumentou resolução entre 70 e 90 kPa.",
+          "por_que": "No log de 21–22/12 a sonda batia no teto pobre (1.18 λ) nesse vale.",
+          "evidencia": "docs/VE_STAGE_A_V2.md",
+          "desfazer": "Restaurar tunes/M52_StageA_anterior_VE.table."
+        },
+        {
+          "data": "2026-12-28",
+          "mudanca": "reqFuel corrigido de 6.7 para 13.4 ms e VE reescalonada para valores físicos (~29–106% no Stage B v3.0; 25–106% no v3.1).",
+          "por_que": "O cálculo de meio-ciclo fazia a VE anterior parecer irreal (até 249% em WOT no CurrentTune de 27/12; até 193% no Stage B v4.2.2).",
+          "evidencia": "CHANGELOG.md",
+          "desfazer": "Carregar release v4.2.2 (não recomendado) ou voltar mapa e reqFuel juntos."
+        },
+        {
+          "data": "2026-12-29",
+          "mudanca": "Stage B v3.1: novos eixos (linha 44 no lugar de 46; RPM 1500 e 2100 no lugar de 1600 e 6400) e ajuste matemático em 93 células.",
+          "por_que": "Erro em validação cruzada caiu de 3.798% para 3.708% (média 2.728% → 2.672%) usando só células com boas amostras para alterar ou empobrecer.",
+          "evidencia": "scripts/build_stage_b_v31.py",
+          "desfazer": "Carregar tunes/M52_StageB_2026-12-29_usuario.msq."
+        }
+      ],
+      "em_aberto": [
+        "Stage B v3.1 ainda não foi rodado no carro.",
+        "Coletar >= 100 amostras estáveis em WOT entre 5000 e 6500 RPM (com CLT < 96 °C).",
+        "Refinar linhas de desaceleração/lenta baixa (10–14 %Load) e 28–40 %Load com mais dados.",
+        "Confirmar fisicamente a calibração da wideband ODG Dakar (mostrador vs TunerStudio)."
+      ]
+    },
+    "lambda": {
+      "doc": "LAMBDA.md",
+      "svg": "lambda.svg",
+      "titulo": "Tabela Alvo de Lambda (Mistura Ar/Combustível)",
+      "resumo": "Define a mistura desejada (em λ) em cada regime. Com incorporateAFR = Yes, mudar o alvo aqui altera diretamente o combustível pedido sem mexer na VE.",
+      "menu_ts": "Tuning → Lambda Target Table (ou M52 Acerto → 2.3 Tabela Alvo Lambda)",
+      "constante": "lambdaTable",
+      "eixo_x": "rpmBinsAFR",
+      "eixo_y": "loadBinsAFR",
+      "label_x": "RPM",
+      "label_y": "%Load (ITB)",
+      "unidade": "λ",
+      "aviso": "Menor λ = mais rico (mais combustível). 1.00 λ = estequiométrico (14.7 na escala gasolina do TunerStudio). No E100, 0.85 λ dá potência segura em plena carga. A tabela espelhada afrTable deve permanecer sincronizada.",
+      "regioes": [
+        {
+          "id": "lam-lenta-cruzeiro",
+          "num": 1,
+          "nome": "Lenta e cruzeiro",
+          "eixos": [{"load": [10, 40], "rpm": [600, 3700]}],
+          "objetivo": ["economia", "estabilidade", "proteção"],
+          "o_que_sente_no_carro": "Marcha lenta limpa e cruzeiro econômico sem cheiro excessivo de etanol.",
+          "por_que": "1.00 λ é o ponto ideal para o catalisador trabalhar e para menor consumo em uso leve.",
+          "se_aumentar": "Mais pobre (> 1.00 λ): pode economizar um pouco, mas reduz margem de estabilidade e aquece mais.",
+          "se_diminuir": "Mais rico (< 1.00 λ): gasta mais e reduz eficiência do catalisador em cruzeiro.",
+          "limite_seguro": "Manter 1.00 λ (0.98–1.02 λ no uso real).",
+          "como_medir": "Comparar wideband com 1.00 λ em lenta e cruzeiro estável.",
+          "depende_de": ["VE.md", "MALHA_FECHADA.md"],
+          "evidencia": ["scripts/build_stage_b_v31.py", "docs/MAPA_DE_PROGRESSO.md"],
+          "confianca": "alta",
+          "status": "Padrão estequiométrico consolidado."
+        },
+        {
+          "id": "lam-giro-alto-leve",
+          "num": 2,
+          "nome": "Giro alto com pouca carga",
+          "eixos": [{"load": [10, 44], "rpm": [4200, 6800]}],
+          "objetivo": ["proteção", "dirigibilidade"],
+          "o_que_sente_no_carro": "Segurança ao aliviar o pé em alta rotação ou andar em marcha curta.",
+          "por_que": "Mesmo com carga baixa, girar a partir de 4200 RPM gera mais calor interno; a rampa suave (0.99 → 0.92 λ) resfria e evita pico pobre na retomada.",
+          "se_aumentar": "Menos margem térmica em alta rotação com acelerador parcial.",
+          "se_diminuir": "Mais consumo e leve perda de limpeza em uso esportivo leve.",
+          "limite_seguro": "Não subir acima de 1.00 λ a partir de 4200 RPM.",
+          "como_medir": "Conferir logs de alívio/cruzeiro curto a partir de 4200 RPM.",
+          "depende_de": ["VE.md"],
+          "evidencia": ["scripts/build_stage_b_v31.py"],
+          "confianca": "média",
+          "status": "Teto por RPM inserido no Stage B v3.1; ainda não rodado."
+        },
+        {
+          "id": "lam-rampa-carga",
+          "num": 3,
+          "nome": "Rampa de entrada de carga",
+          "eixos": [
+            {"load": [44, 44], "rpm": [600, 3700]},
+            {"load": [50, 54], "rpm": [600, 6800]}
+          ],
+          "objetivo": ["dirigibilidade", "economia"],
+          "o_que_sente_no_carro": "Passagem suave de carro de rua para aceleração forte, sem solavanco nem buraco.",
+          "por_que": "Evita um salto brusco de 1.00 para 0.85 λ bem na virada dos ITBs (44=0.97, 50=0.93, 54=0.90).",
+          "se_aumentar": "Transição mais econômica, porém com menos margem contra hesitação e calor.",
+          "se_diminuir": "Mais resposta e segurança ao entrar carga, mas o consumo urbano sobe.",
+          "limite_seguro": "Manter rampa contínua (nunca ficar mais pobre ao subir carga).",
+          "como_medir": "Avaliar suavidade da aceleração progressiva entre 40 e 58 %Load.",
+          "depende_de": ["ACELERADOR.md", "VE.md"],
+          "evidencia": ["scripts/build_stage_b_v31.py", "docs/MAPA_DE_PROGRESSO.md"],
+          "confianca": "média",
+          "status": "Rampa suavizada no v3.1; aguarda teste em rua."
+        },
+        {
+          "id": "lam-parcial-forte",
+          "num": 4,
+          "nome": "Carga parcial forte",
+          "eixos": [{"load": [58, 68], "rpm": [600, 6800]}],
+          "objetivo": ["potência", "proteção"],
+          "o_que_sente_no_carro": "Retomada firme e segura em ultrapassagens sem usar o curso todo do pedal.",
+          "por_que": "Em carga alta o ar já está denso e o risco de detonação sobe; 0.88–0.86 λ resfria a câmara e aproxima do torque máximo.",
+          "se_aumentar": "Aumenta risco de detonação e temperatura de escape em subida longa.",
+          "se_diminuir": "Mistura mais fria e segura, mas perde um pouco de economia e limpeza.",
+          "limite_seguro": "Não passar de 0.90 λ em 68 %Load.",
+          "como_medir": "Conferir Lambda real em acelerações de meio-pedal em 3ª marcha.",
+          "depende_de": ["VE.md", "IGNICAO.md"],
+          "evidencia": ["scripts/build_stage_b_v31.py"],
+          "confianca": "média",
+          "status": "Definido no Stage B v3.1; aguarda teste em rua."
+        },
+        {
+          "id": "lam-wot",
+          "num": 5,
+          "nome": "Pé embaixo (WOT)",
+          "eixos": [{"load": [76, 100], "rpm": [600, 6800]}],
+          "objetivo": ["potência", "proteção"],
+          "o_que_sente_no_carro": "Força cheia até alta rotação com câmara refrigerada pelo etanol.",
+          "por_que": "0.85 λ (equivalente a 12.5 AFR na escala gasolina) é a faixa clássica de potência segura em motor aspirado sem sensor de detonação ativo.",
+          "se_aumentar": "Mais pobre em plena carga: perigo real de detonação no bloco de alumínio.",
+          "se_diminuir": "Mais seguro termicamente, porém consome mais duty dos bicos Bosch 052 (já no limite de 85%).",
+          "limite_seguro": "Manter <= 0.85 λ em >= 76 %Load; nunca empobrecer para economizar duty cycle.",
+          "como_medir": "Puxada em 3ª marcha monitorando Lambda real e duty cycle dos injetores.",
+          "depende_de": ["PROTECOES.md", "VE.md"],
+          "evidencia": ["docs/MAPA_DE_PROGRESSO.md", "scripts/build_stage_b_v31.py"],
+          "confianca": "alta",
+          "status": "Alvo padrão seguro; validação > 5000 RPM pendente."
+        }
+      ],
+      "decisoes": [
+        {
+          "data": "2026-12-29",
+          "mudanca": "Rampa suavizada: 40=1.00, 44=0.97, 50=0.93, 54=0.90, 58=0.88, 62=0.87, 68=0.86, >=76=0.85, mais teto por RPM a partir de 4200 RPM.",
+          "por_que": "Eliminar degrau brusco na entrada de carga mantendo 0.85 λ em WOT e 1.00 λ em cruzeiro.",
+          "evidencia": "scripts/build_stage_b_v31.py",
+          "desfazer": "Carregar tunes/M52_StageB_2026-12-29_usuario.msq."
+        }
+      ],
+      "em_aberto": [
+        "Conferir mostrador físico da ODG Dakar contra leitura no TunerStudio (divergência <= 0.1 AFR).",
+        "Confirmar em rua se a transição 44–54 %Load está suave sem consumo excessivo."
+      ]
+    },
+    "ignicao": {
+      "doc": "IGNICAO.md",
+      "svg": "ignicao.svg",
+      "titulo": "Tabela de Ignição (advTable1)",
+      "resumo": "Define o avanço base em graus BTDC usando MAP (kPa), e NÃO %Load ITB (m52ItbIgnVvtEnable = Disabled). O avanço final soma correções e, em lenta, é substituído por idleAdvValues.",
+      "menu_ts": "Spark → Spark Table (ou M52 Acerto → 3.2 Tabela de Ignicao (advTable1))",
+      "constante": "advTable1",
+      "eixo_x": "rpmBins2",
+      "eixo_y": "mapBins1",
+      "label_x": "RPM",
+      "label_y": "MAP (kPa)",
+      "unidade": "°",
+      "aviso": "Eixo Y é MAP em kPa (não ITB %Load). Perto de pé embaixo os ITBs saturam cedo e concentram tudo nas linhas do topo. Não há sensor de detonação ativo (knock_mode = Off). Fórmula real no firmware (corrections.cpp:754–774): base + flex + WMI − iatRetard + cltAdvance; em lenta com idleAdvEnabled = Switched, idleAdvValues SUBSTITUI esse resultado (depois entram softRevLimit, nitrous, launch, flatShift, knock, DFCO e fixed/cranking).",
+      "regioes": [
+        {
+          "id": "ign-lenta",
+          "num": 1,
+          "nome": "Lenta",
+          "eixos": [{"load": [16, 46], "rpm": [600, 1200]}],
+          "objetivo": ["estabilidade", "economia"],
+          "o_que_sente_no_carro": "Suavidade na lenta e na descida de giro até parar. Em lenta fechada (TPS < 1%, RPM < 1000), a tabela é substituída por idleAdvValues (6–25°).",
+          "por_que": "16–17° na tabela base dá margem para sair da lenta sem falhar; quando entra em idleAdvEnabled = Switched, 10° no alvo (750 RPM) e mais avanço se o giro cair seguram o motor.",
+          "se_aumentar": "Lenta mais viva e menor calor no escape, mas avanço demais aumenta oscilação.",
+          "se_diminuir": "Lenta mais mansa e menor giro, porém aquece mais o motor/coletor (como ocorreu a 3° no passado).",
+          "limite_seguro": "Conferir se idleAdvValues não causa oscilação; evitar lenta quente em 3°.",
+          "como_medir": "Observar Spark Advance real em lenta quente no TunerStudio (deve vir de idleAdvValues).",
+          "depende_de": ["PARTIDA_E_LENTA.md"],
+          "evidencia": ["speeduino-m52-adv/speeduino/corrections.cpp", "docs/REVISAO_22DEZ_2026.md"],
+          "confianca": "média",
+          "status": "Em lenta quente a tabela é substituída por idleAdvValues (Switched)."
+        },
+        {
+          "id": "ign-saida",
+          "num": 2,
+          "nome": "Saída",
+          "eixos": [{"load": [52, 104], "rpm": [600, 1200]}],
+          "objetivo": ["dirigibilidade", "proteção"],
+          "o_que_sente_no_carro": "Resposta na hora de soltar a embreagem sem bater pino.",
+          "por_que": "Com carga alta em giro muito baixo o tempo de combustão favorece detonação; 16° mantém torque inicial seguro.",
+          "se_aumentar": "Resposta mais pronta, mas sobe rapidamente o risco de batida de pino ao sair em subida.",
+          "se_diminuir": "Saída mais segura contra detonação, porém mais fraca na arrancada.",
+          "limite_seguro": "Manter conservador (16–17°) em >= 52 kPa até 1200 RPM.",
+          "como_medir": "Ouvir o motor saindo de rampa em 1ª/2ª marcha com carga.",
+          "depende_de": ["VE.md"],
+          "evidencia": ["scripts/build_stage_b_v31.py"],
+          "confianca": "média",
+          "status": "Conservador e seguro; v3.1 ainda não rodado."
+        },
+        {
+          "id": "ign-desacel",
+          "num": 3,
+          "nome": "Desaceleração",
+          "eixos": [{"load": [16, 22], "rpm": [1500, 6800]}],
+          "objetivo": ["dirigibilidade", "economia"],
+          "o_que_sente_no_carro": "Quanto o motor freia ao tirar o pé e suavidade na retomada antes do DFCO.",
+          "por_que": "Vácuo muito alto dilui a mistura com gases residuais e exige mais avanço para queimar. Há um salto conhecido de 17° → 28° entre 1500 e 1800 RPM (listado em aberto).",
+          "se_aumentar": "Motor segura menos na desaceleração e tende a reduzir pipocos; excesso pode dar solavanco ao encostar no pedal.",
+          "se_diminuir": "Mais freio-motor e temperatura mais alta no escape antes do DFCO cortar.",
+          "limite_seguro": "Evitar degraus abruptos entre 1500 e 1800 RPM; validar suavidade no pé.",
+          "como_medir": "Desacelerar engatado entre 2500 e 1400 RPM e sentir passagem pelos 1800–1500 RPM.",
+          "depende_de": ["TRANSIENTES.md"],
+          "evidencia": ["scripts/build_stage_b_v31.py"],
+          "confianca": "baixa",
+          "status": "Item em aberto: salto 17°→28° entre 1500 e 1800 RPM em 16–22 kPa."
+        },
+        {
+          "id": "ign-cruzeiro",
+          "num": 4,
+          "nome": "Cruzeiro",
+          "eixos": [{"load": [28, 46], "rpm": [1500, 6800]}],
+          "objetivo": ["economia", "dirigibilidade"],
+          "o_que_sente_no_carro": "Leveza ao manter velocidade e menor consumo na estrada.",
+          "por_que": "Em carga baixa a queima é mais lenta; o Stage B v3.1 avançou +2° a +4° (até 40°) e corrigiu a inversão que existia em 28 kPa.",
+          "se_aumentar": "Mais eficiência até o ponto ideal de torque; acima dele perde suavidade, aquece mais e não economiza.",
+          "se_diminuir": "Consumo sobe e o motor responde mais fraco em velocidade constante.",
+          "limite_seguro": "Teto de 40–42° em cruzeiro leve; sem aspereza nem batida.",
+          "como_medir": "Sentir suavidade em estrada constante e comparar consumo/PW no mesmo trecho.",
+          "depende_de": ["VE.md", "LAMBDA.md"],
+          "evidencia": ["scripts/build_stage_b_v31.py", "docs/MAPA_DE_PROGRESSO.md"],
+          "confianca": "média",
+          "status": "Avançado no v3.1; aguarda validação em rua."
+        },
+        {
+          "id": "ign-subida",
+          "num": 5,
+          "nome": "Subida de carga",
+          "eixos": [{"load": [52, 64], "rpm": [1500, 6800]}],
+          "objetivo": ["dirigibilidade", "potência"],
+          "o_que_sente_no_carro": "Linearidade quando o pé afunda e o vácuo cai rápido nos ITBs.",
+          "por_que": "Faz a ponte gradual entre cruzeiro (36–40°) e plena carga (teto 28°), evitando queda súbita de ponto.",
+          "se_aumentar": "Mais resposta de meio-pedal, mas aproxima do limite de detonação quando a carga sobe rápido.",
+          "se_diminuir": "Mais margem segura, porém carro fica mais preguiçoso ao acelerar.",
+          "limite_seguro": "A partir de 34 kPa, o avanço nunca deve subir quando o MAP aumenta (regra do build_stage_b_v31.py). Abaixo de 34 kPa há subida gradual em 22→28→34 kPa.",
+          "como_medir": "Acelerações de meio-pedal em 3ª marcha observando suavidade e ausência de ruídos.",
+          "depende_de": ["VE.md", "LAMBDA.md"],
+          "evidencia": ["scripts/build_stage_b_v31.py"],
+          "confianca": "média",
+          "status": "Gerado com transição gradual no v3.1; aguarda teste."
+        },
+        {
+          "id": "ign-wot-baixo",
+          "num": 6,
+          "nome": "Pé embaixo baixo/médio (knock)",
+          "eixos": [{"load": [70, 104], "rpm": [1500, 3500]}],
+          "objetivo": ["proteção", "potência"],
+          "o_que_sente_no_carro": "Torque cheio nas retomadas sem batida de pino.",
+          "por_que": "É a faixa de maior pressão de cilindro e maior risco de detonação; o teto de 28° é mantido sem sensor de detonação.",
+          "se_aumentar": "Risco alto de detonação (ainda mais sem knock sensor ativo e com CLT alto).",
+          "se_diminuir": "Menos torque em médio giro, mais segurança contra batida de pino.",
+          "limite_seguro": "Teto inviolável <= 28° em >= 70 kPa (verificado automaticamente).",
+          "como_medir": "Só ajustar com dinamômetro ou puxadas A/B no scripts/virtual_dyno.py e motor frio (<= 96 °C).",
+          "depende_de": ["LAMBDA.md", "VANOS.md", "PROTECOES.md"],
+          "evidencia": ["scripts/build_stage_b_v31.py", "AGENTS.md"],
+          "confianca": "média",
+          "status": "Limitado a <= 28°; linhas 98 e 104 só são alcançadas perto do nível do mar."
+        },
+        {
+          "id": "ign-wot-alto",
+          "num": 7,
+          "nome": "Pé embaixo alto",
+          "eixos": [{"load": [70, 104], "rpm": [4000, 6800]}],
+          "objetivo": ["potência", "proteção"],
+          "o_que_sente_no_carro": "Entrega de potência em alta rotação até o corte de giro.",
+          "por_que": "Mantém margem conservadora (25–28°) até o corte; nas linhas 98–104 kPa recua 1–2° frente a 92 kPa (ou até 3° frente a 88 kPa em 6800 RPM) para compensar maior densidade ao nível do mar.",
+          "se_aumentar": "Só faz sentido se provar ganho real em dinamômetro/virtual_dyno sem detonação.",
+          "se_diminuir": "Protege mais o motor, mas reduz potência e sobe temperatura do escapamento.",
+          "limite_seguro": "Teto inviolável <= 28° em >= 70 kPa; CLT < 96 °C antes de puxadas.",
+          "como_medir": "Puxadas A/B na mesma marcha com scripts/virtual_dyno.py ou dinamômetro.",
+          "depende_de": ["PROTECOES.md", "LAMBDA.md"],
+          "evidencia": ["scripts/build_stage_b_v31.py", "AGENTS.md"],
+          "confianca": "baixa",
+          "status": "Não há validação em dinamômetro nem sensor de detonação ativo."
+        }
+      ],
+      "decisoes": [
+        {
+          "data": "2026-12-22",
+          "mudanca": "Mantida ignição em MAP (m52ItbIgnVvtEnable = Disabled) e corrigido diagnóstico de lenta em 3°.",
+          "por_que": "Ligar carga ITB no eixo antigo em kPa somava até +9° em carga alta; a Spark Table 2 antiga tirava 10° na lenta.",
+          "evidencia": "docs/REVISAO_22DEZ_2026.md",
+          "desfazer": "Não reativar m52ItbIgnVvtEnable sem reescalonar todo o eixo Y."
+        },
+        {
+          "data": "2026-12-29",
+          "mudanca": "Stage B v3.1 remove linha morta 126 kPa, corrige inversão em 28 kPa (até +6°) e avança cruzeiro +2° a +4° (teto 40°), mantendo WOT <= 28°.",
+          "por_que": "Melhor eficiência em cruzeiro e transição gradual com carga sem perder margem em WOT.",
+          "evidencia": "scripts/build_stage_b_v31.py",
+          "desfazer": "Carregar tunes/M52_StageB_2026-12-29_usuario.msq."
+        }
+      ],
+      "em_aberto": [
+        "Em 16 e 22 kPa há um salto de 17° (1500 RPM) para 28° (1800 RPM) — revisar em ajuste futuro (não alterado aqui).",
+        "Linhas 98 e 104 kPa não são atingidas em São Paulo (Baro ~91–92 kPa); só atuam perto do nível do mar.",
+        "Não há sensor de detonação ativo (knock_mode = Off).",
+        "Avanço de WOT nunca foi otimizado em dinamômetro."
+      ]
+    },
+    "vanos": {
+      "doc": "VANOS.md",
+      "svg": "vanos.svg",
+      "titulo": "Tabela VANOS (VVT On/Off)",
+      "resumo": "Controla a solenoide do Single VANOS em modo On/Off usando MAP (kPa), independente do ITB %Load (m52ItbIgnVvtEnable = Disabled).",
+      "menu_ts": "Accessories → VVT Target/Duty (ou M52 Acerto → 3.7 Tabela VANOS (VVT))",
+      "constante": "vvtTable",
+      "eixo_x": "rpmBinsVVT",
+      "eixo_y": "loadBinsVVT",
+      "label_x": "RPM",
+      "label_y": "MAP (kPa)",
+      "unidade": "%",
+      "aviso": "Na solenoide simples do M52, 0 = desligado (atrasado) e 100 = ligado (comando adiantado). Regra real do firmware (auxiliaries.cpp:816): em modo On/Off, qualquer valor interpolado abaixo de 100% vira 0% (desligado). Ou seja, o VANOS só liga exatamente dentro da área 100% (70–100 kPa e 1000–4000 RPM) — nas bordas 60↔70 kPa, 900↔1000 e 4000↔4100 RPM ele permanece desligado.",
+      "regioes": [
+        {
+          "id": "vvt-baixa-carga",
+          "num": 1,
+          "nome": "Baixa carga (desligado)",
+          "eixos": [{"load": [20, 60], "rpm": [900, 6000]}],
+          "objetivo": ["estabilidade", "economia"],
+          "o_que_sente_no_carro": "Lenta estável e cruzeiro macio sem sobreposição excessiva de válvulas.",
+          "por_que": "Em carga baixa o motor precisa de vácuo e queima estável; manter desligado evita engasgo e perda de vácuo.",
+          "se_aumentar": "Ligar em carga baixa reduz vácuo, atrapalha a lenta e pode piorar consumo.",
+          "se_diminuir": "Já está em 0% (desligado).",
+          "limite_seguro": "Manter 0% abaixo de 70 kPa.",
+          "como_medir": "Observar MAP em lenta e cruzeiro leve no log.",
+          "depende_de": ["VE.md"],
+          "evidencia": ["docs/MAPA_DE_PROGRESSO.md", "speeduino-m52-adv/speeduino/auxiliaries.cpp"],
+          "confianca": "alta",
+          "status": "Padrão OEM coerente para M52 Single VANOS."
+        },
+        {
+          "id": "vvt-abaixo-1000",
+          "num": 2,
+          "nome": "Abaixo de 1000 RPM (desligado)",
+          "eixos": [{"load": [70, 100], "rpm": [900, 900]}],
+          "objetivo": ["estabilidade"],
+          "o_que_sente_no_carro": "Arrancada sem tranco e lenta sem risco de ficar oscilando com comando adiantado.",
+          "por_que": "Abaixo de 1000 RPM a pressão de óleo e o fluxo são baixos; manter desligado preserva estabilidade.",
+          "se_aumentar": "Pode causar balanço ao sair com pouca rotação.",
+          "se_diminuir": "Já está em 0%.",
+          "limite_seguro": "Manter 0% até 900 RPM.",
+          "como_medir": "Conferir se o VANOS não aciona durante partida ou lenta.",
+          "depende_de": ["PARTIDA_E_LENTA.md"],
+          "evidencia": ["docs/MAPA_DE_PROGRESSO.md"],
+          "confianca": "alta",
+          "status": "Estável."
+        },
+        {
+          "id": "vvt-ligado",
+          "num": 3,
+          "nome": "Janela ligada (100%)",
+          "eixos": [{"load": [70, 100], "rpm": [1000, 4000]}],
+          "objetivo": ["potência", "dirigibilidade"],
+          "o_que_sente_no_carro": "Mais torque em baixas e médias rotações ao pisar fundo.",
+          "por_que": "Adiantar o comando de admissão entre 1000 e 4000 RPM melhora o enchimento do M52B28 em médio giro. Pelo firmware, liga só quando atinge exatamente 100% (interno = 200).",
+          "se_aumentar": "Já está em 100% (solenoide totalmente ligada).",
+          "se_diminuir": "Desligar tira torque sensível nas retomadas entre 1500 e 3500 RPM.",
+          "limite_seguro": "Manter na faixa segura de 1000–4000 RPM; conferir se o acionamento não gera degrau de AFR.",
+          "como_medir": "Puxada em 3ª marcha observando o momento em que o VANOS liga (1000) e desliga (logo acima de 4000 RPM) no Lambda.",
+          "depende_de": ["VE.md", "IGNICAO.md"],
+          "evidencia": ["docs/MAPA_DE_PROGRESSO.md", "speeduino-m52-adv/speeduino/auxiliaries.cpp"],
+          "confianca": "média",
+          "status": "Janela funcional; checar degrau exato de AFR ao desligar logo após 4000 RPM."
+        },
+        {
+          "id": "vvt-acima-4000",
+          "num": 4,
+          "nome": "Acima de 4000 RPM (desligado)",
+          "eixos": [{"load": [70, 100], "rpm": [4100, 6000]}],
+          "objetivo": ["potência"],
+          "o_que_sente_no_carro": "Motor continua respirando e subindo giro livre até o corte.",
+          "por_que": "Em giro alto o comando atrasado aproveita melhor a inércia do ar nos dutos individuais (ITBs).",
+          "se_aumentar": "Manter ligado em giro alto mata potência de topo.",
+          "se_diminuir": "Já está em 0%.",
+          "limite_seguro": "Manter desligado acima de 4100 RPM até eventual teste em dinamômetro.",
+          "como_medir": "Comparar puxadas em 3ª acima de 4000 RPM no virtual_dyno ou dinamômetro se mexer no ponto de desligamento.",
+          "depende_de": ["VE.md", "IGNICAO.md"],
+          "evidencia": ["docs/MAPA_DE_PROGRESSO.md"],
+          "confianca": "média",
+          "status": "Ponto de corte 4000→4100 RPM ainda não otimizado em dinamômetro."
+        }
+      ],
+      "decisoes": [
+        {
+          "data": "2026-12-22",
+          "mudanca": "VANOS mantido em MAP (vvtLoadSource = MAP, m52ItbIgnVvtEnable = Disabled).",
+          "por_que": "Isola o acerto de combustível (ITB) do comando de válvulas.",
+          "evidencia": "docs/MAPA_DE_PROGRESSO.md",
+          "desfazer": "Não reativar m52ItbIgnVvtEnable sem refazer eixo e tabela."
+        }
+      ],
+      "em_aberto": [
+        "Validar em dinamômetro ou virtual_dyno se o desligamento ótimo nos ITBs S54 fica em 4000 RPM ou um pouco acima (ex. 4500–4800 RPM)."
+      ]
+    }
+  },
+  "secoes": {
+    "acelerador": {
+      "doc": "ACELERADOR.md",
+      "svg": "acelerador.svg",
+      "titulo": "Curva de Pedal (NL-TPS) e Virada ITB",
+      "resumo": "Controla como a abertura real das borboletas vira o eixo %Load da VE e Lambda. O cabo do acelerador é mecânico: a curva muda o cálculo interno da ECU, não o movimento físico da borboleta.",
+      "menu_ts": "M52 Advanced → Non-Linear TPS Curve / ITB Blended Load Settings / ITB Switchpoint Curve (TPS vs RPM) / ITB Switch Load Curve (%Load vs RPM) (ou M52 Acerto → 8.2 / 8.3)",
+      "constantes": ["m52NlTpsEnable", "m52ItbLoadEnable", "nlTpsRawBins", "nlTpsOutVals", "itbRpmBins", "itbSwitchTps", "itbSwitchLoad", "itbBaroSwitchPct", "itbBlendBand"],
+      "aviso": "Atenção: itbSwitchTps é comparado contra o TPS APÓS a curva NL-TPS (não contra o pedal linear bruto). Erros aqui enriquecem ou empobrecem toda a transição de pedal leve.",
+      "regioes": [
+        {
+          "id": "tps-curva-nl",
+          "num": 1,
+          "nome": "Curva Não-Linear de TPS (NL-TPS)",
+          "eixos": "nlTpsRawBins → nlTpsOutVals",
+          "objetivo": ["dirigibilidade", "estabilidade"],
+          "o_que_sente_no_carro": "Início do pedal mais previsível e maior resolução na faixa de 0 a 20% de abertura.",
+          "por_que": "Nos ITBs S54 o motor recebe muito ar já com poucos graus de borboleta. A curva expande 0–10% físico para 0–30% interno.",
+          "se_aumentar": "Mais resolução no início do pedal, mas também multiplica ruído (1 passo vira 4 passos perto do zero).",
+          "se_diminuir": "Resposta mais próxima da leitura linear bruta, com menos resolução no início.",
+          "limite_seguro": "Sempre ajustar itbSwitchTps junto caso mude esta curva; manter sempre crescente.",
+          "como_medir": "Conferir se o pedal de 0 a 100% sobe suave sem degraus em logs de rua.",
+          "depende_de": ["VE.md"],
+          "evidencia": ["docs/specs/w03_tps_baro_sensors.md", "docs/REVISAO_22DEZ_2026.md"],
+          "confianca": "média",
+          "status": "Em uso no Stage B; ganho 4× perto do zero exige atenção a ruído."
+        },
+        {
+          "id": "itb-virada",
+          "num": 2,
+          "nome": "Curva de virada ITB (itbSwitchTps)",
+          "eixos": "itbRpmBins → itbSwitchTps (pós-NL)",
+          "objetivo": ["dirigibilidade", "estabilidade"],
+          "o_que_sente_no_carro": "Define exatamente em que abertura do pé o cálculo sai de MAP (vácuo) para TPS (Alpha-N).",
+          "por_que": "Quanto maior o RPM, mais ar o motor suga e maior a abertura de TPS necessária para o MAP bater 90% do Baro.",
+          "se_aumentar": "Atrasa a entrada no modo Alpha-N; se passar do ponto real, deixa a carga achatada e pode empobrecer a subida.",
+          "se_diminuir": "Entra em Alpha-N cedo demais; pode dar degrau rico ou sensibilidade exagerada perto da lenta.",
+          "limite_seguro": "itbRpmBins deve ser estritamente crescente (senão o firmware ignora a curva e usa só MAP/Baro).",
+          "como_medir": "Comparar no log onde MAP cruza 90% do Baro em cada faixa de RPM e converter pela curva NL-TPS.",
+          "depende_de": ["VE.md", "PROTECOES.md"],
+          "evidencia": ["docs/specs/w04_itb_load_axis.md", "docs/REVISAO_22DEZ_2026.md"],
+          "confianca": "média",
+          "status": "Valores convertidos para pós-NL; revisar só se sentir degrau em 44–54 %Load."
+        },
+        {
+          "id": "itb-banda-baro",
+          "num": 3,
+          "nome": "Limiar de Baro, Load de virada e banda",
+          "eixos": "itbBaroSwitchPct / itbSwitchLoad / itbBlendBand",
+          "objetivo": ["estabilidade", "dirigibilidade"],
+          "o_que_sente_no_carro": "Evita degrau súbito quando o cálculo mistura MAP e TPS.",
+          "por_que": "90% do Baro marca saturação do coletor (~82 kPa em SP). 50% de Load posiciona a virada no meio da tabela. Banda de ±2.0% TPS suaviza a troca.",
+          "se_aumentar": "Banda maior deixa a transição mais longa; em excesso o firmware limita para garantir 100% Alpha-N em WOT.",
+          "se_diminuir": "Banda < 1.0% é travada em 1.0% pelo firmware para impedir chaveamento seco.",
+          "limite_seguro": "itbBlendBand >= 1.0% TPS; itbSwitchLoad entre 10 e 90%.",
+          "como_medir": "Conferir canal M52 ITB Load ao atravessar devagar a faixa 44–54 %Load.",
+          "depende_de": ["VE.md"],
+          "evidencia": ["docs/specs/w04_itb_load_axis.md", "firmware/m52_advanced.h"],
+          "confianca": "alta",
+          "status": "Travado por proteções no firmware."
+        }
+      ],
+      "decisoes": [
+        {
+          "data": "2026-12-22",
+          "mudanca": "Corrigida unidade de itbSwitchTps para pós-NL-TPS.",
+          "por_que": "O Stage B anterior usava pedal linear com NL ligado, enriquecendo 40–80% em pedal leve.",
+          "evidencia": "docs/REVISAO_22DEZ_2026.md",
+          "desfazer": "Não usar nenhum Stage B anterior a 22/12/2026."
+        }
+      ],
+      "em_aberto": [
+        "Confirmar em rua no v3.1 se há degrau ao cruzar 50 %Load.",
+        "Avaliar ADCFILTER_TPS (atual 8 vs recomendação >= 50) se aparecer oscilação de TPS em lenta."
+      ]
+    },
+    "transientes": {
+      "doc": "TRANSIENTES.md",
+      "svg": "transientes.svg",
+      "titulo": "Transientes: AE, DFCO e X-Tau",
+      "resumo": "Controla o combustível nas mudanças rápidas do acelerador (pisada e alívio). Sempre acerte a VE antes de mexer aqui.",
+      "menu_ts": "Tuning → Acceleration Enrichment (ou M52 Acerto → 4.1 Aceleracao (AE) e DFCO)",
+      "constantes": ["taeBins", "taeRates", "aeTime", "taeThresh", "taeMinChange", "aeColdPct", "aeColdTaperMin", "aeColdTaperMax", "aeTaperMin", "aeTaperMax", "dfcoEnabled", "dfcoRPM", "dfcoHyster", "dfcoTPSThresh", "dfcoDelay", "dfcoMinCLT", "dfcoTaperEnable", "dfcoTaperTime", "dfcoTaperFuel", "dfcoTaperAdvance", "m52XTauEnable"],
+      "aviso": "X-Tau (Wall-Wetting) permanece DESLIGADO no carro (m52XTauEnable = Disabled). Nunca ligue X-Tau com taeRates ativo nem antes de validação completa em bancada.",
+      "regioes": [
+        {
+          "id": "ae-tps",
+          "num": 1,
+          "nome": "Enriquecimento de aceleração (AE)",
+          "eixos": "taeBins (%/s) → taeRates (%), aeTime",
+          "objetivo": ["dirigibilidade", "potência"],
+          "o_que_sente_no_carro": "Resposta instantânea ao pisar rápido, sem engasgo ou buraco pobre.",
+          "por_que": "Quando a borboleta abre rápido, parte do etanol gruda na parede do duto. No log de 28/12, abaixo de 2500 RPM havia pico pobre por mediana 0.27 s; o v3.1 subiu aeTime 80→120 ms e ajustou taeRates.",
+          "se_aumentar": "Corta o buraco pobre ao pisar, mas excesso dá engasgada rica e cheiro de etanol.",
+          "se_diminuir": "Buraco pobre e hesitação em pisadas rápidas.",
+          "limite_seguro": "Testar em pisadas limpas onde a VE antes/depois já esteja no alvo.",
+          "como_medir": "Fazer 6+ pisadas rápidas abaixo e acima de 2500 RPM; meta pico pobre <= 0.15 s.",
+          "depende_de": ["VE.md"],
+          "evidencia": ["docs/MAPA_DE_PROGRESSO.md", "scripts/build_stage_b_v31.py"],
+          "confianca": "baixa",
+          "status": "Stage B v3.1 (aeTime 120 ms, taeRates [6,75,110,125]) ainda não rodado."
+        },
+        {
+          "id": "dfco-corte",
+          "num": 2,
+          "nome": "Corte na desaceleração (DFCO)",
+          "eixos": "dfcoRPM / dfcoHyster / dfcoDelay / dfcoTaperTime",
+          "objetivo": ["economia", "dirigibilidade", "proteção"],
+          "o_que_sente_no_carro": "Economia ao descer serra/tirar o pé e retorno suave sem tranco.",
+          "por_que": "Com dfcoDelay = 2.0 s sobravam milhares de leituras ricas (0.89 λ) ao tirar o pé. O v3.1 baixou para 0.5 s e ligou dfcoTaper (0.5 s, fuel=0, adv=0). Entra acima de dfcoRPM+dfcoHyster (1700 RPM) e solta até 1500 RPM.",
+          "se_aumentar": "Aumentar dfcoDelay deixa a desaceleração rica e desperdiça combustível; aumentar dfcoRPM tira economia.",
+          "se_diminuir": "Delay muito curto pode dar tranco em trocas de marcha lentas.",
+          "limite_seguro": "dfcoMinCLT >= 55 °C e dfcoTaperAdvance = 0 para não mexer no ponto durante o corte.",
+          "como_medir": "Tirar o pé acima de 2500 RPM e ver tempo até PW=0 e suavidade no retorno.",
+          "depende_de": ["VE.md", "IGNICAO.md"],
+          "evidencia": ["docs/MAPA_DE_PROGRESSO.md", "scripts/build_stage_b_v31.py", "speeduino-m52-adv/speeduino/corrections.cpp"],
+          "confianca": "baixa",
+          "status": "v3.1 (delay 0.5 s, taper 0.5 s) ainda não testado."
+        },
+        {
+          "id": "xtau-off",
+          "num": 3,
+          "nome": "X-Tau (Wall-Wetting) — desligado",
+          "eixos": "m52XTauEnable",
+          "objetivo": ["proteção", "estabilidade"],
+          "o_que_sente_no_carro": "Sem efeito hoje; o transiente depende exclusivamente do AE tradicional.",
+          "por_que": "Na ATmega2560 o modelo X-Tau completo consumia ~590 µs/chamada. Existe uma versão otimizada isolada em outra branch (~198 µs/chamada), mas ainda sem revisão final nem teste de bancada.",
+          "se_aumentar": "Não ligar diretamente no carro.",
+          "se_diminuir": "Já desligado.",
+          "limite_seguro": "Manter Disabled até validação em bancada ou migração para STM32.",
+          "como_medir": "Não aplicável no carro enquanto estiver desligado.",
+          "depende_de": ["PROTECOES.md"],
+          "evidencia": ["docs/MAPA_DE_PROGRESSO.md", "docs/specs/w02_xtau_deadband_perf.md"],
+          "confianca": "alta",
+          "status": "Desligado por segurança."
+        }
+      ],
+      "decisoes": [
+        {
+          "data": "2026-12-29",
+          "mudanca": "Stage B v3.1: aeTime 80→120 ms, taeRates [6,75,110,125], dfcoDelay 2.0→0.5 s, dfcoTaper On (0.5 s, fuel=0, adv=0).",
+          "por_que": "Encurtar pico pobre < 2500 RPM e eliminar 4.167 leituras ricas na desaceleração.",
+          "evidencia": "scripts/build_stage_b_v31.py",
+          "desfazer": "Carregar tunes/M52_StageB_2026-12-29_usuario.msq."
+        }
+      ],
+      "em_aberto": [
+        "Validar 6+ pisadas rápidas abaixo de 2500 RPM com o v3.1.",
+        "Validar entrada e saída do DFCO com delay 0.5 s e taper 0.5 s.",
+        "Lembrar: se um dia ligar Flex Fuel e voltar reqFuel para 8.5 ms, multiplicar taeRates por 1.57."
+      ]
+    },
+    "partida_e_lenta": {
+      "doc": "PARTIDA_E_LENTA.md",
+      "svg": "partida_e_lenta.svg",
+      "titulo": "Partida, Aquecimento (WUE) e Marcha Lenta",
+      "resumo": "Agrupa os parâmetros que fazem o motor pegar bem, aquecer sem falhar e estabilizar na marcha lenta.",
+      "menu_ts": "Startup/Idle → Cranking Settings / Priming Pulsewidth / Warmup Enrichment / Afterstart Enrichment (ASE) / Idle Control / Idle - RPM targets / Idle Advance Settings (ou M52 Acerto → 5.1..5.8)",
+      "constantes": ["primeBins", "primePulse", "crankingEnrichBins", "crankingEnrichValues", "crankingEnrichTaper", "crankRPM", "CrankAng", "aseBins", "asePct", "aseCount", "aseTaperTime", "wueBins", "wueRates", "iacAlgorithm", "iacBins", "iacOLPWMVal", "iacCLValues", "iacCrankBins", "iacCrankDuty", "idleFreq", "idleTaperTime", "iacPWMdir", "idleAdvEnabled", "idleAdvAlgorithm", "idleAdvDelay", "idleAdvRPM", "idleAdvTPS", "idleAdvBins", "idleAdvValues", "idleAdvStartDelay"],
+      "aviso": "Atenção: em idleAdvEnabled = Switched, o valor de idleAdvValues SUBSTITUI a tabela de ignição quando o carro entra em lenta. No eixo idleAdvBins, valor positivo significa RPM ABAIXO do alvo (adianta mais para segurar o motor).",
+      "regioes": [
+        {
+          "id": "part-prime-crank-ase",
+          "num": 1,
+          "nome": "Prime, Cranking e ASE",
+          "eixos": "primePulse / crankingEnrich / asePct",
+          "objetivo": ["dirigibilidade", "estabilidade"],
+          "o_que_sente_no_carro": "Motor pega rápido no primeiro giro de chave sem afogar nem apagar logo depois.",
+          "por_que": "Prime molha os dutos antes de girar; Cranking alimenta durante a partida (< 400 RPM); ASE segura combustível extra nos primeiros segundos após pegar.",
+          "se_aumentar": "Ajuda no frio extremo, mas excesso afoga e gera mistura muito rica (AFR ~10) na partida quente.",
+          "se_diminuir": "Partida demorada ou apaga segundos após pegar.",
+          "limite_seguro": "Ajustar por faixa de temperatura (CLT) após logar partidas frias e quentes.",
+          "como_medir": "Logar partidas < 40 °C e quentes (>= 55 °C), verificando pico de giro e AFR.",
+          "depende_de": ["PROTECOES.md"],
+          "evidencia": ["docs/MAPA_DE_PROGRESSO.md"],
+          "confianca": "baixa",
+          "status": "Sem partida fria < 40 °C no mapa atual."
+        },
+        {
+          "id": "part-wue",
+          "num": 2,
+          "nome": "Aquecimento (WUE)",
+          "eixos": "wueBins (°C) → wueRates (%)",
+          "objetivo": ["dirigibilidade", "economia"],
+          "o_que_sente_no_carro": "Motor anda redondo enquanto esquenta de frio até 70 °C.",
+          "por_que": "Com cabeçote frio o etanol condensa nas paredes. Acima de 55 °C o log de 28/12 estava rico (0.94–0.95 λ), então o v3.1 zerou o extra em 55 °C+ (100%) e preservou 40–45 °C (105/104).",
+          "se_aumentar": "Motor frio anda mais cheio, mas quente fica rico e gasta mais.",
+          "se_diminuir": "Motor frio engasga ou falha até atingir temperatura de trabalho.",
+          "limite_seguro": "Sempre 100% em temperatura de trabalho (>= 70 °C).",
+          "como_medir": "Gravar um aquecimento completo de < 40 °C até 90 °C; meta λ/alvo entre 0.97 e 1.03.",
+          "depende_de": ["VE.md"],
+          "evidencia": ["docs/MAPA_DE_PROGRESSO.md", "scripts/build_stage_b_v31.py"],
+          "confianca": "média",
+          "status": "55 °C+ ajustado no v3.1; < 55 °C aguarda log frio."
+        },
+        {
+          "id": "part-iac",
+          "num": 3,
+          "nome": "Válvula de lenta (IAC PWM)",
+          "eixos": "iacBins → iacOLPWMVal, iacCrankDuty, idleFreq",
+          "objetivo": ["estabilidade"],
+          "o_que_sente_no_carro": "Giro parado próximo de 750 RPM sem disparar alto após a partida.",
+          "por_que": "Opera em PWM Open loop a 120 Hz. O v3.1 baixou iacCrankDuty ([60,52,42,34]) e idleTaperTime (15.9 → 5.0 s) para cortar o pico de 1863 RPM, e subiu iacOLPWMVal quente (24/23/22) porque a lenta estava em 683 RPM.",
+          "se_aumentar": "Mais ar em lenta e giro mais alto (útil se a ventoinha derrubar o RPM).",
+          "se_diminuir": "Lenta mais baixa; pode apagar ao ligar carga elétrica.",
+          "limite_seguro": "Manter idleFreq = 120 Hz.",
+          "como_medir": "Logar lenta quente com ventoinha ligada e partida a 55 °C (meta pico <= 1400 RPM e lenta 730–770 RPM).",
+          "depende_de": ["VE.md"],
+          "evidencia": ["docs/MAPA_DE_PROGRESSO.md", "scripts/build_stage_b_v31.py"],
+          "confianca": "média",
+          "status": "Ajustado no v3.1; aguarda teste real."
+        },
+        {
+          "id": "part-idle-adv",
+          "num": 4,
+          "nome": "Avanço de lenta (idleAdv)",
+          "eixos": "idleAdvBins (delta RPM) → idleAdvValues (°)",
+          "objetivo": ["estabilidade"],
+          "o_que_sente_no_carro": "Segura a rotação quando o motor ameaça cair (ex. ao ligar a ventoinha) e acalma quando sobe.",
+          "por_que": "Em modo Switched substitui a spark table abaixo de 1000 RPM e TPS < 1%. Positivo no eixo X = abaixo do alvo (+300 RPM abaixo → 25°); negativo = acima (−200 → 6°); no alvo = 10°.",
+          "se_aumentar": "Reage mais forte contra queda de giro; excesso gera oscilação.",
+          "se_diminuir": "Lenta mais mansa e quente; pode morrer com carga súbita.",
+          "limite_seguro": "Manter próximo de 10° no alvo (0 RPM delta).",
+          "como_medir": "Observar Spark Advance e oscilação de RPM em lenta quente.",
+          "depende_de": ["IGNICAO.md"],
+          "evidencia": ["speeduino-m52-adv/speeduino/corrections.cpp"],
+          "confianca": "média",
+          "status": "Funcionamento confirmado no código."
+        }
+      ],
+      "decisoes": [
+        {
+          "data": "2026-12-29",
+          "mudanca": "Stage B v3.1: wueRates 55 °C+ → 100%, iacCrankDuty [60,52,42,34], idleTaperTime 15.9 → 5.0 s, iacOLPWMVal 75/80/90 °C → 24/23/22.",
+          "por_que": "Reduzir pico de 1863 RPM na partida, excesso rico em 50–70 °C e lenta baixa de 683 RPM.",
+          "evidencia": "scripts/build_stage_b_v31.py",
+          "desfazer": "Carregar tunes/M52_StageB_2026-12-29_usuario.msq."
+        }
+      ],
+      "em_aberto": [
+        "Gravar uma partida e aquecimento frio completo (< 40 °C → 90 °C) no Stage B v3.1.",
+        "Testar lenta quente com ventoinha ligada e faróis acesos."
+      ]
+    },
+    "malha_fechada": {
+      "doc": "MALHA_FECHADA.md",
+      "svg": "malha_fechada.svg",
+      "titulo": "Malha Fechada Wideband (EGO) e Atraso",
+      "resumo": "Usa a sonda wideband para corrigir pequenos desvios do dia a dia sobre uma VE já correta. Para acertar a tabela de VE, prefira malha aberta primeiro.",
+      "menu_ts": "Tuning → AFR/O2 e M52 Advanced → EGO Transport Delay (ms vs RPM) (ou M52 Acerto → 6.1 e 6.2)",
+      "constantes": ["egoType", "egoAlgorithm", "egoCount", "egoLimit", "egoTemp", "egoRPM", "egoTPSMax", "egoMAPMin", "egoMAPMax", "ego_min_lambda", "ego_max_lambda", "ego_sdelay", "egoKP", "egoKI", "egoKD", "m52EgoDelayEnable", "egoDelayRpmBins", "egoDelayMs"],
+      "aviso": "Estado real do arquivo .msq hoje: egoAlgorithm = Simple (NÃO PID) e egoLimit = 10%. O firmware M52 também trava o EGO em malha aberta a partir de 85% de carga (libera <= 80%) para proteger contra sonda ruim em WOT.",
+      "regioes": [
+        {
+          "id": "ego-controle",
+          "num": 1,
+          "nome": "Algoritmo e autoridade EGO",
+          "eixos": "egoAlgorithm / egoLimit / egoCount",
+          "objetivo": ["estabilidade", "economia", "proteção"],
+          "o_que_sente_no_carro": "Correção fina em cruzeiro mantendo a mistura grudada no alvo.",
+          "por_que": "Simple com ±10% e 8 ignições por passo é estável e previsível enquanto a VE ainda está sendo refinada. Quando a VE estiver fechada, pode-se avaliar PID com KD=0 e meta de oscilação ±5%.",
+          "se_aumentar": "Mais autoridade mascara erros grandes de VE e aumenta risco se a sonda falhar.",
+          "se_diminuir": "Menos capacidade de corrigir mudanças de tempo/combustível, porém mais seguro.",
+          "limite_seguro": "Manter 10% (não aumentar) e nunca usar EGO em WOT.",
+          "como_medir": "Observar canal EGO Correction em cruzeiro; meta 95–105% (±5%).",
+          "depende_de": ["VE.md", "LAMBDA.md"],
+          "evidencia": ["docs/specs/w07_ego_delay_corrections.md", "docs/MAPA_DE_PROGRESSO.md"],
+          "confianca": "média",
+          "status": "Ativo em Simple ±10%."
+        },
+        {
+          "id": "ego-janelas",
+          "num": 2,
+          "nome": "Janelas de atuação e trava de alta carga",
+          "eixos": "egoRPM / egoTPSMax / egoMAPMin / egoMAPMax / egoTemp / ego_sdelay",
+          "objetivo": ["proteção", "estabilidade"],
+          "o_que_sente_no_carro": "Impede a sonda de bagunçar a lenta, motor frio ou plena carga.",
+          "por_que": "Só atua com CLT > 70 °C, RPM > 1000, TPS <= 70%, MAP 26–78 kPa, após 40 s da partida (ego_sdelay), e o firmware trava em malha aberta >= 85% de carga.",
+          "se_aumentar": "Permitir EGO em WOT ou com sonda fria pode empobrecer o motor sob carga.",
+          "se_diminuir": "Reduz a faixa onde há correção automática.",
+          "limite_seguro": "Manter trava em alta carga (>= 85% load) e ego_sdelay = 40 s.",
+          "como_medir": "Confirmar no log que EGO Correction fica em 100% em DFCO, WOT e primeiros 40 s.",
+          "depende_de": ["PROTECOES.md"],
+          "evidencia": ["docs/specs/w07_ego_delay_corrections.md", "firmware/m52_advanced.h"],
+          "confianca": "alta",
+          "status": "Garantido por código e configuração."
+        },
+        {
+          "id": "ego-delay",
+          "num": 3,
+          "nome": "Atraso de transporte (egoDelayMs)",
+          "eixos": "egoDelayRpmBins → egoDelayMs (ms)",
+          "objetivo": ["estabilidade"],
+          "o_que_sente_no_carro": "Evita que a malha fechada fique oscilando entre rico e pobre.",
+          "por_que": "Os gases levam mais tempo para ir da válvula até a sonda em giro baixo (480 ms a 800 RPM) do que em giro alto (100 ms a 6500 RPM). O firmware também reinicia essa espera ao sair de DFCO/WOT.",
+          "se_aumentar": "Resposta mais lenta, porém sem oscilação.",
+          "se_diminuir": "Resposta rápida demais faz a mistura ficar indo e voltando sem parar.",
+          "limite_seguro": "Curva decrescente com o RPM.",
+          "como_medir": "Ver se EGO Correction fica estável sem oscilar em cruzeiro constante.",
+          "depende_de": ["VE.md"],
+          "evidencia": ["docs/specs/w07_ego_delay_corrections.md"],
+          "confianca": "média",
+          "status": "Ativo."
+        }
+      ],
+      "decisoes": [
+        {
+          "data": "2026-12-22",
+          "mudanca": "Inibição automática de EGO em >= 85% load (libera <= 80%) e espera pós-DFCO adicionados no firmware.",
+          "por_que": "Protege contra sonda travada em plena carga e evita overshoot rico após DFCO.",
+          "evidencia": "docs/specs/w07_ego_delay_corrections.md",
+          "desfazer": "Comportamento de proteção do firmware M52 v3."
+        }
+      ],
+      "em_aberto": [
+        "Confirmar calibração física da sonda ODG Dakar (0.2 V = 8.6 AFR / 4.8 V = 17.3 AFR no .ini; checar divergência com mostrador).",
+        "Avaliar passagem de Simple para PID (KD=0) somente após validar a VE do v3.1."
+      ]
+    },
+    "protecoes": {
+      "doc": "PROTECOES.md",
+      "svg": "protecoes.svg",
+      "titulo": "Proteções, Bicos, Sensores e Barômetro",
+      "resumo": "Regras que mantêm catalisador, bloco de alumínio e injetores seguros. Inclui o comportamento real de altitude (serra e praia).",
+      "menu_ts": "Tuning → Engine Protection → Common Engine Protection / Rev Limiters / AFR Protection (ou M52 Acerto → 1.1..1.7, 3.3, 7.1..7.4, 8.1 e 8.4)",
+      "constantes": ["engineProtectType", "hardCutType", "SoftRevLim", "hardRevLim", "m52RevHystEnable", "m52SoftLimFineRpm", "m52RevLimHystRpm", "hardRevMode", "coolantProtTemp", "coolantProtRPM", "dutyLim", "reqFuel", "injOpen", "injLayout", "stoich", "m52TpsFailEnable", "tpsFailMinAdc", "tpsFailMaxAdc", "tpsFailFallbackPct", "dwellcrank", "dwellrun", "dwellLim", "brvBins", "dwellRates", "injBatRates", "useExtBaro", "baroPin", "baroCorr", "baroFuelBins", "baroFuelValues", "multiplyMAP", "airDenBins", "airDenRates", "m52ChargeTempEnable", "ctRpmBins", "ctCltWeightLow", "ctCltWeightHigh", "fanEnable", "fanSP", "fanHyster", "knock_mode", "flexEnabled", "flexFuelAdj", "flexAdvAdj", "fuelTempBins", "fuelTempValues", "afrProtectEnabled", "afrProtectRPM", "afrProtectMAP", "afrProtectTPS", "afrProtectDeviation", "afrProtectDeviationLambda", "afrProtectCutTime"],
+      "aviso": "Com hardRevMode = Coolant based, o valor de hardRevLim é IGNORADO pelo firmware: quem define o teto de giro é coolantProtRPM, interpolado em passos de 100 RPM logo após 98 °C (5700 RPM em 100 °C, 4500 RPM em 102 °C e 3000 RPM em 106 °C). E sobre altitude: no firmware (speeduino.ino:1266 e corrections.cpp:129–130), o pulso é proporcional a VE × (MAP / Baro) × baroFuelTable. Como baroFuelTable vale Baro / 92 (ex.: 76% em 70 kPa, 100% em 92 kPa, 113% em 104 kPa), o produto final é proporcional ao MAP absoluto — o que está correto. A chave baroCorr é uma flag sem uso no firmware.",
+      "regioes": [
+        {
+          "id": "prot-corte-catalisador",
+          "num": 1,
+          "nome": "Corte Fuel Only e catalisador",
+          "eixos": "engineProtectType / SoftRevLim / hardRevLim / coolantProtRPM",
+          "objetivo": ["proteção"],
+          "o_que_sente_no_carro": "Corte suave em 6650 RPM e corte total de combustível em 6800 RPM (e cai de forma progressiva logo acima de 98 °C).",
+          "por_que": "Spark Only joga combustível cru no catalisador e derrete a colmeia. O fork M52 trava qualquer tentativa de Spark Only para Fuel Only. Com hardRevMode = Coolant based, coolantProtRPM é interpolado em passos inteiros de 100 RPM após 98 °C (5700 RPM em 100 °C, 4500 em 102 °C e 3000 em 106 °C).",
+          "se_aumentar": "Não aumentar acima de 6800 RPM nem desativar Fuel Only.",
+          "se_diminuir": "Reduza as 4 primeiras células de coolantProtRPM (0–98 °C) e SoftRevLim em dias muito frios ou ao nível do mar.",
+          "limite_seguro": "Fuel Only, Full cut, Soft 6650 / Hard 6800 / Hyst 120 RPM.",
+          "como_medir": "Conferir campos de corte e CLT no log (nos testes atuais, CLT chegou a 102 °C).",
+          "depende_de": ["VE.md", "IGNICAO.md"],
+          "evidencia": ["docs/specs/w06_rev_limiter_catalyst.md", "speeduino-m52-adv/speeduino/engineProtection.cpp", "AGENTS.md"],
+          "confianca": "alta",
+          "status": "Invariante de hardware protegido no firmware."
+        },
+        {
+          "id": "prot-bicos-duty",
+          "num": 2,
+          "nome": "Injetores Bosch 052 e dutyLim",
+          "eixos": "reqFuel / injOpen / dutyLim / stoich",
+          "objetivo": ["proteção"],
+          "o_que_sente_no_carro": "Mistura segura em plena carga enquanto houver margem de vazão.",
+          "por_que": "Com reqFuel = 13.4 ms e E100, os bicos Bosch 0 280 156 052 @ 5 bar batem 85% duty perto de 6800 RPM em SP quente. Em ar mais denso (SP frio ou praia), o limite chega antes.",
+          "se_aumentar": "Subir dutyLim acima de 85% pode impedir o bico de fechar corretamente e empobrecer de repente.",
+          "se_diminuir": "Reduz a potência máxima disponível antes do corte.",
+          "limite_seguro": "dutyLim <= 85%. Teto prático de giro: <= 5900 RPM (SP frio <= 15 °C), <= 5500 (praia 25 °C), <= 5200–5300 (praia 15 °C).",
+          "como_medir": "Checar canal Duty Cycle em WOT no log.",
+          "depende_de": ["LAMBDA.md", "VE.md"],
+          "evidencia": ["README.md", "docs/MAPA_DE_PROGRESSO.md"],
+          "confianca": "alta",
+          "status": "No limite em WOT; exige respeito ao teto de giro ou bicos maiores no futuro."
+        },
+        {
+          "id": "prot-baro-temp",
+          "num": 3,
+          "nome": "Barômetro, praia/serra e Charge Temp",
+          "eixos": "multiplyMAP / baroFuelTable / airDen / m52ChargeTempEnable",
+          "objetivo": ["proteção", "estabilidade"],
+          "o_que_sente_no_carro": "O carro acompanha subidas de serra e descidas ao nível do mar sem precisar mexer na VE.",
+          "por_que": "O pulso é proporcional a VE × (MAP / Baro) × baroFuelTable, e a tabela vale Baro / 92 (ex.: 100% em 92 kPa, 107% em 98 kPa). O produto cancela o Baro e mantém o cálculo proporcional ao MAP absoluto. A chave baroCorr no .msq não é usada pelo código. Charge Temp limita a elevação térmica a zero a partir de 85% de carga.",
+          "se_aumentar": "Subir além de Baro / 92 enriquece demais ao mudar de altitude.",
+          "se_diminuir": "Abaixar ou aplainar a tabela empobrece em altitude mais baixa (na praia ficaria cerca de 9% pobre).",
+          "limite_seguro": "Não zere nem aplaine a baroFuelTable: na praia ficaria cerca de 9% pobre. Ao ir à praia, baixe coolantProtRPM (0–98 °C) e SoftRevLim pelo limite dos bicos.",
+          "como_medir": "Comparar Lambda em viagem real SP ↔ serra/praia.",
+          "depende_de": ["VE.md"],
+          "evidencia": ["docs/specs/w03_tps_baro_sensors.md", "docs/specs/w05_charge_temp_airden.md", "speeduino-m52-adv/speeduino/corrections.cpp", "speeduino-m52-adv/speeduino/speeduino.ino"],
+          "confianca": "média",
+          "status": "Matemática confirmada no código; falta viagem real para validar serra/praia."
+        },
+        {
+          "id": "prot-tps-dwell-flex",
+          "num": 4,
+          "nome": "Failsafe TPS, dwell, ventoinha e Flex",
+          "eixos": "m52TpsFailEnable / dwellrun / fanSP / flexEnabled",
+          "objetivo": ["proteção"],
+          "o_que_sente_no_carro": "Evita WOT fantasma por fio solto no TPS, bobinas quentes e interferência de tabela Flex.",
+          "por_que": "TPS invertido (240→45) entra em failsafe fora de 15..252 ADC. Dwell de 2.0 ms protege as bobinas em Wasted COP. Ventoinha liga em 95 °C (histerese 4 °C). Flex está Off e neutralizado (flexAdvAdj = 0°, fuelTempValues = 100%).",
+          "se_aumentar": "Dwell alto demais superaquece bobinas e IGBTs.",
+          "se_diminuir": "Dwell baixo demais pode falhar centelha em carga alta.",
+          "limite_seguro": "Se ativar flexEnabled no futuro, volte reqFuel para 8.5 ms e multiplique taeRates por 1.57.",
+          "como_medir": "Verificar voltagem, CLT e status de failsafe nos logs.",
+          "depende_de": ["ACELERADOR.md", "PARTIDA_E_LENTA.md"],
+          "evidencia": ["docs/specs/w03_tps_baro_sensors.md", "README.md"],
+          "confianca": "alta",
+          "status": "Configuração ativa e segura."
+        }
+      ],
+      "decisoes": [
+        {
+          "data": "2026-12-28",
+          "mudanca": "Tabelas latentes de Flex Fuel neutralizadas (flexAdvAdj = 0, fuelTempValues = 100%).",
+          "por_que": "Evitar correção acidental caso o sensor flex venha a ser habilitado sem recalibrar reqFuel.",
+          "evidencia": "README.md",
+          "desfazer": "Não reverter."
+        },
+        {
+          "data": "2026-12-29",
+          "mudanca": "Registro sobre arrefecimento: CLT ficou >= 100 °C em 41.1% do log de 28/12 (pico 102 °C) parado em lenta.",
+          "por_que": "Problema físico de arrefecimento (não de mistura). Com hardRevMode = Coolant based, o limite começa a cair logo após 98 °C.",
+          "evidencia": "docs/MAPA_DE_PROGRESSO.md",
+          "desfazer": "Resolver fisicamente o sistema de arrefecimento."
+        }
+      ],
+      "em_aberto": [
+        "Resolver fisicamente CLT >= 100 °C (nível, sangria, ventoinha, termostática, bomba d'água em lenta).",
+        "Validar em viagem real (serra/praia) o comportamento combinado de multiplyMAP=Baro e baroFuelTable."
+      ]
+    }
+  }
+}

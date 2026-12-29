@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="272" viewBox="0 0 840 272" role="img" aria-label="Malha Fechada Wideband (EGO) e Atraso">
+<rect width="840" height="272" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+<style>text{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;}</style>
+<text x="16" y="28" font-size="15.5" font-weight="700" fill="#0f172a">Malha Fechada Wideband (EGO) e Atraso</text>
+<rect x="16" y="46" width="534" height="210" rx="6" fill="#f8fafc" stroke="#cbd5e1" stroke-width="0.8"/>
+<text x="28" y="65" font-size="11.5" font-weight="700" fill="#0f172a">Atraso de Transporte EGO (ms vs RPM)</text>
+<line x1="66" y1="220.0" x2="534" y2="220.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="60" y="223.5" text-anchor="end" font-size="9.5" fill="#475569">0</text>
+<line x1="66" y1="184.0" x2="534" y2="184.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="60" y="187.5" text-anchor="end" font-size="9.5" fill="#475569">130</text>
+<line x1="66" y1="148.0" x2="534" y2="148.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="60" y="151.5" text-anchor="end" font-size="9.5" fill="#475569">260</text>
+<line x1="66" y1="112.0" x2="534" y2="112.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="60" y="115.5" text-anchor="end" font-size="9.5" fill="#475569">390</text>
+<line x1="66" y1="76.0" x2="534" y2="76.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="60" y="79.5" text-anchor="end" font-size="9.5" fill="#475569">520</text>
+<line x1="66.0" y1="76" x2="66.0" y2="220" stroke="#e2e8f0" stroke-width="1"/>
+<text x="66.0" y="233" text-anchor="middle" font-size="9.5" fill="#475569">800</text>
+<line x1="183.0" y1="76" x2="183.0" y2="220" stroke="#e2e8f0" stroke-width="1"/>
+<text x="183.0" y="233" text-anchor="middle" font-size="9.5" fill="#475569">2225</text>
+<line x1="300.0" y1="76" x2="300.0" y2="220" stroke="#e2e8f0" stroke-width="1"/>
+<text x="300.0" y="233" text-anchor="middle" font-size="9.5" fill="#475569">3650</text>
+<line x1="417.0" y1="76" x2="417.0" y2="220" stroke="#e2e8f0" stroke-width="1"/>
+<text x="417.0" y="233" text-anchor="middle" font-size="9.5" fill="#475569">5075</text>
+<line x1="534.0" y1="76" x2="534.0" y2="220" stroke="#e2e8f0" stroke-width="1"/>
+<text x="534.0" y="233" text-anchor="middle" font-size="9.5" fill="#475569">6500</text>
+<rect x="66" y="76" width="468" height="144" fill="none" stroke="#cbd5e1" stroke-width="1"/>
+<polyline points="66.0,87.1 123.5,131.4 205.6,159.1 287.7,175.7 410.8,186.8 534.0,192.3" fill="none" stroke="#1d4ed8" stroke-width="2.2"/>
+<circle cx="66.0" cy="87.1" r="3.2" fill="#1d4ed8" stroke="#ffffff" stroke-width="1"/>
+<circle cx="123.5" cy="131.4" r="3.2" fill="#1d4ed8" stroke="#ffffff" stroke-width="1"/>
+<circle cx="205.6" cy="159.1" r="3.2" fill="#1d4ed8" stroke="#ffffff" stroke-width="1"/>
+<circle cx="287.7" cy="175.7" r="3.2" fill="#1d4ed8" stroke="#ffffff" stroke-width="1"/>
+<circle cx="410.8" cy="186.8" r="3.2" fill="#1d4ed8" stroke="#ffffff" stroke-width="1"/>
+<circle cx="534.0" cy="192.3" r="3.2" fill="#1d4ed8" stroke="#ffffff" stroke-width="1"/>
+<text x="300.0" y="249" text-anchor="middle" font-size="10" fill="#475569">RPM</text>
+<text x="29" y="148.0" text-anchor="middle" font-size="10" fill="#475569" transform="rotate(-90 29 148.0)">Atraso (ms)</text>
+<rect x="566" y="46" width="258" height="210" rx="6" fill="#f8fafc" stroke="#cbd5e1" stroke-width="0.8"/>
+<text x="580" y="68" font-size="11.5" font-weight="700" fill="#0f172a">Resumo EGO atual</text>
+<text x="580" y="94" font-size="10.5" fill="#475569">Algoritmo: <tspan font-weight="700" fill="#0f172a">Simple</tspan></text>
+<text x="580" y="118" font-size="10.5" fill="#475569">Autoridade: <tspan font-weight="700" fill="#0f172a">±10%</tspan></text>
+<text x="580" y="142" font-size="10.5" fill="#475569">Atraso partida: <tspan font-weight="700" fill="#0f172a">40.0 s</tspan></text>
+<text x="580" y="166" font-size="10.5" fill="#475569">RPM mín.: <tspan font-weight="700" fill="#0f172a">1000.0</tspan></text>
+<text x="580" y="190" font-size="10.5" fill="#475569">TPS máx.: <tspan font-weight="700" fill="#0f172a">70.0%</tspan></text>
+<text x="580" y="214" font-size="10.5" fill="#475569">Trava FW: <tspan font-weight="700" fill="#be123c">&gt;= 85% carga OFF</tspan></text>
+</svg>

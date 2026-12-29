@@ -36,5 +36,6 @@ Consulte `.agents/rules/avr-constraints.md` (sempre ativo) e `archive/handoffs/A
 - **Hardware Pazi88 6+3:** preservar `INJ_CHANNELS=6`, `IGN_CHANNELS=3`, inicialização de `pinCoil1..6` em `IGN_MODE_WASTEDCOP`, `-DM52_DISABLE_SERIAL3=1` e `-O2`.
 - **ABI Page 15 (94 B, offsets `106..199`) e LiveData (`134 B`, canais `130..133`):** `firmware/m52_advanced.h`, `speeduino-m52-adv/speeduino/globals.h`, `dist/speeduino_m52_adv.ini`, `speeduino-m52-adv/reference/speeduino_m52_adv.ini` e `archive/legacy_web_copilot/copilot/m52_multitable_optimizer.py` devem permanecer 100% sincronizados.
 - **Co-Pilot:** `auto_burn = False` sempre; nunca abrir porta serial física sem pedido explícito do usuário; manter travas VE `±8%` e Ignição `<= 28°` em carga `>= 85%`.
+- **Documentação dos mapas:** toda alteração de mapa (`.msq`) deve atualizar `docs/mapas/mapas.json` (incluindo decisão) e regenerar as páginas e SVGs com `python3 scripts/build_map_docs.py`.
 - **Zero Trust:** nunca commitar `.env.colab`, chaves privadas, tokens ou segredos (`scripts/git_stage_commit.py` valida padrões de segredo).
 - **Critério de entrega:** apenas código aprovado nos 4 Hard Gates + Auditor Red Team segue para teste em bancada; nunca sugerir teste direto no veículo sem validação em bancada.

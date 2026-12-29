@@ -4,6 +4,12 @@ Registro cronológico das fases, decisões técnicas, auditorias independentes, 
 
 ---
 
+## Não lançado
+
+- **Documentação visual e técnica por mapa (`docs/mapas/`):** adicionada fonte única `docs/mapas/mapas.json`, gerador stdlib `scripts/build_map_docs.py`, 9 SVGs com leitura direta do `.msq` (`docs/img/mapas/`), páginas para VE, Lambda, ignição, VANOS, acelerador/ITB, transientes, partida/lenta, malha fechada e proteções, índice com tabela de sintomas e regras para IA, além de `tests/test_map_docs.py` no CI. Nenhum mapa, firmware, `.ini` ou plugin foi alterado.
+
+---
+
 ## v4.4.1 (29/12/2026) — M52 Co-Pilot v2.4.1 (Desempenho no Mac), Dashboard Eco e Benchmark
 
 - **M52 Co-Pilot v2.4.1 (`tunerstudio/M52-CoPilot.jar`):**

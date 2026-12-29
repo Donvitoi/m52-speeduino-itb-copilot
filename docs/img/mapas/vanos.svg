@@ -1,0 +1,178 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="774" height="488" viewBox="0 0 774 488" role="img" aria-label="Tabela VANOS (VVT On/Off)">
+<rect width="774" height="488" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+<style>text{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;}</style>
+<text x="78" y="28" font-size="16" font-weight="700" fill="#0f172a">Tabela VANOS (VVT On/Off)</text>
+<text x="78" y="47" font-size="11.5" fill="#475569">Eixo X: RPM · Eixo Y: MAP (kPa) · Contornos numerados = regiões do documento</text>
+<text x="70" y="88.0" text-anchor="end" font-size="11" font-weight="600" fill="#475569">100</text>
+<rect x="78" y="66" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="0" data-c="0" x="157.0" y="88.0" text-anchor="end" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="162" y="66" width="84" height="36" fill="#10b981" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="0" data-c="1" x="241.0" y="88.0" text-anchor="end" font-size="12" font-weight="600" fill="#ffffff">100</text>
+<rect x="246" y="66" width="84" height="36" fill="#10b981" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="0" data-c="2" x="288.0" y="88.0" text-anchor="middle" font-size="12" font-weight="600" fill="#ffffff">100</text>
+<rect x="330" y="66" width="84" height="36" fill="#10b981" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="0" data-c="3" x="372.0" y="88.0" text-anchor="middle" font-size="12" font-weight="600" fill="#ffffff">100</text>
+<rect x="414" y="66" width="84" height="36" fill="#10b981" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="0" data-c="4" x="456.0" y="88.0" text-anchor="middle" font-size="12" font-weight="600" fill="#ffffff">100</text>
+<rect x="498" y="66" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="0" data-c="5" x="577.0" y="88.0" text-anchor="end" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="582" y="66" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="0" data-c="6" x="624.0" y="88.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="666" y="66" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="0" data-c="7" x="708.0" y="88.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<text x="70" y="124.0" text-anchor="end" font-size="11" font-weight="600" fill="#475569">80</text>
+<rect x="78" y="102" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="1" data-c="0" x="120.0" y="124.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="162" y="102" width="84" height="36" fill="#10b981" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="1" data-c="1" x="204.0" y="124.0" text-anchor="middle" font-size="12" font-weight="600" fill="#ffffff">100</text>
+<rect x="246" y="102" width="84" height="36" fill="#10b981" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="1" data-c="2" x="288.0" y="124.0" text-anchor="middle" font-size="12" font-weight="600" fill="#ffffff">100</text>
+<rect x="330" y="102" width="84" height="36" fill="#10b981" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="1" data-c="3" x="372.0" y="124.0" text-anchor="middle" font-size="12" font-weight="600" fill="#ffffff">100</text>
+<rect x="414" y="102" width="84" height="36" fill="#10b981" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="1" data-c="4" x="456.0" y="124.0" text-anchor="middle" font-size="12" font-weight="600" fill="#ffffff">100</text>
+<rect x="498" y="102" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="1" data-c="5" x="540.0" y="124.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="582" y="102" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="1" data-c="6" x="624.0" y="124.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="666" y="102" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="1" data-c="7" x="708.0" y="124.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<text x="70" y="160.0" text-anchor="end" font-size="11" font-weight="600" fill="#475569">70</text>
+<rect x="78" y="138" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="2" data-c="0" x="120.0" y="160.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="162" y="138" width="84" height="36" fill="#10b981" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="2" data-c="1" x="204.0" y="160.0" text-anchor="middle" font-size="12" font-weight="600" fill="#ffffff">100</text>
+<rect x="246" y="138" width="84" height="36" fill="#10b981" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="2" data-c="2" x="288.0" y="160.0" text-anchor="middle" font-size="12" font-weight="600" fill="#ffffff">100</text>
+<rect x="330" y="138" width="84" height="36" fill="#10b981" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="2" data-c="3" x="372.0" y="160.0" text-anchor="middle" font-size="12" font-weight="600" fill="#ffffff">100</text>
+<rect x="414" y="138" width="84" height="36" fill="#10b981" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="2" data-c="4" x="456.0" y="160.0" text-anchor="middle" font-size="12" font-weight="600" fill="#ffffff">100</text>
+<rect x="498" y="138" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="2" data-c="5" x="540.0" y="160.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="582" y="138" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="2" data-c="6" x="624.0" y="160.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="666" y="138" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="2" data-c="7" x="708.0" y="160.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<text x="70" y="196.0" text-anchor="end" font-size="11" font-weight="600" fill="#475569">60</text>
+<rect x="78" y="174" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="3" data-c="0" x="157.0" y="196.0" text-anchor="end" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="162" y="174" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="3" data-c="1" x="204.0" y="196.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="246" y="174" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="3" data-c="2" x="288.0" y="196.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="330" y="174" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="3" data-c="3" x="372.0" y="196.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="414" y="174" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="3" data-c="4" x="456.0" y="196.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="498" y="174" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="3" data-c="5" x="540.0" y="196.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="582" y="174" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="3" data-c="6" x="624.0" y="196.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="666" y="174" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="3" data-c="7" x="708.0" y="196.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<text x="70" y="232.0" text-anchor="end" font-size="11" font-weight="600" fill="#475569">50</text>
+<rect x="78" y="210" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="4" data-c="0" x="120.0" y="232.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="162" y="210" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="4" data-c="1" x="204.0" y="232.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="246" y="210" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="4" data-c="2" x="288.0" y="232.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="330" y="210" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="4" data-c="3" x="372.0" y="232.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="414" y="210" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="4" data-c="4" x="456.0" y="232.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="498" y="210" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="4" data-c="5" x="540.0" y="232.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="582" y="210" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="4" data-c="6" x="624.0" y="232.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="666" y="210" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="4" data-c="7" x="708.0" y="232.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<text x="70" y="268.0" text-anchor="end" font-size="11" font-weight="600" fill="#475569">40</text>
+<rect x="78" y="246" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="5" data-c="0" x="120.0" y="268.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="162" y="246" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="5" data-c="1" x="204.0" y="268.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="246" y="246" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="5" data-c="2" x="288.0" y="268.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="330" y="246" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="5" data-c="3" x="372.0" y="268.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="414" y="246" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="5" data-c="4" x="456.0" y="268.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="498" y="246" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="5" data-c="5" x="540.0" y="268.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="582" y="246" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="5" data-c="6" x="624.0" y="268.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="666" y="246" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="5" data-c="7" x="708.0" y="268.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<text x="70" y="304.0" text-anchor="end" font-size="11" font-weight="600" fill="#475569">30</text>
+<rect x="78" y="282" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="6" data-c="0" x="120.0" y="304.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="162" y="282" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="6" data-c="1" x="204.0" y="304.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="246" y="282" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="6" data-c="2" x="288.0" y="304.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="330" y="282" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="6" data-c="3" x="372.0" y="304.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="414" y="282" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="6" data-c="4" x="456.0" y="304.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="498" y="282" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="6" data-c="5" x="540.0" y="304.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="582" y="282" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="6" data-c="6" x="624.0" y="304.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="666" y="282" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="6" data-c="7" x="708.0" y="304.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<text x="70" y="340.0" text-anchor="end" font-size="11" font-weight="600" fill="#475569">20</text>
+<rect x="78" y="318" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="7" data-c="0" x="120.0" y="340.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="162" y="318" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="7" data-c="1" x="204.0" y="340.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="246" y="318" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="7" data-c="2" x="288.0" y="340.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="330" y="318" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="7" data-c="3" x="372.0" y="340.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="414" y="318" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="7" data-c="4" x="456.0" y="340.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="498" y="318" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="7" data-c="5" x="540.0" y="340.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="582" y="318" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="7" data-c="6" x="624.0" y="340.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<rect x="666" y="318" width="84" height="36" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.6"/>
+<text class="cell-val" data-r="7" data-c="7" x="708.0" y="340.0" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">0</text>
+<text x="120.0" y="370" text-anchor="middle" font-size="10.5" font-weight="600" fill="#475569">900</text>
+<text x="204.0" y="370" text-anchor="middle" font-size="10.5" font-weight="600" fill="#475569">1000</text>
+<text x="288.0" y="370" text-anchor="middle" font-size="10.5" font-weight="600" fill="#475569">2000</text>
+<text x="372.0" y="370" text-anchor="middle" font-size="10.5" font-weight="600" fill="#475569">3000</text>
+<text x="456.0" y="370" text-anchor="middle" font-size="10.5" font-weight="600" fill="#475569">4000</text>
+<text x="540.0" y="370" text-anchor="middle" font-size="10.5" font-weight="600" fill="#475569">4100</text>
+<text x="624.0" y="370" text-anchor="middle" font-size="10.5" font-weight="600" fill="#475569">5000</text>
+<text x="708.0" y="370" text-anchor="middle" font-size="10.5" font-weight="600" fill="#475569">6000</text>
+<text x="414.0" y="388" text-anchor="middle" font-size="11" font-weight="600" fill="#0f172a">RPM</text>
+<text x="20" y="210.0" text-anchor="middle" font-size="11" font-weight="600" fill="#0f172a" transform="rotate(-90 20 210.0)">MAP (kPa)</text>
+<path d="M78,174L162,174M78,174L78,210M162,174L246,174M246,174L330,174M330,174L414,174M414,174L498,174M498,174L582,174M582,174L666,174M666,174L750,174M750,174L750,210M78,210L78,246M750,210L750,246M78,246L78,282M750,246L750,282M78,282L78,318M750,282L750,318M78,354L162,354M78,318L78,354M162,354L246,354M246,354L330,354M330,354L414,354M414,354L498,354M498,354L582,354M582,354L666,354M666,354L750,354M750,318L750,354" fill="none" stroke="#1d4ed8" stroke-width="2.4" stroke-linecap="square"/>
+<path d="M78,66L162,66M78,66L78,102M162,66L162,102M78,102L78,138M162,102L162,138M78,174L162,174M78,138L78,174M162,138L162,174" fill="none" stroke="#0f766e" stroke-width="2.4" stroke-linecap="square"/>
+<path d="M162,66L246,66M162,66L162,102M246,66L330,66M330,66L414,66M414,66L498,66M498,66L498,102M162,102L162,138M498,102L498,138M162,174L246,174M162,138L162,174M246,174L330,174M330,174L414,174M414,174L498,174M498,138L498,174" fill="none" stroke="#7c3aed" stroke-width="2.4" stroke-linecap="square"/>
+<path d="M498,66L582,66M498,66L498,102M582,66L666,66M666,66L750,66M750,66L750,102M498,102L498,138M750,102L750,138M498,174L582,174M498,138L498,174M582,174L666,174M666,174L750,174M750,138L750,174" fill="none" stroke="#047857" stroke-width="2.4" stroke-linecap="square"/>
+<circle class="region-badge" data-r="0" data-c="0" cx="88.0" cy="84.0" r="7.5" fill="#0f766e" stroke="#ffffff" stroke-width="1.2"/>
+<text x="88.0" y="87.0" text-anchor="middle" font-size="8.5" font-weight="700" fill="#ffffff">2</text>
+<circle class="region-badge" data-r="0" data-c="1" cx="172.0" cy="84.0" r="7.5" fill="#7c3aed" stroke="#ffffff" stroke-width="1.2"/>
+<text x="172.0" y="87.0" text-anchor="middle" font-size="8.5" font-weight="700" fill="#ffffff">3</text>
+<circle class="region-badge" data-r="0" data-c="5" cx="508.0" cy="84.0" r="7.5" fill="#047857" stroke="#ffffff" stroke-width="1.2"/>
+<text x="508.0" y="87.0" text-anchor="middle" font-size="8.5" font-weight="700" fill="#ffffff">4</text>
+<circle class="region-badge" data-r="3" data-c="0" cx="88.0" cy="192.0" r="7.5" fill="#1d4ed8" stroke="#ffffff" stroke-width="1.2"/>
+<text x="88.0" y="195.0" text-anchor="middle" font-size="8.5" font-weight="700" fill="#ffffff">1</text>
+<rect x="78" y="400" width="672" height="88" rx="6" fill="#f8fafc" stroke="#cbd5e1" stroke-width="0.8"/>
+<text x="90" y="417" font-size="11" font-weight="700" fill="#0f172a">Legenda das regiões</text>
+<circle cx="98.0" cy="432.5" r="7.5" fill="#1d4ed8"/>
+<text x="98.0" y="435.5" text-anchor="middle" font-size="8.5" font-weight="700" fill="#ffffff">1</text>
+<text x="111.0" y="436" font-size="10.5" fill="#0f172a"><tspan font-weight="700">Baixa carga (desligado)</tspan> <tspan fill="#475569">(estabilidade, economia)</tspan></text>
+<circle cx="422.0" cy="432.5" r="7.5" fill="#0f766e"/>
+<text x="422.0" y="435.5" text-anchor="middle" font-size="8.5" font-weight="700" fill="#ffffff">2</text>
+<text x="435.0" y="436" font-size="10.5" fill="#0f172a"><tspan font-weight="700">Abaixo de 1000 RPM (desligado)</tspan> <tspan fill="#475569">(estabilidade)</tspan></text>
+<circle cx="98.0" cy="456.5" r="7.5" fill="#7c3aed"/>
+<text x="98.0" y="459.5" text-anchor="middle" font-size="8.5" font-weight="700" fill="#ffffff">3</text>
+<text x="111.0" y="460" font-size="10.5" fill="#0f172a"><tspan font-weight="700">Janela ligada (100%)</tspan> <tspan fill="#475569">(potência, dirigibilidade)</tspan></text>
+<circle cx="422.0" cy="456.5" r="7.5" fill="#047857"/>
+<text x="422.0" y="459.5" text-anchor="middle" font-size="8.5" font-weight="700" fill="#ffffff">4</text>
+<text x="435.0" y="460" font-size="10.5" fill="#0f172a"><tspan font-weight="700">Acima de 4000 RPM (desligado)</tspan> <tspan fill="#475569">(potência)</tspan></text>
+</svg>
