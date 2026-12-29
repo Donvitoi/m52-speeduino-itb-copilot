@@ -23,8 +23,9 @@ import javax.swing.SwingUtilities;
 
 /**
  * TunerStudio seen as an {@link Ecu}. TunerStudio keeps the serial port; this class only uses its published plugin
- * interface, never sends Burn, and marshals writes onto Swing's EDT using bounded {@code invokeLater} +
- * {@link CompletableFuture#get(long, TimeUnit)} guarded by {@code openEpoch} so closing the window can never deadlock.
+ * interface, sends Burn only on explicit operator command ({@link #burn()}), and marshals writes onto Swing's EDT
+ * using bounded {@code invokeLater} + {@link CompletableFuture#get(long, TimeUnit)} guarded by {@code openEpoch} so
+ * closing the window can never deadlock.
  */
 final class TsEcu implements Ecu, OutputChannelClient {
     private static final int REQUIRED = 9;
@@ -194,6 +195,18 @@ final class TsEcu implements Ecu, OutputChannelClient {
     }
 
     @Override public boolean online() { return touched != 0 && clock.getAsLong() - touched < 1_500_000_000L; }
+
+    @Override public boolean canBurn() { return true; }
+
+    @Override public boolean hasBurnPending() {
+        Integer i = index.get("burnPending");
+        return i != null && ever[i];
+    }
+
+    @Override public void burn() throws Exception {
+        if (!online()) throw new IllegalStateException("ECU offline: não é possível enviar Burn.");
+        write(() -> access.sendBurnCommand(config));
+    }
 
     @Override public boolean has(String k) { return names.contains(k); }
 

@@ -27,7 +27,7 @@ import java.util.Locale;
  * </pre>
  */
 public final class OfflineRunner {
-    static final String VERSION = "2.3.1";
+    static final String VERSION = "2.4.0";
 
     private OfflineRunner() { }
 

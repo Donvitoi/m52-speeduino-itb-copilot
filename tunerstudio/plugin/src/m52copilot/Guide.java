@@ -124,12 +124,12 @@ final class Guide {
             if (sweep == 2 && f.tps <= 1) sweep = 3;
         }
         double lambda = f.afr / q.stoich, goal = f.target / q.stoich;
-        if (f.running() && f.rpm < 1100 && f.tps < 1.5 && f.clt >= 75) {
+        if (f.running() && f.rpm < 1100 && f.tps < 1.5 && f.clt >= q.settings.minClt) {
             idleTime += dt;
             idleSpark = idleSpark == 99 ? f.advance : idleSpark + (f.advance - idleSpark) * Math.min(1, dt / 4);
         }
         if (f.running() && f.duty >= q.dutyLimit - .7 && (cappedRpm == 0 || f.rpm < cappedRpm)) cappedRpm = f.rpm;
-        if (f.running() && f.rpm < 1100 && f.tps < 1.5 && f.clt >= 75 && !f.dfco) {
+        if (f.running() && f.rpm < 1100 && f.tps < 1.5 && f.clt >= q.settings.minClt && !f.dfco) {
             idleGood = Math.abs(lambda - goal) <= .024 ? idleGood + dt : Math.max(0, idleGood - dt / 2);
         }
         if (f.running() && f.rpm > 1200 && f.tps > 2 && f.pressureRatio() < .8 && !f.dfco && Math.abs(f.ego - 100) < 12) {
@@ -159,7 +159,7 @@ final class Guide {
         cutting = f.dfco;
         if (cut) cutAt = f.t;
         if (stabEnd == 0) {
-            if (rate < 25 || !f.running() || f.clt < 75 || f.t - cutAt < 1) return;
+            if (rate < 25 || !f.running() || f.clt < q.settings.minClt || f.t - cutAt < 1) return;
             stabStart = f.t;
             stabEnd = f.t + 1.2;
             stabWas = prior;
@@ -285,7 +285,7 @@ final class Guide {
         boolean fresh = koeo > 1;
         g.add(new Goal(fresh && sweep == 3 ? State.OK : f != null && f.running() ? State.INFO : State.TODO, "Sensores com motor desligado", (fresh ? "MAP = Baro" : "ligue só a chave") + " · pedal " + sweep + "/3", "Chave ligada, motor parado: MAP e Baro devem marcar igual. Pise até o fundo e solte."));
         double hot = q.maxClt;
-        g.add(new Goal(hot < 0 ? State.TODO : hot < 98 ? State.OK : State.WARN, "Temperatura sob controle", hot < 0 ? "sem dados" : "máxima " + Math.round(hot) + " °C", "Acima de 100 °C eu paro de aprender. Aos 103 °C siga o cooldown ramificado. Ventoinha na ECU: " + opt("fanEnable") + "."));
+        g.add(new Goal(hot < 0 ? State.TODO : hot < q.settings.releaseTemp() ? State.OK : State.WARN, "Temperatura sob controle", hot < 0 ? "sem dados" : "máxima " + Math.round(hot) + " °C", "Pausa em " + q.settings.pauseTemp + " °C (libera < " + q.settings.releaseTemp() + " °C), crítica em " + q.settings.criticalTemp + " °C. A ECU reduz o limite de giro a partir de 98 °C (coolantProtRPM). Ventoinha na ECU: " + opt("fanEnable") + "."));
 
         if (f != null && f.baro > 60) {
             boolean flat = flatBaro();
@@ -526,14 +526,14 @@ final class Guide {
 
     private List<Goal> ve() {
         List<Goal> g = new ArrayList<>();
-        g.add(new Goal(q.live() ? State.OK : State.TODO, "Acerto ao vivo", q.live() ? "gravando em RAM · " + q.writes + " atualizações" : q.armed ? "em pausa: " + q.hold : "desligado", "Correção máxima de ±8% por base. Nunca faço Burn. Desfazer volta ao início. Tecla ESPAÇO desarma na hora."));
+        g.add(new Goal(q.live() ? State.OK : State.TODO, "Acerto ao vivo", q.live() ? "gravando em RAM · " + q.writes + " atualizações" : q.armed ? "em pausa: " + q.hold : "desligado", "Correção máxima de ±8% por base. Burn só pelo botão, parado. Desfazer volta ao início. Tecla ESPAÇO desarma e cancela fila de Burn."));
         double[] need = {.8, .7, .6, .5};
         for (int i = 0; i < 4; i++) {
             int[] p = progress(i);
             g.add(new Goal(p[2] > 0 && p[0] >= need[i] * p[2] ? State.OK : State.TODO, REGIONS[i], p[0] + " de " + p[2] + " células prontas · " + p[1] + " visitadas", i == 3 ? q.trackMode ? "Modo pista ligado: guio também para carga alta. Só retiro combustível onde medi com o pedal no fundo." : "Na rua eu não peço carga alta. Se ela acontecer, acrescento combustível se faltar e nunca retiro." : "Pronta = medida sem saturação por 1 segundo ou mais e a até 2,4% do alvo.").done(p[2] == 0 ? 0 : p[0] / (need[i] * p[2])));
         }
         int limit = q.atLimit();
-        if (limit > 0) g.add(new Goal(State.WARN, "Células no limite de ±8%", limit + " pedem mais correção", "Pare o carro, confira o mapa e toque em Aceitar base para continuar a partir daqui."));
+        if (limit > 0) g.add(new Goal(State.WARN, "Células no limite de ±8%", limit + " pedem mais correção", "Pare o carro, confira o mapa e toque em Gravar na ECU (Burn) para continuar a partir daqui."));
         double rail = 0;
         int where = -1;
         for (int k = 0; k < q.base.size(); k++) if (q.learner.lean[k] > rail) {

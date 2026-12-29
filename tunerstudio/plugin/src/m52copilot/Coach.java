@@ -39,10 +39,11 @@ final class Coach {
             if (!v.finished) return new Coach(CALM, "Lendo o log", Math.round(v.played * 100) + "%", -1, v.played);
             return say(GO, v.pending + " células com sugestão", "Azul pede mais combustível, rosa pede menos. Use no acerto ao vivo ou exporte a tabela.");
         }
+        Settings s = v.settings != null ? v.settings : new Settings();
         if (!v.connected || f == null) return say(CALM, "Sem dados da ECU", "Conecte pelo TunerStudio. Sem o carro por perto, toque em Treinar ou Abrir log.");
-        if (f.clt >= 103) return say(STOP, "Temperatura crítica: " + Math.round(f.clt) + " °C", "Ar quente funciona e sem vapor: aqueça cabine no máx. a 1.500 RPM. Com vapor ou ≥106 °C, pare e desligue.");
+        if (f.clt >= s.criticalTemp) return say(STOP, "Temperatura crítica: " + Math.round(f.clt) + " °C", "Ar quente funciona e sem vapor: aqueça cabine no máx. a 1.500 RPM. Com vapor ou ≥" + s.criticalTemp + " °C, pare e desligue.");
         if (!f.running()) return say(CALM, "Motor parado", "Hora de conferir sensores e aplicar ajustes. Dê partida para eu começar a medir.");
-        if (f.clt >= 100) return say(STOP, "PAUSADO: Água a " + Math.round(f.clt) + " °C", "Aprendizado e gravação congelados até baixar de 100 °C (< 98 °C após 103 °C).");
+        if (v.thermalPaused || f.clt >= s.pauseTemp) return say(STOP, "PAUSADO: Água a " + Math.round(f.clt) + " °C", "Aprendizado e gravação congelados até baixar de " + s.releaseTemp() + " °C (pausa em " + s.pauseTemp + " °C).");
         if (!v.hold.isEmpty()) {
             if (v.hold.startsWith("Conferindo a tabela: varie")) return say(CALM, "Conferindo tabela (" + v.proveHave + "/" + v.proveNeed + ")", "A VE bate. Dê leves aceleradas ou saia andando para confirmar a orientação.");
             if (v.hold.startsWith("Sonda presa")) {
@@ -57,7 +58,7 @@ final class Coach {
         }
         if (!v.proven && v.verified) return say(CALM, "Conferindo tabela (" + v.proveHave + "/" + v.proveNeed + ")", "A VE bate. Dê leves aceleradas ou saia andando para confirmar a orientação.");
         if (!v.verified) return say(WARN, "Conferindo a tabela", "Só gravo quando a VE que a ECU usa bate com a do TunerStudio.");
-        if (f.clt < 75) return say(CALM, "Aquecendo: " + Math.round(f.clt) + " °C", "Começo a medir a VE a 75 °C. Dirija leve.");
+        if (f.clt < s.minClt) return say(CALM, "Aquecendo: " + Math.round(f.clt) + " °C", "Começo a medir a VE a " + s.minClt + " °C. Dirija leve.");
         if (!v.armed && (phase == 0 || phase == 3) && v.kind == Session.Kind.LIVE) {
             String pref = v.regionFocus >= 0 ? "Faixa: " + Guide.REGIONS[v.regionFocus] + ". " : "";
             return say(GO, "Pronto para acertar", pref + "Toque em Ligar acerto. Por enquanto eu só meço: nada muda na ECU.");
@@ -88,7 +89,7 @@ final class Coach {
         int c = v.rpm.length, here = nearest(v.load, f.load) * c + nearest(v.rpm, f.rpm);
         boolean hereInFocus = v.regionFocus < 0 || v.region[here] == v.regionFocus;
         if (v.learning && hereInFocus && !v.settled[here]) return new Coach(GO, "Segure assim", point(v, here) + String.format(Tuner.BR, " · λ %.2f para %.2f", f.afr / v.stoich, f.target / v.stoich), here, part(v, here));
-        if (v.next < 0 && v.limit > 0) return say(WARN, v.limit + " células pedem mais de 8%", "Quando puder parar, confira o mapa e toque em Aceitar base. Eu continuo dali.");
+        if (v.next < 0 && v.limit > 0) return say(WARN, v.limit + " células pedem mais de 8%", "Quando puder parar, confira o mapa e toque em Gravar na ECU (Burn). Eu continuo dali.");
         if (v.next < 0 && v.regionFocus >= 0) return say(GO, Guide.REGIONS[v.regionFocus] + " concluída", "Esta faixa ficou pronta. Escolha outra faixa acima ou volte para Todas (Auto).");
         if (v.next < 0) return say(GO, "Dirija normalmente", "O que estava ao alcance ficou pronto. Varie giro e carga para eu achar o que falta.");
         double r = v.rpm[v.next % c], l = v.load[v.next / c], dr = r - f.rpm, dl = l - f.load;

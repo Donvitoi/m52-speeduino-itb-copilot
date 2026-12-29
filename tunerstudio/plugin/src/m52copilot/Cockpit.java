@@ -28,18 +28,14 @@ import java.awt.geom.Rectangle2D;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
-import java.util.concurrent.atomic.AtomicLong;
 import javax.swing.AbstractAction;
 import javax.swing.JComponent;
 import javax.swing.JFileChooser;
@@ -53,13 +49,9 @@ final class Cockpit extends JComponent {
     private static final String[] VIEWS = {"VE", "Erro %", "Mudou %"};
     private static final String[] VOICES = {"Voz desligada", "Voz: só alertas", "Voz: guia"};
     private static final String[] VOICES_SHORT = {"Voz: off", "Voz: alerta", "Voz: guia"};
-    private static final String[] QUALITIES = {"Turbo", "Normal", "Retina"};
     private static final int[][] PRESETS = {{900, 560}, {1180, 740}, {1360, 840}, {1600, 960}};
     static final double SCALE_MIN = 0.70, SCALE_MAX = 1.50;
-    static final int RES_MIN_W = 800, RES_MAX_W = 1920;
-    private static final double RES_RATIO = 740.0 / 1180.0;
-    private static final Object PREFS_LOCK = new Object();
-    private static final AtomicLong PREFS_SEQ = new AtomicLong();
+    static final int RES_MIN_W = 800, RES_MIN_H = 500, RES_DEFAULT_MAX_W = 1920, RES_DEFAULT_MAX_H = 1080;
 
     static final class Hit {
         final Rectangle2D area;
@@ -92,23 +84,31 @@ final class Cockpit extends JComponent {
     private LogFile file;
     private String error = "", note = "", open = "", over = "", pressed = "", spoken = "", dragSlider = "";
     private Ink ink = Ink.NIGHT;
-    private double s = 1, uiScale = 1.0, scroll, scrollMax, cost, fps = 30;
-    private int phase = -1, mode, voiceLevel, renderQuality = 1;
+    private final Settings settings = new Settings();
+    private Settings draftSettings;
+    private double s = 1, uiScale = 1.0, scroll, scrollMax, cost, fps = 15, detectedDeviceScale = 1.0;
+    private int phase = -1, mode, voiceLevel;
     private int prefW = 1180, prefH = 740, dragResW = 1180, dragResH = 740;
-    private boolean briefed, displayOpen;
+    private boolean briefed, displayOpen, settingsOpen, dirty = true;
+    private Session.View lastPaintedView;
+    private boolean noteWasActive;
     private Sheet sheet;
     private Point mouse = new Point(-99, -99);
     private int lastHoverCell = -1, lastTipX = -99, lastTipY = -99;
     private Rectangle2D scaleTrack, resTrack, dragTrack;
-    private BufferedImage gridCache;
-    private long gridSig = Long.MIN_VALUE;
-    private int cacheW, cacheH, gridBuilds;
+    private BufferedImage gridCache, goalsCache;
+    private long gridSig = Long.MIN_VALUE, goalsSig = Long.MIN_VALUE;
+    private int cacheW, cacheH, gCacheW, gCacheH, gridBuilds;
+    private final List<String[]> cachedGoalHits = new ArrayList<>();
+    private final List<Rectangle2D> cachedGoalRects = new ArrayList<>();
+    private final List<Runnable> cachedGoalRuns = new ArrayList<>();
+    private double cachedScrollMax;
     private Voice voice;
     private boolean[] ready = {};
     private long[] flash = {};
     private long noteUntil, spokenAt, lastFrameNs;
     private File folder;
-    private final Timer timer = new Timer(33, e -> tick());
+    private final Timer timer = new Timer(Settings.FLUENCY_DELAY_MS[Settings.FLUENCY_NORMAL], e -> tick());
 
     Cockpit() {
         loadUiPrefs();
@@ -175,22 +175,28 @@ final class Cockpit extends JComponent {
                 dragSlider = "";
                 dragTrack = null;
                 if (sheet != null) sheet = null;
+                else if (settingsOpen) settingsOpen = false;
                 else if (displayOpen) displayOpen = false;
+                dirty = true;
                 repaint();
             }
         });
-        // Solo-driver blind kill-switch: SPACE disarms immediately over every tab and even over an open Sheet modal.
+        // Solo-driver blind kill-switch: SPACE disarms immediately AND cancels any queued Burn over every tab/modal.
         getInputMap(WHEN_IN_FOCUSED_WINDOW).put(KeyStroke.getKeyStroke("SPACE"), "desarmar");
         getActionMap().put("desarmar", new AbstractAction() {
             @Override public void actionPerformed(ActionEvent e) {
                 Session active = session();
                 if (active != null) {
                     boolean wasArmed = active.view != null && active.view.armed;
+                    boolean wasQueued = active.view != null && active.view.burnState == Tuner.BurnState.QUEUED;
                     sheet = null;
                     dragSlider = "";
                     dragTrack = null;
                     active.disarmNow("Acerto desligado pela tecla ESPAÇO (parada rápida).");
-                    if (wasArmed) tell("ESPAÇO: acerto desligado imediatamente.");
+                    if (wasArmed && wasQueued) tell("ESPAÇO: acerto desligado e fila de Burn cancelada.");
+                    else if (wasQueued) tell("ESPAÇO: fila de Burn cancelada.");
+                    else if (wasArmed) tell("ESPAÇO: acerto desligado imediatamente.");
+                    dirty = true;
                     repaint();
                 }
             }
@@ -211,7 +217,9 @@ final class Cockpit extends JComponent {
         live = session;
         ecu = connection;
         error = "";
+        if (live != null) live.applySettings(settings);
         speakFor(live);
+        dirty = true;
         repaint();
     }
 
@@ -237,8 +245,10 @@ final class Cockpit extends JComponent {
         other = q;
         file = log;
         phase = -1;
+        if (q != null) q.applySettings(settings);
         speakFor(q);
         q.start();
+        dirty = true;
         repaint();
     }
 
@@ -266,34 +276,91 @@ final class Cockpit extends JComponent {
 
     int prefHeight() { return prefH; }
 
-    int renderQuality() { return renderQuality; }
+    Settings settings() { return settings.copy(); }
+
+    int timerDelayMs() { return timer.getDelay(); }
+
+    double deviceScale() { return detectedDeviceScale; }
+
+    void applySettings(Settings next, boolean save) {
+        if (next == null) return;
+        settings.copyFrom(next);
+        if (live != null) live.applySettings(settings);
+        if (other != null) other.applySettings(settings);
+        timer.setDelay(windowActive() ? settings.targetDelayMs() : Settings.UNFOCUSED_DELAY_MS);
+        dirty = true;
+        if (save) saveUiPrefs();
+        repaint();
+    }
 
     double frameCostMs() { return cost; }
 
     int gridBuilds() { return gridBuilds; }
+
+    static int[] maxWindowDims(Rectangle usable) {
+        if (usable == null) return new int[] {RES_DEFAULT_MAX_W, RES_DEFAULT_MAX_H};
+        return new int[] {Math.max(RES_MIN_W, usable.width), Math.max(RES_MIN_H, usable.height)};
+    }
+
+    static int[] sliderDims(double frac, Rectangle usable) {
+        double f = Math.max(0.0, Math.min(1.0, frac));
+        int[] max = maxWindowDims(usable);
+        int rw = RES_MIN_W + (int) Math.round((f * (max[0] - RES_MIN_W)) / 20.0) * 20;
+        int rh = RES_MIN_H + (int) Math.round((f * (max[1] - RES_MIN_H)) / 10.0) * 10;
+        if (f >= 0.995) {
+            rw = max[0];
+            rh = max[1];
+        } else {
+            rw = Math.max(RES_MIN_W, Math.min(max[0], rw));
+            rh = Math.max(RES_MIN_H, Math.min(max[1], rh));
+        }
+        return new int[] {rw, rh};
+    }
+
+    static String scaleLabel(double scale) {
+        if (Math.abs(scale - Math.rint(scale)) < 0.05) {
+            int k = (int) Math.rint(scale);
+            return k >= 2 ? k + "x Retina" : k + "x";
+        }
+        return String.format(java.util.Locale.US, "%.1fx HiDPI", scale);
+    }
+
+    private double nativeScale(Graphics2D g) {
+        double sc = 1.0;
+        try {
+            GraphicsConfiguration gc = getGraphicsConfiguration();
+            if (gc != null && gc.getDefaultTransform() != null) sc = gc.getDefaultTransform().getScaleX();
+        } catch (Throwable ignored) { }
+        if (g != null && g.getTransform() != null) sc = Math.max(sc, g.getTransform().getScaleX());
+        return Math.max(1.0, Math.min(3.0, sc));
+    }
+
+    private boolean windowActive() {
+        Window win = SwingUtilities.getWindowAncestor(this);
+        return win == null || win.isActive();
+    }
 
     void setUiScale(double next, boolean save) {
         double clamped = Math.rint(Math.max(SCALE_MIN, Math.min(SCALE_MAX, next)) * 20.0) / 20.0;
         if (Math.abs(clamped - uiScale) > 1e-6) {
             uiScale = clamped;
             gridSig = Long.MIN_VALUE;
+            dirty = true;
             repaint();
         }
         if (save) saveUiPrefs();
     }
 
     void applyWindowSize(int w, int h) {
-        int cw = Math.max(RES_MIN_W, Math.min(RES_MAX_W, (int) Math.round(w / 20.0) * 20));
-        int ch = Math.max(500, Math.min(1120, (int) Math.round(h / 10.0) * 10));
         Rectangle usable = usableScreenBounds();
-        if (usable != null) {
-            cw = Math.min(cw, Math.max(RES_MIN_W, usable.width - 24));
-            ch = Math.min(ch, Math.max(500, usable.height - 48));
-        }
+        int[] max = maxWindowDims(usable);
+        int cw = Math.max(RES_MIN_W, Math.min(max[0], w));
+        int ch = Math.max(RES_MIN_H, Math.min(max[1], h));
         prefW = dragResW = cw;
         prefH = dragResH = ch;
         setPreferredSize(new Dimension(cw, ch));
         gridSig = Long.MIN_VALUE;
+        dirty = true;
         Window win = SwingUtilities.getWindowAncestor(this);
         if (win != null) {
             Insets ins = win.getInsets();
@@ -319,12 +386,9 @@ final class Cockpit extends JComponent {
 
     private void fitToScreen() {
         Rectangle usable = usableScreenBounds();
-        if (usable == null) {
-            applyWindowSize(1360, 840);
-            return;
-        }
-        applyWindowSize((int) (usable.width * 0.92), (int) (usable.height * 0.90));
-        tell("Janela ajustada para a tela atual (" + prefW + "×" + prefH + ").");
+        int[] max = maxWindowDims(usable);
+        applyWindowSize(max[0], max[1]);
+        tell("Janela preenchida na área útil (" + prefW + "×" + prefH + ").");
     }
 
     private Rectangle usableScreenBounds() {
@@ -337,7 +401,7 @@ final class Cockpit extends JComponent {
             b.x += in.left;
             b.y += in.top;
             b.width = Math.max(RES_MIN_W, b.width - in.left - in.right);
-            b.height = Math.max(500, b.height - in.top - in.bottom);
+            b.height = Math.max(RES_MIN_H, b.height - in.top - in.bottom);
             return b;
         } catch (Throwable ignored) {
             return null;
@@ -353,23 +417,24 @@ final class Cockpit extends JComponent {
         if ("slider_escala".equals(id)) {
             setUiScale(SCALE_MIN + frac * (SCALE_MAX - SCALE_MIN), done);
         } else {
-            int rw = RES_MIN_W + (int) Math.round((frac * (RES_MAX_W - RES_MIN_W)) / 20.0) * 20;
-            int rh = Math.max(500, Math.min(1120, (int) Math.round((rw * RES_RATIO) / 10.0) * 10));
-            dragResW = rw;
-            dragResH = rh;
-            if (done) applyWindowSize(rw, rh);
+            int[] dims = sliderDims(frac, usableScreenBounds());
+            dragResW = dims[0];
+            dragResH = dims[1];
+            dirty = true;
+            if (done) applyWindowSize(dims[0], dims[1]);
             else repaint();
         }
     }
 
     private static Path uiPrefsPath() {
-        if (GraphicsEnvironment.isHeadless() || Boolean.getBoolean("m52copilot.noPersist")) return null;
-        return Paths.get(System.getProperty("user.home", "."), ".m52copilot", "ui.properties");
+        return Settings.defaultFile();
     }
 
     private void loadUiPrefs() {
         Path p = uiPrefsPath();
         if (p == null || !Files.isRegularFile(p)) return;
+        settings.copyFrom(Settings.loadFrom(p));
+        timer.setDelay(settings.targetDelayMs());
         Properties props = new Properties();
         try (InputStream in = Files.newInputStream(p)) {
             props.load(in);
@@ -377,15 +442,9 @@ final class Cockpit extends JComponent {
             if (Double.isFinite(sc)) uiScale = Math.rint(Math.max(SCALE_MIN, Math.min(SCALE_MAX, sc)) * 20.0) / 20.0;
             int w = Integer.parseInt(props.getProperty("prefW", "1180"));
             int h = Integer.parseInt(props.getProperty("prefH", "740"));
-            prefW = Math.max(RES_MIN_W, Math.min(RES_MAX_W, w));
-            prefH = Math.max(500, Math.min(1120, h));
-            Rectangle usable = usableScreenBounds();
-            if (usable != null) {
-                prefW = Math.min(prefW, Math.max(RES_MIN_W, usable.width - 24));
-                prefH = Math.min(prefH, Math.max(500, usable.height - 48));
-            }
-            int rq = Integer.parseInt(props.getProperty("renderQuality", "1"));
-            renderQuality = Math.max(0, Math.min(QUALITIES.length - 1, rq));
+            int[] max = maxWindowDims(usableScreenBounds());
+            prefW = Math.max(RES_MIN_W, Math.min(max[0], w));
+            prefH = Math.max(RES_MIN_H, Math.min(max[1], h));
             if ("day".equals(props.getProperty("theme"))) ink = Ink.DAY;
         } catch (Exception ignored) {
             // fail-safe defaults
@@ -395,35 +454,13 @@ final class Cockpit extends JComponent {
     private void saveUiPrefs() {
         Path p = uiPrefsPath();
         if (p == null) return;
-        final long seq = PREFS_SEQ.incrementAndGet();
-        final Properties props = new Properties();
+        Properties props = new Properties();
         props.setProperty("uiScale", String.format(java.util.Locale.US, "%.2f", uiScale));
         props.setProperty("prefW", String.valueOf(prefW));
         props.setProperty("prefH", String.valueOf(prefH));
-        props.setProperty("renderQuality", String.valueOf(renderQuality));
         props.setProperty("theme", ink == Ink.DAY ? "day" : "night");
-        Thread t = new Thread(() -> {
-            synchronized (PREFS_LOCK) {
-                if (seq != PREFS_SEQ.get()) return;
-                Path tmp = p.resolveSibling(p.getFileName().toString() + ".tmp");
-                try {
-                    Path dir = p.getParent();
-                    if (dir != null) Files.createDirectories(dir);
-                    try (OutputStream out = Files.newOutputStream(tmp)) {
-                        props.store(out, "M52-CoPilot UI preferences");
-                    }
-                    try {
-                        Files.move(tmp, p, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-                    } catch (Exception moveFallback) {
-                        Files.move(tmp, p, StandardCopyOption.REPLACE_EXISTING);
-                    }
-                } catch (Exception ignored) {
-                    try { Files.deleteIfExists(tmp); } catch (Exception ignored2) { }
-                }
-            }
-        }, "m52-ui-prefs");
-        t.setDaemon(true);
-        t.start();
+        settings.writeInto(props);
+        Settings.savePropertiesAsync(p, props);
     }
 
     private void hover(Point p) {
@@ -483,9 +520,15 @@ final class Cockpit extends JComponent {
         if (!isShowing()) return;
         Session q = session();
         Session.View v = q == null ? null : q.view;
-        boolean animating = !dragSlider.isEmpty() || displayOpen;
+        long t = System.currentTimeMillis();
+        boolean active = windowActive();
+        int targetDelay = active ? settings.targetDelayMs() : Settings.UNFOCUSED_DELAY_MS;
+        if (timer.getDelay() != targetDelay) timer.setDelay(targetDelay);
+
+        boolean newSnapshot = v != lastPaintedView;
+        boolean flashActive = false;
+        boolean animating = !dragSlider.isEmpty();
         if (v != null) {
-            long t = System.currentTimeMillis();
             if (ready.length != v.settled.length) {
                 ready = v.settled.clone();
                 flash = new long[ready.length];
@@ -495,9 +538,9 @@ final class Cockpit extends JComponent {
                     ready[k] = v.settled[k];
                     if (ready[k]) flash[k] = t;
                 }
-                if (t - flash[k] < 800) animating = true;
+                if (t - flash[k] < 800) flashActive = true;
             }
-            if (v.connected && v.frame != null && v.frame.running()) animating = true;
+            if (flashActive) animating = true;
             if (v.kind == Session.Kind.LOG && !v.finished) animating = true;
             if (voiceLevel == 2 && v.kind != Session.Kind.LOG) {
                 Coach c = Coach.of(v, phase < 0 ? v.phase : phase);
@@ -510,10 +553,14 @@ final class Cockpit extends JComponent {
                 }
             }
         }
-        // Smooth 30 FPS when live/animating with cached grid; graceful backoff only if frame > 12 ms, never 3 FPS slideshow.
-        int targetDelay = animating ? (cost > 18 ? 75 : cost > 10 ? 50 : 33) : 120;
-        if (timer.getDelay() != targetDelay) timer.setDelay(targetDelay);
-        repaint();
+        boolean noteActive = t < noteUntil;
+        boolean noteChanged = noteActive != noteWasActive;
+        noteWasActive = noteActive;
+        // Smart repaint: only redraw on new snapshot, active animation, note expiry, or explicit input (never spin idle).
+        if (dirty || newSnapshot || animating || noteChanged) {
+            dirty = false;
+            repaint();
+        }
     }
 
     // ---------------------------------------------------------------- painting
@@ -541,11 +588,12 @@ final class Cockpit extends JComponent {
     }
 
     private void draw(Graphics2D g) {
-        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, renderQuality == 0 ? RenderingHints.VALUE_ANTIALIAS_OFF : RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
         g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
         g.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_OFF);
         g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_DEFAULT);
         g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_SPEED);
+        detectedDeviceScale = nativeScale(g);
         double w = getWidth(), h = getHeight();
         double autoS = Math.max(.62, Math.min(1.35, Math.min(w / 1180.0, h / 740.0)));
         s = Math.max(.58, Math.min(1.60, autoS * uiScale));
@@ -555,6 +603,7 @@ final class Cockpit extends JComponent {
         g.fillRect(0, 0, (int) w, (int) h);
         Session q = session();
         Session.View v = q == null ? null : q.view;
+        lastPaintedView = v;
         double m = 12 * s;
         if (v == null) blank(g, w, h);
         else {
@@ -569,12 +618,13 @@ final class Cockpit extends JComponent {
             map(g, q, v, p, m, y, Math.max(300 * s, w - 2 * m - side - 10 * s), body);
             side(g, q, v, p, w - m - side, y, side, body);
             footer(g, q, v, m, h - m - foot, w - 2 * m, foot);
-            if (displayOpen && sheet == null) {
+            if (displayOpen && !settingsOpen && sheet == null) {
                 double barH = 92 * s;
                 displayBar(g, m, Math.max(m + 60 * s, h - m - foot - barH - 8 * s), w - 2 * m, barH);
             }
         }
-        if (sheet != null) sheet(g, v, w, h);
+        if (settingsOpen && sheet == null) settingsSheet(g, w, h);
+        else if (sheet != null) sheet(g, v, w, h);
         else if (dragSlider.isEmpty()) tip(g, v, w, h);
     }
 
@@ -621,7 +671,7 @@ final class Cockpit extends JComponent {
             double l = f.afr / v.stoich, t = f.target / v.stoich, e = l / t - 1;
             value = new String[] {Coach.rpm(f.rpm), String.valueOf(Math.round(f.load)), String.format(Tuner.BR, "%.0f%%", v.pedal.linear(f.tps)), String.format(Tuner.BR, "%.2f", l), String.format(Tuner.BR, "%.2f", t), Math.round(f.clt) + "°", Math.round(f.ego) + "%"};
             if (f.running() && !f.dfco && !f.overrun()) c[3] = Math.abs(e) <= .03 ? ink.good : e > 0 ? ink.lean : ink.rich;
-            c[5] = f.clt >= 100 ? ink.stop : f.clt >= 96 ? ink.warn : null;
+            c[5] = f.clt >= settings.pauseTemp ? ink.stop : f.clt >= settings.releaseTemp() ? ink.warn : null;
         }
         double from = x + leftW, step = Math.max(28, (w - leftW - right) / 7);
         Font valFont = ink.head(Math.min(23, Math.max(13, (step / s) * .38)));
@@ -829,12 +879,11 @@ final class Cockpit extends JComponent {
         hit("mapa", left, top, gw, gh, null, "");
     }
 
-    /** Renders the 16x16 VE grid and axis labels into a cached offscreen image; repaints only when data/layout changes. */
+    /** Renders the 16x16 VE grid and axis labels into a cached offscreen image at native deviceScale. */
     private void drawCachedGrid(Graphics2D g, Session.View v, double ox, double oy, double left, double top, double gw, double gh, int c, int n, double cw, double ch) {
         double logicalW = Math.max(40, (left - ox) + gw + 8 * s);
         double logicalH = Math.max(40, (top - oy) + gh + 18 * s);
-        double deviceScale = g.getTransform() != null ? Math.max(1.0, Math.min(2.0, g.getTransform().getScaleX())) : 1.0;
-        double bufScale = renderQuality == 0 ? 0.75 : renderQuality == 2 ? deviceScale : 1.0;
+        double bufScale = nativeScale(g);
         int bw = Math.max(16, (int) Math.ceil(logicalW * bufScale));
         int bh = Math.max(16, (int) Math.ceil(logicalH * bufScale));
         long sig = gridSignature(v, bw, bh, bufScale);
@@ -846,7 +895,7 @@ final class Cockpit extends JComponent {
             }
             Graphics2D cg = gridCache.createGraphics();
             try {
-                cg.setRenderingHint(RenderingHints.KEY_ANTIALIASING, renderQuality == 0 ? RenderingHints.VALUE_ANTIALIAS_OFF : RenderingHints.VALUE_ANTIALIAS_ON);
+                cg.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
                 cg.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
                 cg.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_OFF);
                 cg.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_SPEED);
@@ -908,14 +957,12 @@ final class Cockpit extends JComponent {
         h = (h ^ mode) * 0x100000001b3L;
         h = (h ^ (v.regionFocus + 8)) * 0x100000001b3L;
         h = (h ^ v.kind.ordinal()) * 0x100000001b3L;
-        h = (h ^ renderQuality) * 0x100000001b3L;
         h = (h ^ v.rpm.length) * 0x100000001b3L;
         h = (h ^ v.load.length) * 0x100000001b3L;
         for (double r : v.rpm) h = (h ^ (int) Math.round(r * 10)) * 0x100000001b3L;
         for (double l : v.load) h = (h ^ (int) Math.round(l * 10)) * 0x100000001b3L;
         for (int k = 0; k < v.now.length; k++) {
             int needQ = Math.max(0, Math.min(1023, (int) Math.round(v.need[k] * 100) + 512));
-            int secQ = Math.min(31, (int) (v.seconds[k] * 20));
             int sdQ = Math.min(15, (int) Math.round(v.sd[k] * 50));
             int packed = ((int) Math.round(v.now[k]) & 0x1ff)
                     | (needQ << 9)
@@ -923,8 +970,7 @@ final class Cockpit extends JComponent {
                     | ((v.lean[k] > .5 ? 1 : 0) << 20)
                     | (((v.region[k] + 2) & 7) << 21)
                     | ((v.seconds[k] >= .15 ? 1 : 0) << 24)
-                    | ((secQ & 7) << 25)
-                    | (sdQ << 28);
+                    | (sdQ << 25);
             h = (h ^ packed) * 0x100000001b3L;
             if (mode == 2) {
                 h = (h ^ (int) Math.round(v.base[k] * 10)) * 0x100000001b3L;
@@ -974,7 +1020,9 @@ final class Cockpit extends JComponent {
         ink.box(g, x, ey, w, news, 12, ink.panel, null, 0);
         int n = v.events.size();
         if (System.currentTimeMillis() < noteUntil) ink.para(g, note, x + 14 * s, ey + 21 * s, w - 28 * s, 3, 16, ink.text(12.5, true), ink.accent);
-        else if (n == 0) ink.para(g, "Avisos importantes aparecem aqui: reinício da ECU, temperatura, mistura pobre em carga e o que foi gravado.", x + 14 * s, ey + 21 * s, w - 28 * s, 3, 16, ink.text(11.5, false), ink.soft);
+        else if (v.burnState == Tuner.BurnState.QUEUED || !v.burnMessage.isEmpty())
+            ink.para(g, v.burnMessage, x + 14 * s, ey + 21 * s, w - 28 * s, 3, 16, ink.text(12.5, true), v.burnState == Tuner.BurnState.CONFIRMED ? ink.good : v.burnState == Tuner.BurnState.QUEUED ? ink.warn : ink.accent);
+        else if (n == 0) ink.para(g, "Avisos importantes aparecem aqui: reinício da ECU, temperatura, mistura pobre em carga e Burn.", x + 14 * s, ey + 21 * s, w - 28 * s, 3, 16, ink.text(11.5, false), ink.soft);
         else {
             Tuner.Event e = v.events.get(n - 1);
             double ny = ink.para(g, e.text, x + 14 * s, ey + 20 * s, w - 28 * s, n > 1 ? 2 : 3, 15, ink.text(12, true), e.level == Tuner.Level.STOP ? ink.stop : e.level == Tuner.Level.WARN ? ink.warn : ink.text);
@@ -1006,7 +1054,83 @@ final class Cockpit extends JComponent {
         ink.put(g, say, x + w / 2, y + 35 * s, w - 90 * s, .5, ink.text(11.5, true), c);
     }
 
+    private long goalsSignature(Session q, Session.View v, int p, int bw, int bh, double bufScale) {
+        long h = 0xcbf29ce484222325L;
+        h = (h ^ System.identityHashCode(q)) * 0x100000001b3L;
+        h = (h ^ v.kind.ordinal()) * 0x100000001b3L;
+        h = (h ^ bw) * 0x100000001b3L;
+        h = (h ^ bh) * 0x100000001b3L;
+        h = (h ^ (int) Math.round(bufScale * 100)) * 0x100000001b3L;
+        h = (h ^ (int) Math.round(s * 100)) * 0x100000001b3L;
+        h = (h ^ (ink == Ink.NIGHT ? 1 : 2)) * 0x100000001b3L;
+        h = (h ^ p) * 0x100000001b3L;
+        h = (h ^ (int) Math.round(scroll)) * 0x100000001b3L;
+        h = (h ^ open.hashCode()) * 0x100000001b3L;
+        h = (h ^ (over.startsWith("acao") ? over.hashCode() : 0)) * 0x100000001b3L;
+        h = (h ^ (pressed.startsWith("acao") ? pressed.hashCode() : 0)) * 0x100000001b3L;
+        h = (h ^ (v.track ? 1 : 0)) * 0x100000001b3L;
+        List<Guide.Goal> list = v.goals.get(p);
+        h = (h ^ list.size()) * 0x100000001b3L;
+        for (Guide.Goal z : list) {
+            h = (h ^ z.state.ordinal()) * 0x100000001b3L;
+            h = (h ^ z.title.hashCode()) * 0x100000001b3L;
+            h = (h ^ z.value.hashCode()) * 0x100000001b3L;
+            h = (h ^ z.hint.hashCode()) * 0x100000001b3L;
+            h = (h ^ z.action.hashCode()) * 0x100000001b3L;
+            h = (h ^ (int) Math.round(z.done * 100)) * 0x100000001b3L;
+        }
+        return h;
+    }
+
     private void goals(Graphics2D g, Session q, Session.View v, int p, double x, double y, double w, double h) {
+        double bufScale = nativeScale(g);
+        int bw = Math.max(16, (int) Math.ceil(w * bufScale));
+        int bh = Math.max(16, (int) Math.ceil(h * bufScale));
+        long sig = goalsSignature(q, v, p, bw, bh, bufScale);
+        if (goalsCache == null || gCacheW != bw || gCacheH != bh || sig != goalsSig) {
+            if (goalsCache == null || gCacheW != bw || gCacheH != bh) {
+                goalsCache = new BufferedImage(bw, bh, BufferedImage.TYPE_INT_RGB);
+                gCacheW = bw;
+                gCacheH = bh;
+            }
+            Map<String, Hit> savedHits = new LinkedHashMap<>(hits);
+            hits.clear();
+            Graphics2D cg = goalsCache.createGraphics();
+            try {
+                cg.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                cg.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+                cg.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_OFF);
+                cg.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_SPEED);
+                cg.scale(bufScale, bufScale);
+                cg.setColor(ink.back);
+                cg.fillRect(0, 0, (int) Math.ceil(w) + 2, (int) Math.ceil(h) + 2);
+                drawGoalsBody(cg, q, v, p, 0, 0, w, h);
+            } finally {
+                cg.dispose();
+            }
+            cachedGoalHits.clear();
+            cachedGoalRects.clear();
+            cachedGoalRuns.clear();
+            for (Map.Entry<String, Hit> e : hits.entrySet()) {
+                cachedGoalHits.add(new String[] {e.getKey(), e.getValue().tip});
+                cachedGoalRects.add(e.getValue().area);
+                cachedGoalRuns.add(e.getValue().run);
+            }
+            cachedScrollMax = scrollMax;
+            hits.clear();
+            hits.putAll(savedHits);
+            goalsSig = sig;
+        }
+        g.drawImage(goalsCache, (int) Math.round(x), (int) Math.round(y), (int) Math.round(w), (int) Math.round(h), null);
+        scrollMax = cachedScrollMax;
+        for (int i = 0; i < cachedGoalHits.size(); i++) {
+            String[] meta = cachedGoalHits.get(i);
+            Rectangle2D r = cachedGoalRects.get(i);
+            hit(meta[0], x + r.getX(), y + r.getY(), r.getWidth(), r.getHeight(), cachedGoalRuns.get(i), meta[1]);
+        }
+    }
+
+    private void drawGoalsBody(Graphics2D g, Session q, Session.View v, int p, double x, double y, double w, double h) {
         ink.box(g, x, y, w, h, 12, ink.panel, null, 0);
         Shape clip = g.getClip();
         g.clip(new Rectangle2D.Double(x, y + 4 * s, w, h - 8 * s));
@@ -1083,9 +1207,17 @@ final class Cockpit extends JComponent {
         r -= gap + width(g, telaLbl, tight);
         button(g, "tela", telaLbl, r, y, h, displayOpen ? 2 : 0, () -> {
             displayOpen = !displayOpen;
+            settingsOpen = false;
             dragResW = getWidth() >= RES_MIN_W ? getWidth() : prefW;
-            dragResH = getHeight() >= 500 ? getHeight() : prefH;
-        }, "Ajustar escala, resolução da janela e desempenho visual", tight);
+            dragResH = getHeight() >= RES_MIN_H ? getHeight() : prefH;
+        }, "Ajustar escala, resolução e fluidez (" + scaleLabel(detectedDeviceScale) + ")", tight);
+        String ajLbl = "Ajustes";
+        r -= gap + width(g, ajLbl, tight);
+        button(g, "ajustes", ajLbl, r, y, h, settingsOpen ? 2 : 0, () -> {
+            draftSettings = settings.copy();
+            settingsOpen = true;
+            displayOpen = false;
+        }, "Configurar temperaturas, auto re-arm e fluidez", tight);
 
         double maxLeft = r - gap;
         double a = x;
@@ -1098,8 +1230,21 @@ final class Cockpit extends JComponent {
                 button(g, "sair", tight ? "Fechar" : "Fechar log", a, y, h, 0, this::leave, "", tight);
         } else {
             a += button(g, "desfazer", "Desfazer", a, y, h, 0, v.edited > 0 || v.revert ? () -> undo(q, v) : null, "Volta a VE ao início desta base", tight) + gap;
-            String accLbl = v.limit > 0 ? "Aceitar (" + v.limit + ")" : tight ? "Aceitar" : "Aceitar base";
-            a += button(g, "aceitar", accLbl, a, y, h, v.limit > 0 ? 2 : 0, v.edited > 0 ? () -> accept(q, v) : null, "O mapa atual vira o novo ponto de partida, com mais 8% para cada lado", tight) + (tight ? 1.2 : compact ? 1.5 : 2.5) * gap;
+            if (v.burnState == Tuner.BurnState.QUEUED) {
+                a += button(g, "cancelar_burn", tight ? "Canc. Burn" : "Cancelar Burn", a, y, h, 2,
+                        () -> q.post("Cancelar Burn", () -> q.tuner.cancelBurn(q.now(), "Fila de Burn cancelada pelo operador.")),
+                        "Cancelar gravação na fila (ou pressione ESPAÇO)", tight) + gap;
+            } else {
+                String burnLbl = v.limit > 0 ? "Burn (" + v.limit + ")" : tight ? "Burn" : compact ? "Gravar (Burn)" : "Gravar na ECU (Burn)";
+                boolean canClickBurn = v.canBurn && (v.edited > 0 || v.limit > 0);
+                a += button(g, "aceitar", burnLbl, a, y, h, v.limit > 0 ? 2 : 0, canClickBurn ? () -> accept(q, v) : null,
+                        "Grava a VE atual na ECU via Burn (parado ou lenta estável por 2 s)", tight) + (tight ? 1.2 : compact ? 1.5 : 2.0) * gap;
+            }
+            if (v.restoreDiffCount > 0) {
+                String restLbl = "Restaurar " + v.restoreDiffCount + (tight ? "" : " cél.");
+                a += button(g, "restaurar_ve", restLbl, a, y, h, 1, () -> restoreVe(q, v),
+                        "Restaura a última VE boa gravada em RAM (com conferência de leitura de volta)", tight) + gap;
+            }
             if (v.kind == Session.Kind.PRACTICE) {
                 a += button(g, "pausar", q.paused ? "Continuar" : "Pausar", a, y, h, 0, () -> q.paused = !q.paused, "", tight) + gap;
                 a += button(g, "ritmo", "Ritmo " + (int) q.speed + "×", a, y, h, 0, () -> q.speed = q.speed >= 20 ? 1 : q.speed >= 6 ? 20 : 6, "Velocidade do carro virtual", tight) + gap;
@@ -1116,7 +1261,7 @@ final class Cockpit extends JComponent {
         }
     }
 
-    /** Non-blocking floating bar for live UI scale, window resolution slider/presets, and visual render quality. */
+    /** Non-blocking floating bar for live UI scale, real-screen resolution slider, native scale readout, and Fluidez. */
     private void displayBar(Graphics2D g, double x, double y, double w, double h) {
         ink.box(g, x, y, w, h, 12, Ink.mix(ink.panel, ink.raised, .35), ink.accent, 1.6);
         hit("display_bg", x, y, w, h, null, "");
@@ -1131,17 +1276,18 @@ final class Cockpit extends JComponent {
         scaleTrack = drawSlider(g, "slider_escala", sx + slblW + 6 * s, sy - 6 * s, Math.max(50 * s, halfW - slblW - 10 * s), fracScale,
                 "Arraste para ampliar ou reduzir fontes, botões e mapa em tempo real (70%–150%)");
 
-        // Row 1 Right: Resolution slider (800x500 .. 1920x1080) — live preview, resizes window on release
+        // Row 1 Right: Resolution slider (800x500 .. real usable bounds without artificial margins)
+        int[] maxD = maxWindowDims(usableScreenBounds());
         double rx = sx + halfW + gap;
         int showW = "slider_res".equals(dragSlider) ? dragResW : Math.max(RES_MIN_W, getWidth() > 0 ? getWidth() : prefW);
-        int showH = "slider_res".equals(dragSlider) ? dragResH : Math.max(500, getHeight() > 0 ? getHeight() : prefH);
-        double fracRes = Math.max(0.0, Math.min(1.0, (showW - RES_MIN_W) / (double) (RES_MAX_W - RES_MIN_W)));
-        double rlblW = Math.min(144 * s, halfW * .48);
+        int showH = "slider_res".equals(dragSlider) ? dragResH : Math.max(RES_MIN_H, getHeight() > 0 ? getHeight() : prefH);
+        double fracRes = maxD[0] <= RES_MIN_W ? 1.0 : Math.max(0.0, Math.min(1.0, (showW - RES_MIN_W) / (double) (maxD[0] - RES_MIN_W)));
+        double rlblW = Math.min(148 * s, halfW * .48);
         ink.put(g, "Resolução: " + showW + "×" + showH, rx, sy, rlblW, 0, ink.text(12, true), ink.text);
         resTrack = drawSlider(g, "slider_res", rx + rlblW + 6 * s, sy - 6 * s, Math.max(50 * s, halfW - rlblW - 10 * s), fracRes,
-                "Arraste para redimensionar a janela do plugin (aplica ao soltar)");
+                "Até " + maxD[0] + "×" + maxD[1] + " (área útil real da tela; aplica ao soltar)");
 
-        // Row 2: Right-aligned Reset/Close first (collision-free), then Quality, Fit, Presets, and live FPS/ms readout
+        // Row 2: Right-aligned Reset/Close first, then Fluidez, Preencher tela, Presets, native scale & FPS readout
         boolean tight = w < 960 * s;
         double rowY = y + 52 * s, bh = 28 * s, bx = x + pad, bgap = (tight ? 4 : 6) * s;
         double rightX = x + w - pad;
@@ -1152,28 +1298,30 @@ final class Cockpit extends JComponent {
         rightX -= bgap + width(g, resetLbl, tight);
         button(g, "tela_reset", resetLbl, rightX, rowY, bh, 0, () -> {
             uiScale = 1.0;
-            renderQuality = 1;
+            settings.fluency = Settings.FLUENCY_NORMAL;
+            timer.setDelay(windowActive() ? settings.targetDelayMs() : Settings.UNFOCUSED_DELAY_MS);
             applyWindowSize(1180, 740);
-            tell("Escala e resolução restauradas (100% · 1180×740 · Normal).");
-        }, "Restaurar escala 100%, 1180×740 e qualidade Normal", tight);
+            tell("Escala e resolução restauradas (100% · 1180×740 · Normal 15 fps).");
+        }, "Restaurar escala 100%, 1180×740 e Fluidez Normal (15 fps)", tight);
 
         double maxL = rightX - bgap;
-        String qLbl = "Render: " + QUALITIES[renderQuality];
-        if (bx + width(g, qLbl, tight) <= maxL) {
-            bx += button(g, "qualidade", qLbl, bx, rowY, bh, 2, () -> {
-                renderQuality = (renderQuality + 1) % QUALITIES.length;
-                gridSig = Long.MIN_VALUE;
+        String fLbl = "Fluidez: " + settings.fluencyLabel();
+        if (bx + width(g, fLbl, tight) <= maxL) {
+            bx += button(g, "fluidez", fLbl, bx, rowY, bh, 2, () -> {
+                settings.fluency = (settings.fluency + 1) % 3;
+                timer.setDelay(windowActive() ? settings.targetDelayMs() : Settings.UNFOCUSED_DELAY_MS);
                 saveUiPrefs();
-                tell("Qualidade visual: " + QUALITIES[renderQuality] + (renderQuality == 0 ? " (máxima fluidez)" : renderQuality == 2 ? " (HiDPI/Retina nítido)" : " (equilibrado)"));
-            }, "Turbo (mais rápido), Normal (padrão) ou Retina (HiDPI nítido)", tight) + bgap;
+                tell("Fluidez: " + settings.fluencyLabel() + " (5 fps sem foco).");
+            }, "Alternar Fluidez: Economia 8 fps / Normal 15 fps / Suave 30 fps", tight) + bgap;
         }
-        String fitLbl = tight ? "Ajustar" : "Ajustar tela";
+        String fitLbl = tight ? "Preencher" : "Preencher tela";
         if (bx + width(g, fitLbl, tight) <= maxL) {
-            bx += button(g, "res_fit", fitLbl, bx, rowY, bh, 0, this::fitToScreen, "Encaixar na tela atual com margem segura", tight) + bgap;
+            bx += button(g, "res_fit", fitLbl, bx, rowY, bh, 0, this::fitToScreen, "Usar toda a área útil real da tela", tight) + bgap;
         }
         String[] presetIds = {"res_900", "res_1180", "res_1360", "res_1600"};
         for (int i = 0; i < PRESETS.length; i++) {
             int pw = PRESETS[i][0], ph = PRESETS[i][1];
+            if (pw > maxD[0] || ph > maxD[1]) continue;
             String plbl = pw + "×" + ph;
             if (bx + width(g, plbl, tight) > maxL) break;
             boolean cur = Math.abs(showW - pw) <= 24 && Math.abs(showH - ph) <= 24;
@@ -1182,7 +1330,7 @@ final class Cockpit extends JComponent {
 
         double perfSpace = maxL - bx - 4 * s;
         if (perfSpace > 80 * s) {
-            String perf = String.format(Tuner.BR, "%.1f ms · %.0f fps", cost, Math.min(60, fps));
+            String perf = String.format(Tuner.BR, "%s · %.1f ms · %.0f fps", scaleLabel(detectedDeviceScale), cost, Math.min(60, fps));
             ink.put(g, perf, bx + 4 * s, rowY + bh / 2 + 4 * s, perfSpace, 0, ink.text(11, false), ink.soft);
         }
     }
@@ -1225,6 +1373,102 @@ final class Cockpit extends JComponent {
     }
 
     private void hit(String id, double x, double y, double w, double h, Runnable run, String tip) { hits.put(id, new Hit(new Rectangle2D.Double(x, y, w, h), run, tip)); }
+
+    /** Interactive modal sheet for operator-configurable thermal, auto re-arm, and fluency settings. */
+    private void settingsSheet(Graphics2D g, double w, double h) {
+        hits.clear();
+        g.setColor(Ink.clear(ink.back, .78));
+        g.fillRect(0, 0, (int) w, (int) h);
+        if (draftSettings == null) draftSettings = settings.copy();
+        Settings d = draftSettings;
+        d.normalize();
+        double pw = Math.min(w - 36 * s, 620 * s), ph = Math.min(h - 24 * s, 430 * s);
+        double x = (w - pw) / 2, y = Math.max(8 * s, (h - ph) / 2);
+        double a = x + 22 * s, inner = pw - 44 * s;
+        ink.box(g, x, y, pw, ph, 14, ink.panel, ink.line, 1.2);
+        double cy = y + 36 * s;
+        ink.put(g, "Ajustes", a, cy, inner * .65, 0, ink.head(21), ink.text);
+        ink.put(g, "Escala detectada: " + scaleLabel(detectedDeviceScale), a + inner, cy, inner * .38, 1, ink.text(11.5, false), ink.soft);
+        cy += 24 * s;
+        // Explicit warning about ECU coolantProtRPM at 98 °C
+        double warnH = 38 * s;
+        ink.box(g, a, cy - 12 * s, inner, warnH, 8, Ink.mix(ink.panel, ink.warn, .16), ink.warn, 1.0);
+        ink.para(g, "AVISO: a própria ECU reduz o limite de giro progressivamente a partir de 98 °C (coolantProtRPM).", a + 10 * s, cy + 11 * s, inner - 20 * s, 2, 15, ink.text(11.5, true), ink.warn);
+        cy += warnH + 14 * s;
+
+        cy = settingStepper(g, a, cy, inner, "Pausa de aprendizado (98–104 °C)", "Aprende até " + (d.pauseTemp - 1) + " °C · libera < " + d.releaseTemp() + " °C",
+                d.pauseTemp + " °C", "aj_pause_dec", () -> { d.pauseTemp--; d.normalize(); }, "aj_pause_inc", () -> { d.pauseTemp++; d.normalize(); });
+        cy = settingStepper(g, a, cy, inner, "Temperatura crítica STOP (" + Math.min(106, d.pauseTemp + 2) + "–106 °C)", "Alerta sonoro/visual de parada segura",
+                d.criticalTemp + " °C", "aj_crit_dec", () -> { d.criticalTemp--; d.normalize(); }, "aj_crit_inc", () -> { d.criticalTemp++; d.normalize(); });
+        // Read-only release threshold derived as pause - 3 °C
+        g.setColor(ink.line);
+        g.fill(new Rectangle2D.Double(a, cy - 12 * s, inner, 1));
+        ink.put(g, "Liberação / re-arm (pausa − 3 °C)", a, cy + 5 * s, inner * .7, 0, ink.text(12.5, true), ink.soft);
+        ink.put(g, d.releaseTemp() + " °C", a + inner, cy + 5 * s, inner * .25, 1, ink.head(14), ink.good);
+        cy += 34 * s;
+        cy = settingStepper(g, a, cy, inner, "CLT mínima para aprender (60–85 °C)", "Abaixo disso o motor ainda está aquecendo",
+                d.minClt + " °C", "aj_min_dec", () -> { d.minClt--; d.normalize(); }, "aj_min_inc", () -> { d.minClt++; d.normalize(); });
+        // Auto re-arm toggle
+        g.setColor(ink.line);
+        g.fill(new Rectangle2D.Double(a, cy - 12 * s, inner, 1));
+        ink.put(g, "Auto re-arm após gap > 1,5 s sem reboot", a, cy + 5 * s, inner * .68, 0, ink.text(12.5, true), ink.text);
+        ink.put(g, "Após reboot da ECU nunca religo sozinho", a, cy + 20 * s, inner * .68, 0, ink.text(10.5, false), ink.soft);
+        String togLbl = d.autoRearmGap ? "ON" : "OFF";
+        double togW = width(g, togLbl) + 12 * s;
+        button(g, "aj_rearm_tog", togLbl, a + inner - togW, cy - 6 * s, 28 * s, d.autoRearmGap ? 1 : 0, () -> d.autoRearmGap = !d.autoRearmGap, "Ativar/desativar auto re-arm pós-gap sem reinício");
+        cy += 42 * s;
+        // Fluency selector
+        g.setColor(ink.line);
+        g.fill(new Rectangle2D.Double(a, cy - 12 * s, inner, 1));
+        ink.put(g, "Fluidez (cai p/ 5 fps sem foco)", a, cy + 6 * s, inner * .42, 0, ink.text(12.5, true), ink.text);
+        double fx = a + inner;
+        String[] fids = {"aj_fl_0", "aj_fl_1", "aj_fl_2"};
+        for (int i = 2; i >= 0; i--) {
+            String fl = Settings.FLUENCY_LABELS[i];
+            double fw = width(g, fl, true);
+            fx -= fw;
+            int idx = i;
+            button(g, fids[i], fl, fx, cy - 8 * s, 28 * s, d.fluency == i ? 1 : 0, () -> d.fluency = idx, "Taxa máxima de atualização com a janela ativa", true);
+            fx -= 5 * s;
+        }
+
+        double by = y + ph - 46 * s, bx = x + pw - 22 * s;
+        String saveLbl = "Salvar ajustes";
+        bx -= width(g, saveLbl);
+        button(g, "aj_salvar", saveLbl, bx, by, 32 * s, 1, () -> {
+            applySettings(d, true);
+            settingsOpen = false;
+            draftSettings = null;
+            tell("Ajustes salvos: " + settings.summary());
+        }, "Salvar e aplicar imediatamente");
+        bx -= 8 * s;
+        String cancLbl = "Cancelar";
+        bx -= width(g, cancLbl);
+        button(g, "aj_cancelar", cancLbl, bx, by, 32 * s, 0, () -> {
+            settingsOpen = false;
+            draftSettings = null;
+        }, "Fechar sem salvar");
+        bx -= 8 * s;
+        String defLbl = "Padrões";
+        bx -= width(g, defLbl);
+        button(g, "aj_padrao", defLbl, bx, by, 32 * s, 0, () -> draftSettings = new Settings(), "Restaurar padrões (103/106/75 °C, ON, Normal 15 fps)");
+    }
+
+    private double settingStepper(Graphics2D g, double x, double cy, double w, String label, String sub, String val, String decId, Runnable dec, String incId, Runnable inc) {
+        g.setColor(ink.line);
+        g.fill(new Rectangle2D.Double(x, cy - 12 * s, w, 1));
+        ink.put(g, label, x, cy + 5 * s, w * .62, 0, ink.text(12.5, true), ink.text);
+        ink.put(g, sub, x, cy + 20 * s, w * .62, 0, ink.text(10.5, false), ink.soft);
+        double bw = 30 * s, bh = 26 * s, rx = x + w;
+        rx -= bw;
+        button(g, incId, "+", rx, cy - 6 * s, bh, 0, inc, "", true);
+        double vw = 62 * s;
+        rx -= vw;
+        ink.put(g, val, rx + vw / 2, cy + 12 * s, vw - 4 * s, .5, ink.head(14), ink.accent);
+        rx -= bw;
+        button(g, decId, "−", rx, cy - 6 * s, bh, 0, dec, "", true);
+        return cy + 38 * s;
+    }
 
     private void sheet(Graphics2D g, Session.View v, double w, double h) {
         hits.clear();
@@ -1305,7 +1549,7 @@ final class Cockpit extends JComponent {
             on.run();
             return;
         }
-        Sheet z = new Sheet("Ligar o acerto ao vivo", (v.replay ? "• ATENÇÃO: o TunerStudio diz que não há ECU conectada. Se isto é um log em reprodução, cancele.\n" : "") + "• Pare o VE Analyze Live: só uma ferramenta pode mexer na VE.\n• Salve o tune atual em arquivo.\n• Eu mudo apenas a VE Table, em RAM, até 8% por base. Em carga alta só acrescento combustível.\n• Nunca faço Burn. Se a ECU desligar antes do seu Burn, as mudanças somem.\n• Quem dirige não opera o notebook.");
+        Sheet z = new Sheet("Ligar o acerto ao vivo", (v.replay ? "• ATENÇÃO: o TunerStudio diz que não há ECU conectada. Se isto é um log em reprodução, cancele.\n" : "") + "• Pare o VE Analyze Live: só uma ferramenta pode mexer na VE.\n• Salve o tune atual em arquivo.\n• Eu mudo apenas a VE Table, em RAM, até 8% por base. Em carga alta só acrescento combustível.\n• Burn só acontece quando você clica em Gravar na ECU (Burn), parado ou em lenta.\n• Quem dirige não opera o notebook.");
         z.yes = "Ligar";
         z.run = () -> {
             briefed = true;
@@ -1327,11 +1571,30 @@ final class Cockpit extends JComponent {
     }
 
     private void accept(Session q, Session.View v) {
-        Sheet z = new Sheet("Aceitar o mapa atual como base", (v.spike < 0 ? "" : "CONFIRA " + Coach.point(v, v.spike) + ": ficou destacada das vizinhas (" + Math.round(v.base[v.spike]) + " › " + Math.round(v.now[v.spike]) + "). Pode ser real num mapa de ITB, mas olhe antes.\n") + v.edited + " células mudaram. O mapa de agora vira o novo ponto de partida e o limite de 8% passa a contar daqui. Desfazer deixa de voltar para antes disto.\nSe a mesma região já pediu 8% antes e pede de novo, procure a causa primeiro: fuga no escape antes da sonda, entrada de ar, pressão de combustível ou a própria sonda.\nOlhe o mapa no TunerStudio, salve o tune em arquivo e faça Burn parado se quiser guardar.");
-        z.yes = "Aceitar base";
-        z.run = () -> q.post("Aceitar base", () -> q.tuner.accept(q.now()));
-        if (v.kind == Session.Kind.LIVE && v.turning() && v.frame.tps > 2) z.blocked = "Pare o carro primeiro: em marcha lenta ou desligado.";
+        boolean idleNow = v.frame != null && (!v.frame.running() || (v.frame.rpm < Tuner.BURN_IDLE_RPM && v.frame.tps < Tuner.BURN_IDLE_TPS));
+        boolean voltOk = v.frame != null && v.frame.volt >= Tuner.BURN_MIN_VOLT;
+        String whenMsg = (!v.connected || !v.verified)
+                ? "ATENÇÃO: precisa estar online e com a tabela conferida."
+                : !voltOk
+                ? String.format(Tuner.BR, "Bateria baixa (%.1f V < 10,8 V): o Burn ficará na fila até subir.", v.frame.volt)
+                : idleNow
+                ? "Se parado/lenta estável por 2 s, o Burn será enviado imediatamente e a nova base será aceita após confirmação."
+                : "Você está em movimento: o Burn entrará na FILA e só será enviado após 2 s parado ou em lenta (< 1.200 RPM, < 2% TPS). Expira em 10 min; cancelável pelo botão ou tecla ESPAÇO.";
+        Sheet z = new Sheet("Gravar na ECU (Burn)",
+                (v.spike < 0 ? "" : "CONFIRA " + Coach.point(v, v.spike) + ": ficou destacada das vizinhas (" + Math.round(v.base[v.spike]) + " › " + Math.round(v.now[v.spike]) + "). Pode ser real num mapa de ITB, mas olhe antes.\n")
+                        + v.edited + " células mudaram em RAM desde a última base.\n"
+                        + whenMsg + "\n"
+                        + "A nova base só é aceita depois que o Burn é confirmado (burnPending) ou enviado.");
+        z.yes = "Gravar na ECU (Burn)";
+        z.run = () -> q.post("Gravar na ECU (Burn)", () -> q.tuner.requestBurn(q.now()));
+        if (!v.canBurn) z.blocked = "Burn indisponível nesta fonte.";
+        else if (!v.verified) z.blocked = "Aguardando conferência da tabela com a ECU.";
         sheet = z;
+    }
+
+    private void restoreVe(Session q, Session.View v) {
+        q.post("Restaurar VE", () -> q.tuner.restoreSavedVe(q.now()));
+        tell("Restaurando " + v.restoreDiffCount + " células salvas com conferência de leitura de volta…");
     }
 
     private void review(Session q, Guide.Goal goal) {

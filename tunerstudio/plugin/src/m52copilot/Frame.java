@@ -11,7 +11,7 @@ final class Frame implements Cloneable {
 
     double t, rpm, map, baro, tps, load, afr, target, ego = 100, ve1, pw, ae = 100, wue = 100, clt, iat, volt = 14, duty, advance;
     double vvt, secl, syncLoss, engine, flags, flags2;
-    boolean dfco, sync = true, hard;
+    boolean dfco, sync = true, hard, burnPending, burnPendingKnown;
 
     /** Order matters only for {@link #set}; names on the left are INI output channels, on the right MLG/CSV columns. */
     static final String[][] CHANNELS = {
@@ -20,7 +20,7 @@ final class Frame implements Cloneable {
         {"warmupEnrich", "Gwarm"}, {"coolant", "CLT"}, {"iat", "IAT"}, {"batteryVoltage", "Battery V"}, {"dutyCycle", "Duty Cycle"},
         {"advance", "Advance _Current"}, {"vvt1Duty", "VVT1 Duty"}, {"secl", "SecL"}, {"syncLossCounter", "Sync Loss #"},
         {"engine", "Engine"}, {"m52StatusFlags", "M52 Status Flags"}, {"DFCOOn", "DFCO"}, {"sync", "Sync status"}, {"hardLimitOn", "Hard Limiter"},
-        {"m52StatusFlags2", "M52 Status Flags 2"},
+        {"m52StatusFlags2", "M52 Status Flags 2"}, {"burnPending", "burnPending"},
     };
 
     void set(int channel, double v) {
@@ -51,6 +51,7 @@ final class Frame implements Cloneable {
             case 23: sync = v != 0; break;
             case 24: hard = v != 0; break;
             case 25: flags2 = v; break;
+            case 26: burnPending = v != 0; burnPendingKnown = true; break;
             default: throw new IllegalArgumentException("canal " + channel);
         }
     }

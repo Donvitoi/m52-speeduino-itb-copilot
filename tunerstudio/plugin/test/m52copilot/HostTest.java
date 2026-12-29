@@ -76,7 +76,7 @@ public final class HostTest {
                     f.load = 92;
                     f.pw = 0;
                 }
-                double[] v = {f.rpm, f.map, f.baro, f.tps, f.load, f.afr, f.target, f.ego, f.ve1, f.pw, f.ae, f.wue, f.clt + 40, f.iat + 40, f.volt, f.duty, f.advance, f.vvt, f.secl, f.syncLoss, f.engine, f.flags, f.dfco ? 1 : 0, f.sync ? 1 : 0, f.hard ? 1 : 0, f.flags2, f.clt * 1.8 + 32, 0};
+                double[] v = {f.rpm, f.map, f.baro, f.tps, f.load, f.afr, f.target, f.ego, f.ve1, f.pw, f.ae, f.wue, f.clt + 40, f.iat + 40, f.volt, f.duty, f.advance, f.vvt, f.secl, f.syncLoss, f.engine, f.flags, f.dfco ? 1 : 0, f.sync ? 1 : 0, f.hard ? 1 : 0, f.flags2, f.burnPending ? 1 : 0, f.clt * 1.8 + 32, 0};
                 for (int i = 0; i < channels.size(); i++) {
                     if (changesOnly && v[i] == sent[i]) continue;
                     sent[i] = v[i];
@@ -562,12 +562,12 @@ public final class HostTest {
                 jumpCruise && focusedVe && manualTrans && focusedTrans && backAuto,
                 "cruise=" + jumpCruise + " ve=" + focusedVe + " trans=" + focusedTrans + " auto=" + backAuto);
 
-        // v2.3: Display Bar (Scale slider, Resolution slider/presets, Quality toggle, Reset) & VE grid cache perf
+        // v2.4: Display Bar (Scale slider, Resolution slider/presets, Fluidez toggle, Reset) & VE grid cache perf
         boolean openedDisp = press(rp, "tela");
         draw(rp);
         Cockpit cp = screen(rp);
         boolean hasSliders = cp.hits.containsKey("display_bg") && cp.hits.containsKey("slider_escala") && cp.hits.containsKey("slider_res")
-                && cp.hits.containsKey("qualidade") && cp.hits.containsKey("res_1360") && cp.hits.containsKey("tela_reset");
+                && cp.hits.containsKey("fluidez") && cp.hits.containsKey("res_1360") && cp.hits.containsKey("tela_reset") && cp.hits.containsKey("res_fit");
         // P1 regression: dragging slider_escala monotonically right must never jump backwards!
         java.awt.geom.Rectangle2D sArea = cp.hits.get("slider_escala").area;
         boolean monoScale = true;
@@ -592,9 +592,10 @@ public final class HostTest {
         monoScale = monoArr[0] && prevS[0] > 1.30;
         edt(() -> cp.setUiScale(1.25, false));
         boolean picked1360 = press(rp, "res_1360");
-        boolean cycledQual = press(rp, "qualidade");
-        boolean scaledOk = Math.abs(cp.uiScale() - 1.25) < 1e-6 && cp.prefWidth() == 1360 && cp.prefHeight() == 840 && cp.renderQuality() == 2;
-        // Stress-paint at 760x480 with 150% scale and verify zero crash/overlap + reset restores 100%/1180x740/Normal
+        boolean cycledFluency = press(rp, "fluidez");
+        boolean scaledOk = Math.abs(cp.uiScale() - 1.25) < 1e-6 && cp.prefWidth() == 1360 && cp.prefHeight() == 840
+                && cp.settings().fluency == Settings.FLUENCY_SMOOTH && cp.timerDelayMs() == 33;
+        // Stress-paint at 760x480 with 150% scale and verify zero crash/overlap + reset restores 100%/1180x740/Normal 15fps
         edt(() -> {
             cp.setUiScale(1.50, false);
             cp.setSize(760, 480);
@@ -603,7 +604,9 @@ public final class HostTest {
             cp.paint(sg);
             sg.dispose();
         });
-        boolean resetOk = press(rp, "tela_reset") && Math.abs(cp.uiScale() - 1.0) < 1e-6 && cp.prefWidth() == 1180 && cp.prefHeight() == 740 && cp.renderQuality() == 1;
+        boolean resetOk = press(rp, "tela_reset") && Math.abs(cp.uiScale() - 1.0) < 1e-6
+                && cp.prefWidth() == 1180 && cp.prefHeight() == 740
+                && cp.settings().fluency == Settings.FLUENCY_NORMAL && cp.timerDelayMs() == 67;
         press(rp, "tela_fechar");
         // Performance check: freeze host stream briefly and paint 20 frames -> gridCache builds only once!
         r.silent = true;
@@ -614,11 +617,80 @@ public final class HostTest {
         for (int f = 0; f < 20; f++) draw(rp);
         double avgMs = (System.nanoTime() - t0) / 20e6;
         int buildsDelta = cp.gridBuilds() - buildsBefore;
-        check("v2.3: barra Tela/Escala/Resolução (arrasto monotônico, backdrop) e cache VE rápido",
-                openedDisp && hasSliders && monoScale && picked1360 && cycledQual && scaledOk && resetOk && buildsDelta == 0 && avgMs < 25.0,
+        check("v2.4: barra Tela/Escala/Resolução/Fluidez e cache VE rápido",
+                openedDisp && hasSliders && monoScale && picked1360 && cycledFluency && scaledOk && resetOk && buildsDelta == 0 && avgMs < 25.0,
                 String.format("sliders=%s mono=%s scaled=%s reset=%s cacheMiss=%d avg=%.2fms", hasSliders, monoScale, scaledOk, resetOk, buildsDelta, avgMs));
+
+        // v2.4: Resolution slider reaches real usable 1680x1050 (no artificial -24/-48 or 921 cap!)
+        java.awt.Rectangle r1680 = new java.awt.Rectangle(0, 0, 1680, 1050);
+        int[] max1680 = Cockpit.maxWindowDims(r1680);
+        int[] full1680 = Cockpit.sliderDims(1.0, r1680);
+        check("v2.4: slider de resolução alcança área útil real 1680×1050 sem corte",
+                max1680[0] == 1680 && max1680[1] == 1050 && full1680[0] == 1680 && full1680[1] == 1050,
+                Arrays.toString(max1680) + " / " + Arrays.toString(full1680));
+
+        // v2.4: Ajustes modal sheet opens, adjusts pauseTemp + fluency, saves & propagates to Session/Tuner
+        boolean openAj = press(rp, "ajustes");
+        draw(rp);
+        boolean hasAjControls = cp.hits.containsKey("aj_pause_dec") && cp.hits.containsKey("aj_rearm_tog")
+                && cp.hits.containsKey("aj_fl_0") && cp.hits.containsKey("aj_salvar");
+        press(rp, "aj_pause_dec"); // 103 -> 102
+        press(rp, "aj_fl_0");      // Economia 8 fps
+        press(rp, "aj_salvar");
+        boolean ajApplied = wait(3, () -> cp.settings().pauseTemp == 102 && cp.settings().fluency == 0
+                && cp.timerDelayMs() == 125 && view(rp).settings.pauseTemp == 102);
+        check("v2.4: folha Ajustes altera pausa e Fluidez 8 fps e propaga",
+                openAj && hasAjControls && ajApplied,
+                "pause=" + cp.settings().pauseTemp + " delay=" + cp.timerDelayMs());
+
         edt(rp::close);
         r.run = false;
+    }
+
+    private static void v24HostBurnAndRestore() throws Exception {
+        // Explicit Burn on Swing EDT while idle >= 2s
+        Host h = new Host(26);
+        h.still = true;
+        CoPilotPlugin p = open(h);
+        wait(4, () -> view(p).connected);
+        // Force verified + 1 edited cell
+        double[][] orig = h.ve();
+        double[][] mod = Grid.copy(orig);
+        mod[4][5] += 3;
+        synchronized (h.engine) { h.engine.tune.put("veTable", mod); }
+        screen(p).session().post("ed", () -> {
+            screen(p).session().tuner.current = screen(p).session().tuner.read();
+            screen(p).session().tuner.verified = true;
+        });
+        wait(3, () -> view(p).verified && view(p).edited > 0);
+        // Wait >= 2.2s simulated idle (Host publishes at 15x real speed, 66ms per 4ms!)
+        Thread.sleep(250);
+        check("v2.4 Host: zero Burn antes do clique", h.burns == 0, h.burns);
+        boolean clickedBurn = press(p, "aceitar") && press(p, "sim");
+        check("v2.4 Host: botão Gravar na ECU (Burn) chama sendBurnCommand na EDT e confirma",
+                clickedBurn && wait(4, () -> h.burns == 1 && view(p).burnState == Tuner.BurnState.CONFIRMED && h.offThread == 0),
+                "burns=" + h.burns + " state=" + view(p).burnState + " offThread=" + h.offThread);
+        edt(p::close);
+        h.run = false;
+
+        // Post-reboot 1-click restore on transposed host (layout == 1) with readback verification!
+        Host ht = new Host(27);
+        ht.layout = 1;
+        CoPilotPlugin pt = open(ht);
+        wait(8, () -> view(pt).verified);
+        double[][] savedArr = ht.ve();
+        savedArr[6][8] += 4;
+        savedArr[7][9] -= 2;
+        Grid savedGrid = new Grid((double[]) ht.engine.tune.get("rpmBins"), (double[]) ht.engine.tune.get("fuelLoadBins"), savedArr);
+        screen(pt).session().post("offer", () -> screen(pt).session().tuner.offerSavedVe(savedGrid));
+        check("v2.4 Host: oferece Restaurar 2 células em host transposto",
+                wait(3, () -> view(pt).restoreDiffCount == 2), view(pt).restoreDiffCount);
+        boolean clickedRest = press(pt, "restaurar_ve");
+        check("v2.4 Host: Restaurar 2 células restaura orientação correta com readback",
+                clickedRest && wait(4, () -> view(pt).restoreDiffCount == 0 && Arrays.deepEquals(savedArr, ht.ve())),
+                "diff=" + view(pt).restoreDiffCount);
+        edt(pt::close);
+        ht.run = false;
     }
 
     public static void main(String[] a) throws Exception {
@@ -627,6 +699,7 @@ public final class HostTest {
         settings();
         orientation();
         odderHosts();
+        v24HostBurnAndRestore();
         System.out.println(checks + " verificações, " + failures + " falhas");
         System.exit(failures > 0 ? 1 : 0);
     }

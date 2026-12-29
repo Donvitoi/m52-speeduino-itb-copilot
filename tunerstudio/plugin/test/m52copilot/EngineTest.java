@@ -139,26 +139,27 @@ public final class EngineTest {
             for (int i = 0; i < 60; i++) q.offer(s.next(.066));
         }
         check("edição externa repetida desliga o acerto", !q.armed && q.foreign >= 3, q.events.get(q.events.size() - 1).text);
-        // Overheating.
+        // Overheating (v2.4.0 defaults: pause 103 °C, release < 100 °C, critical 106 °C).
         s = sim(4);
         q = new Tuner(s);
         for (int i = 0; i < 900; i++) q.offer(s.next(.066));
         q.arm(s.t);
         s.heat = 1.2;
-        int at100 = -1, seen100 = 0;
+        int atPause = -1, seenPause = 0, seen102 = -1;
         boolean stop = false;
-        for (int i = 0; i < 1500; i++) {
+        for (int i = 0; i < 1800; i++) {
             Frame f = s.next(.066);
             String x = q.offer(f);
-            if (f.clt >= 100 && at100 < 0) {
-                at100 = q.writes;
-                seen100 = q.learner.observations;
+            if (f.clt >= 102 && seen102 < 0) seen102 = q.learner.observations;
+            if (f.clt >= 103 && atPause < 0) {
+                atPause = q.writes;
+                seenPause = q.learner.observations;
             }
             stop |= x != null && x.contains("desligue o motor");
         }
-        check("água a 100 °C congela a VE", at100 >= 0 && q.writes == at100 && !q.hold.isEmpty(), q.hold);
-        check("água a 100 °C também para de aprender", q.learner.observations == seen100, q.learner.observations - seen100);
-        check("água a 103 °C manda parar", stop, q.maxClt);
+        check("água a 103 °C congela a VE (default v2.4.0)", atPause >= 0 && q.writes == atPause && !q.hold.isEmpty(), q.hold);
+        check("água a 103 °C também para de aprender", q.learner.observations == seenPause, q.learner.observations - seenPause);
+        check("água a 106 °C manda parar", stop, q.maxClt);
         // A dead wideband, or channels in an unexpected scale, must never look like a lean engine.
         s = sim(4);
         q = new Tuner(s);
@@ -1084,13 +1085,15 @@ public final class EngineTest {
             }
         }
 
-        // 13. v2.1: Coach explicit pause/disarm banners AND never mask safety holds behind orientation
+        // 13. v2.1/v2.4.0: Coach explicit pause/disarm banners AND never mask safety holds behind orientation
         Session.View vHot = new Session.View();
         vHot.kind = Session.Kind.LIVE;
         vHot.connected = true;
         vHot.frame = steady(tf, 10, 2000, 46, 1.0);
-        vHot.frame.clt = 101;
+        vHot.frame.clt = 104;
         Coach cHot = Coach.of(vHot, 3);
+        vHot.frame.clt = 106;
+        Coach cCrit = Coach.of(vHot, 3);
         vHot.frame.clt = 88;
         vHot.verified = true;
         vHot.proven = false;
@@ -1099,21 +1102,26 @@ public final class EngineTest {
         vHot.hold = "Conferindo a tabela: varie um pouco o giro";
         Coach cProv = Coach.of(vHot, 3);
         // P1 regression: verified && !proven MUST NOT mask overheat hysteresis or sensor/O2 faults!
-        vHot.frame.clt = 99;
-        vHot.hold = "Água a 99 °C: aprendizado em pausa";
+        vHot.settings = new Settings(98, 102, 75, true, 1);
+        vHot.frame.clt = 96;
+        vHot.thermalPaused = true;
+        vHot.hold = "Água a 96 °C: aprendizado em pausa (libera < 95 °C)";
         Coach cHyst = Coach.of(vHot, 3);
+        vHot.thermalPaused = false;
+        vHot.settings = new Settings();
         vHot.frame.clt = 88;
         vHot.hold = "Falha de sensor na ECU";
         Coach cSens = Coach.of(vHot, 3);
         vHot.hold = "Sonda presa no limite pobre";
         Coach cPin = Coach.of(vHot, 3);
-        check("v2.1: Coach exibe banners claros e nunca mascara falhas durante conferência",
-                cHot.head.contains("PAUSADO") && cHot.head.contains("101")
+        check("v2.1/v2.4.0: Coach exibe banners claros (103/106/histerese) e nunca mascara falhas durante conferência",
+                cHot.head.contains("PAUSADO") && cHot.head.contains("104")
+                        && cCrit.head.contains("crítica") && cCrit.head.contains("106")
                         && cProv.head.contains("4/10")
-                        && cHyst.head.contains("99 °C") && !cHyst.head.contains("Conferindo")
+                        && cHyst.head.contains("96 °C") && !cHyst.head.contains("Conferindo")
                         && cSens.head.contains("DESARMADO") && !cSens.head.contains("Conferindo")
                         && cPin.head.contains("DESARMADO") && cPin.head.contains("1,10") && cPin.sub.contains("8,6–17,3"),
-                cHot.head + " | " + cProv.head + " | " + cHyst.head + " | " + cSens.head + " | " + cPin.head);
+                cHot.head + " | " + cCrit.head + " | " + cProv.head + " | " + cHyst.head + " | " + cSens.head + " | " + cPin.head);
 
         // 14. v2.2: Region focus filters Guide.next() and Tuner.write() while keeping Learner active and high-load lean protection ON
         Simulator sReg = sim(19);
@@ -1184,8 +1192,204 @@ public final class EngineTest {
                 cStgB.head + " | " + cHiStreet.head + " | " + cClosed.head);
     }
 
+    private static void v24Tests() throws Exception {
+        // 1. Settings clamping & defaults
+        Settings def = new Settings();
+        check("v2.4 Settings defaults (103/106/100/75/autoRearm/15fps)",
+                def.pauseTemp == 103 && def.criticalTemp == 106 && def.releaseTemp() == 100
+                        && def.minClt == 75 && def.autoRearmGap && def.fluency == 1 && def.targetFps() == 15,
+                def.summary());
+        Settings clampedLo = new Settings(90, 95, 40, false, -3);
+        Settings clampedHi = new Settings(104, 120, 99, true, 9);
+        check("v2.4 Settings clamping (pause 98..104, crit pause+2..106, release pause-3)",
+                clampedLo.pauseTemp == 98 && clampedLo.criticalTemp == 100 && clampedLo.releaseTemp() == 95
+                        && clampedLo.minClt == 60 && clampedLo.fluency == 0 && clampedLo.targetFps() == 8
+                        && clampedHi.pauseTemp == 104 && clampedHi.criticalTemp == 106 && clampedHi.releaseTemp() == 101
+                        && clampedHi.minClt == 85 && clampedHi.fluency == 2 && clampedHi.targetFps() == 30,
+                clampedLo.summary() + " | " + clampedHi.summary());
+
+        // 2. Burn queue/reject while driving, idle 2s execution, burnPending confirmation, never auto-burn
+        Simulator s = sim(21);
+        Tuner q = new Tuner(s);
+        double t = 0;
+        for (int i = 0; i < 30; i++) {
+            t = i * 0.1;
+            Frame f = steady(q, i, 2200, 46, 1.0);
+            f.t = t; f.tps = 15; f.volt = 13.8; f.burnPendingKnown = true; f.burnPending = false;
+            q.offer(f);
+        }
+        check("v2.4 nunca faz Burn automático", s.burns == 0, s.burns);
+        q.requestBurn(t);
+        check("v2.4 Burn andando entra na fila sem executar", q.burnState == Tuner.BurnState.QUEUED && s.burns == 0, q.burnState + "/" + s.burns);
+        // Cancel queued burn
+        q.cancelBurn(t + 0.1, "cancelado");
+        check("v2.4 cancelamento de fila de Burn", q.burnState == Tuner.BurnState.IDLE && s.burns == 0, q.burnState);
+        // Expire queued burn after 10 min (600 s)
+        q.requestBurn(t + 0.2);
+        Frame fExp = steady(q, 99, 2200, 46, 1.0);
+        fExp.t = t + 601.0; fExp.tps = 15; fExp.volt = 13.8; fExp.secl = (int) Math.floor(fExp.t) % 256;
+        q.offer(fExp);
+        check("v2.4 fila de Burn expira em 10 min", q.burnState == Tuner.BurnState.IDLE && s.burns == 0, q.burnState);
+
+        // Queue while driving, drop to low voltage (<10.8V), then idle >= 2s with >=10.8V -> burns & confirms via burnPending
+        q = new Tuner(sim(22));
+        Simulator sb = (Simulator) q.ecu;
+        sb.publishBurnPending = true;
+        int idx = 0;
+        for (; idx < 25; idx++) {
+            Frame f = steady(q, idx, 2200, 46, 1.0);
+            f.t = idx * 0.1; f.tps = 15; f.volt = 13.8; f.burnPendingKnown = true; f.burnPending = false;
+            q.offer(f);
+        }
+        // Edit 1 cell so acceptAfterBurn rebase is observable
+        double[][] edited = Grid.copy(q.current.v);
+        edited[5][5] += 2;
+        q.ecu.setTable("veTable", edited);
+        q.current = q.read();
+        q.requestBurn(idx * 0.1);
+        // Low voltage at idle must NOT fire burn
+        for (int k = 0; k < 30; k++, idx++) {
+            Frame f = steady(q, idx, 900, 36, 1.0);
+            f.t = idx * 0.1; f.tps = 0.5; f.volt = 10.4; f.burnPendingKnown = true; f.burnPending = false;
+            q.offer(f);
+        }
+        boolean blockedLowV = sb.burns == 0 && q.burnState == Tuner.BurnState.QUEUED;
+        // Now good voltage idle < 2s must NOT fire yet, >= 2s MUST fire!
+        for (int k = 0; k < 15; k++, idx++) {
+            Frame f = steady(q, idx, 900, 36, 1.0);
+            f.t = idx * 0.1; f.tps = 0.5; f.volt = 12.6; f.burnPendingKnown = true; f.burnPending = false;
+            q.offer(f);
+        }
+        boolean blockedShortIdle = sb.burns == 0 && q.burnState == Tuner.BurnState.QUEUED;
+        for (int k = 0; k < 10; k++, idx++) {
+            Frame f = steady(q, idx, 900, 36, 1.0);
+            f.t = idx * 0.1; f.tps = 0.5; f.volt = 12.6; f.burnPendingKnown = true; f.burnPending = false;
+            q.offer(f);
+        }
+        boolean firedAt2s = sb.burns == 1 && q.burnState == Tuner.BurnState.SENT;
+        // Toggle burnPending 1 -> 0 -> confirmed "Gravado" + base accepted
+        Frame fp1 = steady(q, idx++, 900, 36, 1.0);
+        fp1.t = idx * 0.1; fp1.tps = 0.5; fp1.volt = 12.6; fp1.burnPendingKnown = true; fp1.burnPending = true;
+        q.offer(fp1);
+        Frame fp0 = steady(q, idx++, 900, 36, 1.0);
+        fp0.t = idx * 0.1; fp0.tps = 0.5; fp0.volt = 12.6; fp0.burnPendingKnown = true; fp0.burnPending = false;
+        q.offer(fp0);
+        check("v2.4 Burn bloqueia <10.8V e <2s lenta; executa >=2s; confirma burnPending -> Gravado",
+                blockedLowV && blockedShortIdle && firedAt2s && q.burnState == Tuner.BurnState.CONFIRMED
+                        && "Gravado".equals(q.burnMessage) && q.base.same(q.current.v),
+                "lowV=" + blockedLowV + " short=" + blockedShortIdle + " fired=" + firedAt2s + " state=" + q.burnState + " msg=" + q.burnMessage);
+
+        // Fallback when burnPending channel is unavailable
+        Simulator sNoBp = sim(23);
+        sNoBp.publishBurnPending = false;
+        Tuner qNoBp = new Tuner(sNoBp);
+        for (int k = 0; k < 30; k++) {
+            Frame f = steady(qNoBp, k, 900, 36, 1.0);
+            f.t = k * 0.1; f.tps = 0.5; f.volt = 12.8; f.burnPendingKnown = false;
+            qNoBp.offer(f);
+        }
+        qNoBp.requestBurn(3.0);
+        check("v2.4 Burn sem canal burnPending -> 'Burn enviado, sem confirmação'",
+                sNoBp.burns == 1 && qNoBp.burnState == Tuner.BurnState.UNCONFIRMED
+                        && "Burn enviado, sem confirmação".equals(qNoBp.burnMessage),
+                qNoBp.burnState + " / " + qNoBp.burnMessage);
+
+        // 3. Gap > 1.5s WITHOUT reboot: auto re-arms after re-verify + logs [DROP]/[RECONNECT]
+        Simulator sGap = sim(24);
+        Tuner qGap = new Tuner(sGap);
+        java.util.ArrayList<String> connLog = new java.util.ArrayList<>();
+        qGap.logSink = connLog::add;
+        int gi = 0;
+        for (; gi < 20; gi++) {
+            Frame f = steady(qGap, gi, 2200, 46, 1.0);
+            f.t = gi * 0.1; f.secl = 10 + Math.floor(f.t); f.volt = 13.7;
+            qGap.offer(f);
+        }
+        qGap.arm(qGap.last.t);
+        Frame fDrop = steady(qGap, gi++, 2200, 46, 1.0);
+        fDrop.t = 4.5; fDrop.secl = 14; fDrop.volt = 13.7;
+        qGap.offer(fDrop);
+        boolean disarmedAtGap = !qGap.armed && qGap.rearmAfterGapPending;
+        for (int k = 0; k < 30; k++, gi++) {
+            Frame f = steady(qGap, gi, 2200, 46, 1.0);
+            f.t = 4.6 + k * 0.1; f.secl = 14 + Math.floor(k * 0.1); f.volt = 13.7;
+            qGap.offer(f);
+        }
+        boolean hasDrop = connLog.stream().anyMatch(l -> l.contains("[DROP]") && l.contains("wall=") && l.contains("gap=") && l.contains("secL=") && l.contains("reboot=false") && l.contains("rpm=") && l.contains("V=") && l.contains("sinceWrite="));
+        boolean hasReconn = connLog.stream().anyMatch(l -> l.contains("[RECONNECT]") && l.contains("reboot=false") && l.contains("secL=11->14"));
+        check("v2.4 gap >1.5s sem reboot: auto re-arm e log [DROP]/[RECONNECT] completo",
+                disarmedAtGap && qGap.armed && hasDrop && hasReconn,
+                "disarmed=" + disarmedAtGap + " rearmed=" + qGap.armed + " drop=" + hasDrop + " reconn=" + hasReconn);
+
+        // 4. Reboot NEVER auto re-arms even with autoRearmGap=true
+        connLog.clear();
+        Frame fReb = steady(qGap, gi++, 2200, 46, 1.0);
+        fReb.t = 8.0; fReb.secl = 0; fReb.volt = 13.5;
+        qGap.offer(fReb);
+        boolean blockedAfterReb = !qGap.armed && !qGap.rearmAfterGapPending && qGap.reboots == 1;
+        for (int k = 0; k < 30; k++, gi++) {
+            Frame f = steady(qGap, gi, 2200, 46, 1.0);
+            f.t = 8.1 + k * 0.1; f.secl = Math.floor(k * 0.1); f.volt = 13.6;
+            qGap.offer(f);
+        }
+        boolean hasRebLog = connLog.stream().anyMatch(l -> l.contains("[RECONNECT]") && l.contains("reboot=true"));
+        check("v2.4 reboot NUNCA auto re-arma e loga reboot=true",
+                blockedAfterReb && !qGap.armed && hasRebLog,
+                "blocked=" + blockedAfterReb + " armed=" + qGap.armed + " log=" + hasRebLog);
+
+        // 5. Configurable thermal thresholds (pauseTemp=98 -> learns at 97, pauses at 98, stays paused at 95, releases at 94)
+        Tuner qTh = new Tuner(sim(25));
+        qTh.applySettings(new Settings(98, 102, 70, true, 1));
+        int o97 = 0;
+        for (int k = 0; k < 25; k++) {
+            Frame f = steady(qTh, k, 2200, 46, 1.0);
+            f.t = k * 0.1; f.clt = 97;
+            qTh.offer(f);
+        }
+        o97 = qTh.learner.observations;
+        Frame f98 = steady(qTh, 25, 2200, 46, 1.0); f98.t = 2.5; f98.clt = 98; qTh.offer(f98);
+        boolean paused98 = qTh.thermalPaused && qTh.hold.contains("98");
+        Frame f95 = steady(qTh, 26, 2200, 46, 1.0); f95.t = 2.6; f95.clt = 95; qTh.offer(f95);
+        boolean stayed95 = qTh.thermalPaused;
+        Frame f94 = steady(qTh, 27, 2200, 46, 1.0); f94.t = 2.7; f94.clt = 94; qTh.offer(f94);
+        boolean released94 = !qTh.thermalPaused;
+        check("v2.4 temperatura configurável (pausa 98, segura 95, libera <95)",
+                o97 > 0 && paused98 && stayed95 && released94,
+                "o97=" + o97 + " p98=" + paused98 + " s95=" + stayed95 + " r94=" + released94);
+
+        // 6. StateStore VE backup atomic save/load/diff + CRC rejection
+        java.nio.file.Path tmpDir = java.nio.file.Files.createTempDirectory("m52_ve_bak_");
+        try {
+            ConfigFingerprint fp = ConfigFingerprint.of(qTh.ecu);
+            java.nio.file.Path vePath = tmpDir.resolve("ve_good_" + fp.shortId() + ".bin");
+            java.nio.file.Path stPath = tmpDir.resolve("state_" + fp.shortId() + ".bin");
+            StateStore ss = new StateStore(stPath);
+            double[][] modified = Grid.copy(qTh.current.v);
+            modified[3][4] += 5;
+            modified[6][7] -= 3;
+            Grid good = qTh.current.with(modified);
+            ss.saveVeNow(good, fp);
+            ss.close();
+            Grid loaded = StateStore.loadVe(vePath, fp);
+            int diff = StateStore.diffCells(loaded, qTh.current);
+            // Corrupt last byte -> must reject via CRC
+            byte[] raw = java.nio.file.Files.readAllBytes(vePath);
+            raw[raw.length - 1] ^= 0x55;
+            java.nio.file.Files.write(vePath, raw);
+            Grid bad = StateStore.loadVe(vePath, fp);
+            check("v2.4 backup atômico VE (save/load/diff=2/CRC rejeita)",
+                    loaded != null && diff == 2 && bad == null,
+                    "diff=" + diff + " corrupt=" + (bad != null));
+        } finally {
+            try (java.util.stream.Stream<java.nio.file.Path> walk = java.nio.file.Files.walk(tmpDir)) {
+                walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+            }
+        }
+    }
+
     public static void main(String[] a) throws Exception {
         v2Invariants();
+        v24Tests();
         filters();
         holds();
         deadSensor();

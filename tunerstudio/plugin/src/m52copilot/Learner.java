@@ -44,6 +44,10 @@ final class Learner {
     boolean learning;
     int observations;
     double warm;                    // seconds after a start in which the sensor is not trusted
+    int minClt = Settings.DEFAULT_MIN_CLT;
+    int pauseTemp = Settings.DEFAULT_PAUSE;
+    int releaseTemp = Settings.DEFAULT_PAUSE - Settings.RELEASE_OFFSET;
+    private boolean cltPaused;
 
     private final ArrayDeque<Frame> history = new ArrayDeque<>();
     private Frame last;
@@ -299,14 +303,25 @@ final class Learner {
                 && ev.ego >= 50.0 && ev.ego <= 150.0;
     }
 
+    void applySettings(Settings s) {
+        if (s == null) return;
+        s.normalize();
+        minClt = s.minClt;
+        pauseTemp = s.pauseTemp;
+        releaseTemp = s.releaseTemp();
+        if (last != null && cltPaused && last.clt < releaseTemp) cltPaused = false;
+    }
+
     private String refuse(Frame f, double dutyLimit) {
         if (!f.running()) return "Motor parado";
         if (!f.sync) return "Sem sincronismo";
         if (f.tpsFault()) return "Falha de TPS ativa";
         if (f.baroFault()) return "Falha de Baro ativa";
         if (f.wboFault()) return "Falha da sonda wideband";
-        if (f.clt < 75) return "Motor frio: " + Math.round(f.clt) + " °C";
-        if (f.clt >= 100) return "Água a " + Math.round(f.clt) + " °C";
+        if (f.clt < minClt) return "Motor frio: " + Math.round(f.clt) + " °C";
+        if (f.clt >= pauseTemp) cltPaused = true;
+        else if (cltPaused && f.clt < releaseTemp) cltPaused = false;
+        if (cltPaused) return "Água a " + Math.round(f.clt) + " °C (libera < " + releaseTemp + " °C)";
         if (f.ase()) return "Enriquecimento pós-partida";
         if (f.t - started < warm) return "Sonda aquecendo após a partida";
         if (f.wue > 101) return "Enriquecimento de aquecimento";

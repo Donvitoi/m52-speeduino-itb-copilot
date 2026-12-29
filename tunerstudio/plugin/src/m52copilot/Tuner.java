@@ -9,7 +9,8 @@ import java.util.function.Consumer;
 /**
  * Live session controller: verifies that the table on screen is the one the ECU runs, learns via Bierman UDU^T,
  * enforces firmware capability / wideband / thermal / fault guards, and (only when armed) writes small bounded steps
- * to RAM through TunerStudio. It never burns.
+ * to RAM through TunerStudio. Burn only runs on explicit operator click ({@link #requestBurn(double)}), gated by
+ * online + verified + battery &gt;= 10.8 V + idle/parked for 2 s continuous.
  */
 final class Tuner {
     static final double AUTHORITY = .08;        // project rule: +-8 % of VE per accepted base
@@ -18,9 +19,17 @@ final class Tuner {
     static final double STUCK_LIMIT_S = 4.0;
     static final double PINNED_CRUISE_S = 15.0;
     static final double PINNED_LOAD_S = 8.0;
+    static final double BURN_MIN_VOLT = 10.8;
+    static final double BURN_IDLE_RPM = 1200.0;
+    static final double BURN_IDLE_TPS = 2.0;
+    static final double BURN_IDLE_HOLD_S = 2.0;
+    static final double BURN_QUEUE_EXPIRE_S = 600.0;
+    static final double BURN_CONFIRM_TIMEOUT_S = 5.0;
     static final Locale BR = new Locale("pt", "BR");
 
     enum Level { INFO, WARN, STOP }
+
+    enum BurnState { IDLE, QUEUED, SENT, CONFIRMED, UNCONFIRMED }
 
     static final class Event {
         final double t;
@@ -52,6 +61,18 @@ final class Tuner {
     final List<Event> events = new ArrayList<>();
     int[] changed;                              // times each cell was written in this session
     Consumer<String> logSink = s -> { };
+    Runnable onGoodVeSaved = () -> { };
+    java.util.function.LongSupplier monoClock = System::nanoTime;
+    final Settings settings = new Settings();
+    Grid lastGoodVe;
+    int restoreDiffCount;
+    BurnState burnState = BurnState.IDLE;
+    String burnMessage = "";
+    int burnsSent;
+    boolean thermalPaused, rearmAfterGapPending, liveDropLogged;
+    private double burnQueuedAt = -1, burnSentAt = -1, burnIdleSince = -1, burnStatusUntil = -1;
+    private long burnQueuedMonoNs;
+    private boolean burnSawPending;
 
     int proveHave() { return Math.min(doubt.size(), ecu.points()); }
 
@@ -59,6 +80,7 @@ final class Tuner {
 
     private final ArrayDeque<Boolean> match = new ArrayDeque<>();
     private double lastWrite = -99, holdUntil = -99, leanSince = -1, lastCheck = -99, foreignAt = -99;
+    private boolean wroteOnce;
     private double settle = -99, writePendingUntil = -99;
     private boolean hot, leanSaid;
     boolean proven;                             // VE1 showed that tables are read the right way round, and no other way fits
@@ -87,6 +109,7 @@ final class Tuner {
         base = now;
         current = now;
         learner = new Learner(now, stoich, itb, caps.railLambda());
+        learner.applySettings(settings);
         learner.warm = warm;
         changed = new int[now.size()];
         prePinnedSnap = null;
@@ -169,6 +192,37 @@ final class Tuner {
 
     boolean live() { return armed && hold.isEmpty(); }
 
+    void applySettings(Settings next) {
+        if (next == null) return;
+        settings.copyFrom(next);
+        learner.applySettings(settings);
+        if (last != null) {
+            if (last.clt >= settings.criticalTemp) {
+                hot = true;
+                thermalPaused = true;
+            } else if (last.clt >= settings.pauseTemp) {
+                thermalPaused = true;
+            } else if (last.clt < settings.releaseTemp()) {
+                hot = false;
+                thermalPaused = false;
+            }
+        }
+        logSink.accept(String.format(Locale.US, "[SETTINGS] %s", settings.summary()));
+    }
+
+    private String fmtConn(String tag, double gapS, double secBefore, double secAfter, boolean rebooted, double rpm, double volt, double tNow) {
+        String sinceW = !wroteOnce ? "never" : String.format(Locale.US, "%.1fs", Math.max(0.0, tNow - lastWrite));
+        return String.format(Locale.US, "[%s] wall=%s gap=%.2fs secL=%d->%d reboot=%s rpm=%d V=%.1f sinceWrite=%s",
+                tag, java.time.Instant.now().toString(), Math.max(0.0, gapS),
+                Math.round(secBefore), Math.round(secAfter), rebooted, Math.round(rpm), volt, sinceW);
+    }
+
+    void logDrop(double gapS, double secBefore, double rpm, double volt, double tNow) {
+        if (liveDropLogged) return;
+        liveDropLogged = true;
+        logSink.accept(fmtConn("DROP", gapS, secBefore, secBefore, false, rpm, volt, tNow));
+    }
+
     /** Processes one record; returns an event text that deserves the operator's ear, or null. */
     String offer(Frame f) {
         if (f == null || !f.finiteCore()) {
@@ -177,6 +231,15 @@ final class Tuner {
         }
         String say = guard(f);
         verify(f);
+        updateBurn(f);
+        if (rearmAfterGapPending && !armed && verified && hold.isEmpty() && settings.autoRearmGap && !f.anySensorFault()) {
+            rearmAfterGapPending = false;
+            armed = true;
+            foreign = 0;
+            prePinnedSnap = null;
+            event(f.t, Level.INFO, "Acerto religado automaticamente após queda sem reinício da ECU.");
+            if (say == null) say = "Reconectado. Acerto religado.";
+        }
         maxClt = Math.max(maxClt, f.clt);
         boolean used = learner.offer(f, dutyLimit);
         double rail = caps.railLambda();
@@ -206,8 +269,11 @@ final class Tuner {
         String say = null, h = "";
         double rail = caps.railLambda();
         if (last != null) {
-            if (f.secl < last.secl - 1 && !(last.secl >= 250 && f.secl <= 6)) {
+            double gapS = f.t - last.t;
+            boolean rebooted = f.secl < last.secl - 1 && !(last.secl >= 250 && f.secl <= 6);
+            if (rebooted) {
                 reboots++;
+                rearmAfterGapPending = false;
                 verified = false;
                 match.clear();
                 settle = f.t + 1;
@@ -215,22 +281,31 @@ final class Tuner {
                 boolean was = armed;
                 armed = false;
                 prePinnedSnap = null;
+                logDrop(gapS, last.secl, last.rpm, last.volt, f.t);
+                logSink.accept(fmtConn("RECONNECT", gapS, last.secl, f.secl, true, f.rpm, f.volt, f.t));
+                liveDropLogged = false;
+                refreshRestoreOffer();
                 event(f.t, Level.STOP, "A ECU reiniciou" + (last.running() ? " com o motor a " + Math.round(last.rpm) + " RPM" : "") + ". O que não estava gravado em Burn se perdeu na ECU.");
                 say = was ? "A central reiniciou. Acerto desligado." : "A central reiniciou.";
+            } else if (gapS > 1.5 || liveDropLogged) {
+                logDrop(gapS, last.secl, last.rpm, last.volt, f.t);
+                logSink.accept(fmtConn("RECONNECT", gapS, last.secl, f.secl, false, f.rpm, f.volt, f.t));
+                liveDropLogged = false;
+                holdUntil = Math.max(holdUntil, f.t + 1.0);
+                segmentBreak(f.t);
+                recheck(f.t, 1.0);
+                if (armed) {
+                    boolean willRearm = settings.autoRearmGap;
+                    disarm(f.t, "Queda de comunicação (> 1,5 s): acerto desligado por segurança." + (willRearm ? " Religo ao reconferir a tabela." : ""));
+                    rearmAfterGapPending = willRearm;
+                    if (say == null) say = "Conexão interrompida. Acerto desligado.";
+                }
             }
             if (f.syncLoss != last.syncLoss && f.syncLoss != 0) {
                 syncLosses++;
                 holdUntil = Math.max(holdUntil, f.t + 3);
                 learner.discardChunk();
                 if (last.running() && f.running()) event(f.t, Level.WARN, "Perda de sincronismo a " + Math.round(f.rpm) + " RPM (contador em " + Math.round(f.syncLoss) + ").");
-            }
-            if (f.t - last.t > 1.5) {
-                holdUntil = Math.max(holdUntil, f.t + 1.0);
-                segmentBreak(f.t);
-                if (armed) {
-                    disarm(f.t, "Queda de comunicação (> 1,5 s): acerto desligado por segurança.");
-                    if (say == null) say = "Conexão interrompida. Acerto desligado.";
-                }
             }
         }
         // Immediate disarm on firmware hardware fault bits (TPS_FAULT / BARO_FAULT / WBO_FAULT)
@@ -244,13 +319,19 @@ final class Tuner {
                 event(f.t, Level.WARN, "Falha de sensor ativa na ECU (" + faultName + ").");
             }
         }
-        if (f.clt >= 103) {
+        if (f.clt >= settings.criticalTemp) {
             if (!hot) {
-                event(f.t, Level.STOP, "Água a " + Math.round(f.clt) + " °C. Alivie carga, aquecedor no máx., pare em local seguro; se não cair na lenta em 10–20 s, desligue o motor (jamais desligue a chave andando).");
+                event(f.t, Level.STOP, "Água a " + Math.round(f.clt) + " °C (crítica ≥ " + settings.criticalTemp + " °C). Alivie carga, aquecedor no máx., pare em local seguro; se não cair na lenta em 10–20 s, desligue o motor (jamais desligue a chave andando).");
                 say = "Temperatura crítica. Alivie carga, pare em local seguro e desligue o motor.";
             }
             hot = true;
-        } else if (hot && f.clt < 98) hot = false;
+            thermalPaused = true;
+        } else if (f.clt >= settings.pauseTemp) {
+            thermalPaused = true;
+        } else if ((hot || thermalPaused) && f.clt < settings.releaseTemp()) {
+            hot = false;
+            thermalPaused = false;
+        }
 
         double lambda = f.afr / stoich, goal = f.target / stoich;
         double dt = last == null ? 0 : Math.max(0, Math.min(.2, f.t - last.t));
@@ -321,7 +402,7 @@ final class Tuner {
 
         if (!f.running()) h = "Motor parado";
         else if (f.anySensorFault()) h = "Falha de sensor na ECU";
-        else if (hot || f.clt >= 100) h = "Água a " + Math.round(f.clt) + " °C: aprendizado em pausa";
+        else if (hot || thermalPaused || f.clt >= settings.pauseTemp) h = "Água a " + Math.round(f.clt) + " °C: aprendizado em pausa (libera < " + settings.releaseTemp() + " °C)";
         else if (f.volt < 11.5 || f.volt > 15.8) h = String.format(BR, "Tensão em %.1f V", f.volt);
         else if (!f.sync) h = "Sem sincronismo";
         else if (stuck >= STUCK_LIMIT_S) h = "Sonda parada: a leitura não varia";
@@ -436,9 +517,161 @@ final class Tuner {
 
     void disarm(double t, String why) {
         armed = false;
+        rearmAfterGapPending = false;
         prePinnedSnap = null;
         ecu.cancelPending();
         event(t, Level.WARN, why);
+    }
+
+    /** True while frame conditions allow a Burn command (once held for 2 s continuous). */
+    private static boolean burnSafeFrame(Frame f) {
+        return f != null && f.volt >= BURN_MIN_VOLT
+                && (!f.running() || (f.rpm < BURN_IDLE_RPM && f.tps < BURN_IDLE_TPS));
+    }
+
+    boolean readyToBurnNow(Frame f) {
+        return ecu.canBurn() && ecu.online() && verified && burnSafeFrame(f)
+                && burnIdleSince >= 0 && f.t - burnIdleSince >= BURN_IDLE_HOLD_S;
+    }
+
+    /** Explicit operator-triggered Burn request. Executes now if safe; otherwise queues until idle 2 s (10 min TTL). */
+    void requestBurn(double t) {
+        if (!ecu.canBurn()) throw new IllegalStateException("Burn indisponível nesta fonte.");
+        if (!verified) throw new IllegalStateException("Tabela ainda não conferida com a ECU.");
+        if (burnState == BurnState.SENT) return;
+        burnState = BurnState.QUEUED;
+        burnQueuedAt = t;
+        burnQueuedMonoNs = monoClock.getAsLong();
+        burnMessage = "Burn na fila: aguardando lenta estável (< 1.200 RPM, < 2% TPS) por 2 s.";
+        if (readyToBurnNow(last)) {
+            executeBurn(t);
+        } else {
+            event(t, Level.INFO, "Burn na fila: será gravado após 2 s parado ou em lenta (expira em 10 min; ESPAÇO cancela).");
+        }
+    }
+
+    void cancelBurn(double t, String why) {
+        if (burnState != BurnState.QUEUED) return;
+        burnState = BurnState.IDLE;
+        burnMessage = "";
+        event(t, Level.INFO, why);
+    }
+
+    void checkBurnQueueWall(double t) {
+        if (burnState != BurnState.QUEUED) return;
+        if (monoClock.getAsLong() - burnQueuedMonoNs >= (long) (BURN_QUEUE_EXPIRE_S * 1e9)) {
+            cancelBurn(t, "Fila de Burn expirada após 10 min sem lenta estável.");
+        }
+    }
+
+    private void executeBurn(double t) {
+        if (!readyToBurnNow(last)) return;
+        try {
+            ecu.burn();
+        } catch (Exception e) {
+            burnState = BurnState.IDLE;
+            burnMessage = "";
+            event(t, Level.WARN, "Falha ao enviar Burn: " + e.getMessage());
+            return;
+        }
+        burnsSent++;
+        burnSentAt = t;
+        burnSawPending = false;
+        burnState = BurnState.SENT;
+        burnMessage = "Burn enviado… aguardando confirmação.";
+        boolean trackPending = ecu.hasBurnPending() || (last != null && last.burnPendingKnown);
+        if (!trackPending) {
+            acceptAfterBurn(t, false);
+        } else {
+            event(t, Level.INFO, "Burn enviado para a ECU; aguardando confirmação (burnPending)…");
+        }
+    }
+
+    private void updateBurn(Frame f) {
+        if (burnSafeFrame(f)) {
+            if (burnIdleSince < 0) burnIdleSince = f.t;
+        } else {
+            burnIdleSince = -1;
+        }
+        if ((burnState == BurnState.CONFIRMED || burnState == BurnState.UNCONFIRMED) && f.t >= burnStatusUntil) {
+            burnState = BurnState.IDLE;
+            burnMessage = "";
+        }
+        if (burnState == BurnState.QUEUED) {
+            boolean frameExpired = burnQueuedAt >= 0 && f.t - burnQueuedAt >= BURN_QUEUE_EXPIRE_S;
+            boolean wallExpired = monoClock.getAsLong() - burnQueuedMonoNs >= (long) (BURN_QUEUE_EXPIRE_S * 1e9);
+            if (frameExpired || wallExpired) {
+                cancelBurn(f.t, "Fila de Burn expirada após 10 min sem lenta estável.");
+            } else if (readyToBurnNow(f)) {
+                executeBurn(f.t);
+            }
+        } else if (burnState == BurnState.SENT) {
+            if (f.burnPending) {
+                burnSawPending = true;
+            } else if (burnSawPending || (f.burnPendingKnown && f.t - burnSentAt >= 1.0)) {
+                acceptAfterBurn(f.t, true);
+            } else if (f.t - burnSentAt >= BURN_CONFIRM_TIMEOUT_S) {
+                acceptAfterBurn(f.t, false);
+            }
+        }
+    }
+
+    private void acceptAfterBurn(double t, boolean confirmed) {
+        burnState = confirmed ? BurnState.CONFIRMED : BurnState.UNCONFIRMED;
+        burnMessage = confirmed ? "Gravado" : "Burn enviado, sem confirmação";
+        burnStatusUntil = t + 8.0;
+        learner.rebase(current);
+        base = current;
+        prePinnedSnap = null;
+        lastGoodVe = current;
+        restoreDiffCount = 0;
+        onGoodVeSaved.run();
+        event(t, Level.INFO, burnMessage + " — nova base em RAM aceita.");
+    }
+
+    /** Offers a previously persisted good VE backup; surfaces 1-click restore iff axes match and cells differ. */
+    void offerSavedVe(Grid saved) {
+        if (saved == null || !saved.sameAxes(current)) {
+            restoreDiffCount = 0;
+            return;
+        }
+        lastGoodVe = saved;
+        int diff = StateStore.diffCells(saved, current);
+        restoreDiffCount = diff > 0 ? diff : 0;
+    }
+
+    private void refreshRestoreOffer() {
+        try {
+            Grid ecuNow = read();
+            if (lastGoodVe != null && ecuNow.sameAxes(lastGoodVe)) {
+                int diff = StateStore.diffCells(lastGoodVe, ecuNow);
+                restoreDiffCount = diff > 0 ? diff : 0;
+            } else {
+                restoreDiffCount = 0;
+            }
+        } catch (Exception ignored) {
+            restoreDiffCount = 0;
+        }
+    }
+
+    /** One-click restore of {@link #lastGoodVe} to ECU RAM with orientation-aware write and readback check. */
+    void restoreSavedVe(double t) throws Exception {
+        if (lastGoodVe == null) throw new IllegalStateException("Nenhuma VE salva para restaurar.");
+        Grid ecuNow = read();
+        if (!ecuNow.sameAxes(lastGoodVe)) throw new IllegalStateException("Os eixos do mapa atual não batem com a VE salva.");
+        int n = StateStore.diffCells(lastGoodVe, ecuNow);
+        if (n <= 0) {
+            restoreDiffCount = 0;
+            return;
+        }
+        Grid back = store(lastGoodVe.v);
+        current = back;
+        learner.rebase(back);
+        lastGoodVe = back;
+        restoreDiffCount = 0;
+        recheck(t, 1.0);
+        onGoodVeSaved.run();
+        event(t, Level.INFO, "VE restaurada (" + n + " células) com leitura de volta conferida.");
     }
 
     static String regionLabel(int rf) {
@@ -512,7 +745,11 @@ final class Tuner {
         }
         current = back;
         lastWrite = t;
+        wroteOnce = true;
         writes++;
+        lastGoodVe = back;
+        restoreDiffCount = 0;
+        onGoodVeSaved.run();
         logSink.accept(String.format(Locale.US, "[WRITE] t=%.1fs #%d cells=%d [%s]", t, writes, n, diff));
         // Decouple writePending from verified: do not clear verified=false here so learning stays active.
         match.clear();
@@ -542,12 +779,15 @@ final class Tuner {
         event(t, Level.INFO, "VE restaurada para o início da sessão.");
     }
 
-    /** Operator, parked, accepts the current map; the next +-8 % start from here. Still only RAM: Burn stays a TunerStudio action. */
+    /** Re-baselines learning to {@code current} (called after confirmed Burn, or directly in multi-base unit tests). */
     void accept(double t) {
         learner.rebase(current);
         base = current;
         prePinnedSnap = null;
-        event(t, Level.INFO, "Mapa aceito como nova base. Faça Burn no TunerStudio, parado, se quiser guardar.");
+        lastGoodVe = current;
+        restoreDiffCount = 0;
+        onGoodVeSaved.run();
+        event(t, Level.INFO, "Mapa aceito como nova base em RAM.");
     }
 
     /** Cell that the corrections left standing out most from its neighbours, at least 6 % and more than before; -1 when the surface is as even as it was. */

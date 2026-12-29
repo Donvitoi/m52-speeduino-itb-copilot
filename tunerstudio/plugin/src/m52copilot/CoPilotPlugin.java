@@ -6,7 +6,7 @@ import javax.swing.JComponent;
 
 /** Entry point TunerStudio loads. Tools → M52 Co-Pilot. */
 public final class CoPilotPlugin implements ApplicationPlugin {
-    static final String VERSION = "2.3.1";
+    static final String VERSION = "2.4.0";
     private Cockpit screen;
     private TsEcu ecu;
     private Session live;
@@ -17,7 +17,7 @@ public final class CoPilotPlugin implements ApplicationPlugin {
 
     @Override public String getDisplayName() { return "M52 Co-Pilot"; }
 
-    @Override public String getDescription() { return "Acerto ao vivo e guiado da VE para o M52 com ITB. Grava só em RAM, até 8% por base, e nunca faz Burn."; }
+    @Override public String getDescription() { return "Acerto ao vivo e guiado da VE para o M52 com ITB. Grava em RAM (±8% por base); Burn só pelo botão, parado."; }
 
     @Override public boolean displayPlugin(String signature) { return signature == null || signature.toLowerCase().startsWith("speeduino"); }
 

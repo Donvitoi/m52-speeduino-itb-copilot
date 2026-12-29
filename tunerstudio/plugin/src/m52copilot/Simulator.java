@@ -20,7 +20,10 @@ final class Simulator implements Ecu {
     private int head;
     double heat;                            // extra degrees per second, for thermal tests
     double pedalLimit = 100, pedalRate = 45;        // % and %/s
-    boolean rebootNext;
+    boolean rebootNext, publishBurnPending = true;
+    int burns;
+    private boolean simBurnPending;
+    private double simBurnPendingUntil;
     String task = "Marcha lenta";
     double[][] stale;                       // when set, what a disconnected editor would show instead of the running VE
 
@@ -196,6 +199,9 @@ final class Simulator implements Ecu {
         f.secl = (Math.floor(t) - epoch) % 256;
         f.vvt = map >= 70 && rpm > 1500 && rpm < 4200 ? 100 : 0;
         f.advance = tps < 1.5 ? 13 : 24;
+        if (simBurnPending && t >= simBurnPendingUntil) simBurnPending = false;
+        f.burnPending = publishBurnPending && simBurnPending;
+        f.burnPendingKnown = publishBurnPending;
         return f;
     }
 
@@ -227,6 +233,16 @@ final class Simulator implements Ecu {
     }
 
     @Override public boolean online() { return true; }
+
+    @Override public boolean canBurn() { return true; }
+
+    @Override public boolean hasBurnPending() { return publishBurnPending; }
+
+    @Override public void burn() {
+        burns++;
+        simBurnPending = true;
+        simBurnPendingUntil = t + 0.5;
+    }
 
     @Override public boolean has(String k) { return tune.containsKey(k); }
 

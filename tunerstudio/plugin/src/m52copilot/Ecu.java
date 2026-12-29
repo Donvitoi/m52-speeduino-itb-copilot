@@ -24,6 +24,15 @@ interface Ecu {
 
     void setOption(String name, String value) throws Exception;
 
+    /** True if this controller supports an explicit operator-triggered Burn command. */
+    default boolean canBurn() { return false; }
+
+    /** True if the controller publishes the optional {@code burnPending} channel. */
+    default boolean hasBurnPending() { return false; }
+
+    /** Sends an explicit Burn command to persist RAM changes to ECU EEPROM/Flash. Never called automatically. */
+    default void burn() throws Exception { throw new UnsupportedOperationException("Burn indisponível nesta fonte."); }
+
     /** Negotiated firmware capability profile (fail-closed when unknown). */
     default FirmwareCaps caps() { return FirmwareCaps.V3_0_AVR; }
 

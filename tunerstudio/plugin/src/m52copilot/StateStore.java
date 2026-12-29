@@ -23,8 +23,11 @@ import java.util.zip.CRC32;
  */
 final class StateStore {
     private static final byte[] MAGIC = {'M', '5', '2', 'U', 'D', 'U', '2', 0};
+    private static final byte[] VE_MAGIC = {'M', '5', '2', 'V', 'E', '1', 0, 0};
     private static final int FORMAT_VERSION = 2;
+    private static final int VE_FORMAT_VERSION = 1;
     private static final long COALESCE_MS = 30_000L;
+    private static final long VE_COALESCE_MS = 2_000L;
     private static final long LOG_ROTATE_BYTES = 2L * 1024L * 1024L;
     private static final int LOG_QUEUE_MAX = 512;
 
@@ -32,14 +35,18 @@ final class StateStore {
     private final ConcurrentLinkedQueue<String> logQueue = new ConcurrentLinkedQueue<>();
     private final AtomicInteger logQueued = new AtomicInteger();
     private volatile Path file;
+    private volatile Path veFile;
     private volatile Path logFile;
     private volatile byte[] pending;
+    private volatile byte[] pendingVe;
     private volatile long lastSavedMs;
+    private volatile long lastVeSavedMs;
     private volatile boolean stopped;
     private final Thread ioThread;
 
     StateStore(Path file) {
         this.file = file;
+        this.veFile = veBackupPathFor(file);
         this.logFile = logPathFor(file);
         this.ioThread = new Thread(this::ioLoop, "m52-io");
         this.ioThread.setDaemon(true);
@@ -50,6 +57,21 @@ final class StateStore {
         Path dir = Paths.get(System.getProperty("user.home", "."), ".m52copilot");
         return dir.resolve("state_" + fp.shortId() + ".bin");
     }
+
+    static Path veBackupPath(ConfigFingerprint fp) {
+        Path dir = Paths.get(System.getProperty("user.home", "."), ".m52copilot");
+        return dir.resolve("ve_good_" + fp.shortId() + ".bin");
+    }
+
+    static Path veBackupPathFor(Path stateFile) {
+        if (stateFile == null) return null;
+        String name = stateFile.getFileName().toString();
+        String veName = name.startsWith("state_") ? "ve_good_" + name.substring("state_".length()) : "ve_good_" + name;
+        Path parent = stateFile.getParent();
+        return parent != null ? parent.resolve(veName) : Paths.get(veName);
+    }
+
+    Path veFile() { return veFile; }
 
     static Path logPathFor(Path stateFile) {
         if (stateFile == null) return null;
@@ -73,8 +95,30 @@ final class StateStore {
     void rotateTarget(Path nextFile) {
         synchronized (ioLock) {
             pending = null;
+            pendingVe = null;
             file = nextFile;
+            veFile = veBackupPathFor(nextFile);
             logFile = logPathFor(nextFile);
+        }
+    }
+
+    /** Queues the last good RAM VE table for atomic persistence (at most every 2 s on {@code m52-io}). */
+    void markVeDirty(Grid ve, ConfigFingerprint fp) {
+        if (stopped || ve == null || fp == null) return;
+        try {
+            pendingVe = serializeVe(ve, fp);
+        } catch (IOException ignored) {
+            // fail-closed: keep previous good backup on disk
+        }
+    }
+
+    /** Synchronously writes the last good VE backup (used by unit tests). */
+    void saveVeNow(Grid ve, ConfigFingerprint fp) throws IOException {
+        byte[] payload = serializeVe(ve, fp);
+        synchronized (ioLock) {
+            writeAtomic(veFile, payload);
+            pendingVe = null;
+            lastVeSavedMs = System.currentTimeMillis();
         }
     }
 
@@ -113,6 +157,9 @@ final class StateStore {
             }
             long now = System.currentTimeMillis();
             flushLogs();
+            if (pendingVe != null && now - lastVeSavedMs >= VE_COALESCE_MS) {
+                flushPendingVe();
+            }
             if (pending != null && now - lastSavedMs >= COALESCE_MS) {
                 flushPending();
             }
@@ -120,7 +167,88 @@ final class StateStore {
         // Clear any lingering interrupt flag so final NIO writes never fail with ClosedByInterruptException
         Thread.interrupted();
         flushLogs();
+        flushPendingVe();
         flushPending();
+    }
+
+    private void flushPendingVe() {
+        synchronized (ioLock) {
+            byte[] snap = pendingVe;
+            Path target = veFile;
+            if (snap == null || target == null) return;
+            pendingVe = null;
+            try {
+                writeAtomic(target, snap);
+                lastVeSavedMs = System.currentTimeMillis();
+            } catch (IOException ignored) {
+                // keep running without disturbing live ECU loop
+            }
+        }
+    }
+
+    static byte[] serializeVe(Grid ve, ConfigFingerprint fp) throws IOException {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream(4096);
+        DataOutputStream out = new DataOutputStream(bos);
+        out.write(VE_MAGIC);
+        out.writeInt(VE_FORMAT_VERSION);
+        byte[] fpBytes = fp.digest.getBytes(StandardCharsets.UTF_8);
+        out.writeInt(fpBytes.length);
+        out.write(fpBytes);
+        int rows = ve.rows(), cols = ve.cols();
+        out.writeInt(rows);
+        out.writeInt(cols);
+        writeDoubles(out, ve.rpm);
+        writeDoubles(out, ve.load);
+        for (int j = 0; j < rows; j++) writeDoubles(out, ve.v[j]);
+        out.flush();
+        byte[] body = bos.toByteArray();
+        CRC32 crc = new CRC32();
+        crc.update(body);
+        out.writeInt((int) crc.getValue());
+        out.flush();
+        return bos.toByteArray();
+    }
+
+    /** Loads the last persisted good VE table if magic, version, CRC-32, and fingerprint match. */
+    static Grid loadVe(Path file, ConfigFingerprint expected) {
+        if (file == null || expected == null || !Files.isRegularFile(file)) return null;
+        try {
+            byte[] raw = Files.readAllBytes(file);
+            if (raw.length < VE_MAGIC.length + 12) return null;
+            for (int i = 0; i < VE_MAGIC.length; i++) if (raw[i] != VE_MAGIC[i]) return null;
+            int bodyLen = raw.length - 4;
+            CRC32 crc = new CRC32();
+            crc.update(raw, 0, bodyLen);
+            DataInputStream in = new DataInputStream(new ByteArrayInputStream(raw));
+            in.skipBytes(VE_MAGIC.length);
+            int ver = in.readInt();
+            if (ver != VE_FORMAT_VERSION) return null;
+            int fpLen = in.readInt();
+            if (fpLen <= 0 || fpLen > 128) return null;
+            byte[] fpBytes = new byte[fpLen];
+            in.readFully(fpBytes);
+            String fpDigest = new String(fpBytes, StandardCharsets.UTF_8);
+            if (!expected.digest.equals(fpDigest)) return null;
+            int rows = in.readInt(), cols = in.readInt();
+            if (rows < 2 || cols < 2 || rows > 64 || cols > 64) return null;
+            double[] rpm = readDoubles(in, cols);
+            double[] load = readDoubles(in, rows);
+            double[][] v = new double[rows][cols];
+            for (int j = 0; j < rows; j++) v[j] = readDoubles(in, cols);
+            long storedCrc = in.readInt() & 0xffffffffL;
+            if (storedCrc != crc.getValue() || in.available() != 0) return null;
+            return new Grid(rpm, load, v);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Returns count of cells differing by &gt; 0.5 VE, or -1 if axes do not match. */
+    static int diffCells(Grid a, Grid b) {
+        if (a == null || b == null || !a.sameAxes(b)) return -1;
+        int n = 0;
+        for (int k = 0; k < a.size(); k++) if (Math.abs(a.cell(k) - b.cell(k)) > 0.5) n++;
+        return n;
     }
 
     void flushLogsNow() {

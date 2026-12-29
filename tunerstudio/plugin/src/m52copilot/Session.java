@@ -23,8 +23,11 @@ final class Session {
         double[] rpm, load, now, base, wanted, need, sd, seconds, lean;
         boolean[] settled;
         int[] region;
-        boolean armed, live, verified, proven, learning, itb, connected, track, finished, revert;
-        int writes, pending, limit, edited, next = -1, spike = -1, reboots, phase, regionFocus = -1, proveHave, proveNeed;
+        boolean armed, live, verified, proven, learning, itb, connected, track, finished, revert, canBurn, thermalPaused, rearmPending;
+        int writes, pending, limit, edited, next = -1, spike = -1, reboots, phase, regionFocus = -1, proveHave, proveNeed, restoreDiffCount;
+        Tuner.BurnState burnState = Tuner.BurnState.IDLE;
+        String burnMessage = "";
+        Settings settings = new Settings();
         double stoich, rate, minutes, steady, played;
         int stabs;
         boolean replay;
@@ -56,7 +59,7 @@ final class Session {
     private final StateStore stateStore;
     private final Path persistDir;
     private ConfigFingerprint storeFp;
-    private volatile boolean stop, asleep, disarmRequested;
+    private volatile boolean stop, asleep, disarmRequested, cancelBurnRequested;
     private volatile String disarmReason = "Acerto desligado.";
     private long lastFrame, slow, watch, lastStatLog;
     private boolean statLogged;
@@ -83,12 +86,20 @@ final class Session {
             storeFp = tuner.fingerprint;
             stateStore = new StateStore(persistFile);
             tuner.logSink = stateStore::appendLog;
+            tuner.onGoodVeSaved = () -> stateStore.markVeDirty(tuner.lastGoodVe, tuner.fingerprint);
             stateStore.appendLog(String.format(java.util.Locale.US,
                     "[START] M52-CoPilot v%s | kind=%s | src=%s | fw=%s | fp=%s | itb=%s | Java %s | %s",
                     OfflineRunner.VERSION, kind, ecu.label(), tuner.caps.token, tuner.fingerprint.shortId(), tuner.itb,
                     System.getProperty("java.version"), System.getProperty("os.name")));
             if (StateStore.load(persistFile, tuner.learner, tuner.fingerprint)) {
                 tuner.event(0, Tuner.Level.INFO, "Sessão anterior restaurada (" + tuner.learner.observations + " trechos).");
+            }
+            Grid savedVe = StateStore.loadVe(stateStore.veFile(), tuner.fingerprint);
+            if (savedVe != null) {
+                tuner.offerSavedVe(savedVe);
+                if (tuner.restoreDiffCount > 0) {
+                    tuner.event(0, Tuner.Level.INFO, "VE anterior salva difere em " + tuner.restoreDiffCount + " células. Use Restaurar para recuperar.");
+                }
             }
         } else {
             persistDir = null;
@@ -122,11 +133,18 @@ final class Session {
         thread.interrupt();
     }
 
-    /** Instant kill-switch callable from SPACE keybinding on Swing EDT; cancels queued EDT writes immediately. */
+    /** Instant kill-switch callable from SPACE keybinding on Swing EDT; cancels queued EDT writes & queued Burn immediately. */
     void disarmNow(String why) {
         tuner.ecu.cancelPending();
         disarmReason = why;
         disarmRequested = true;
+        cancelBurnRequested = true;
+    }
+
+    /** Updates operator thermal/reconnect/display settings on the worker thread. */
+    void applySettings(Settings next) {
+        Settings copy = next.copy();
+        post("Ajustes", () -> tuner.applySettings(copy));
     }
 
     /** Window closed: stop acting, keep what was learnt for when it opens again. */
@@ -360,10 +378,17 @@ final class Session {
             try {
                 Runnable c;
                 while ((c = commands.poll()) != null) c.run();
-                // Always process kill-switch AFTER pending commands so SPACE beats a same-slice "Ligar" click
+                // Always process kill-switch AFTER pending commands so SPACE beats a same-slice "Ligar" or "Burn" click
+                if (cancelBurnRequested) {
+                    cancelBurnRequested = false;
+                    if (tuner.burnState == Tuner.BurnState.QUEUED) {
+                        tuner.cancelBurn(now(), "Fila de Burn cancelada pela tecla ESPAÇO.");
+                        publish();
+                    }
+                }
                 if (disarmRequested) {
                     disarmRequested = false;
-                    if (tuner.armed) {
+                    if (tuner.armed || tuner.rearmAfterGapPending) {
                         tuner.disarm(now(), disarmReason);
                         publish();
                     }
@@ -406,13 +431,21 @@ final class Session {
                 }
                 long t = System.nanoTime();
                 if (fresh) lastFrame = t;
-                // Disarm immediately on > 1.5 s live USB silence while armed
-                if (kind == Kind.LIVE && tuner.armed && lastFrame != 0 && t - lastFrame > 1_500_000_000L) {
-                    tuner.segmentBreak(now());
-                    tuner.disarm(now(), "Conexão USB perdida (> 1,5 s): acerto desligado por segurança.");
-                    voice.accept("Conexão perdida. Acerto desligado.");
-                    publish();
+                // Disarm immediately on > 1.5 s live USB silence while armed; remember auto re-arm iff enabled (reboot clears it)
+                if (kind == Kind.LIVE && lastFrame != 0 && t - lastFrame > 1_500_000_000L && !tuner.liveDropLogged) {
+                    Frame lf0 = tuner.last;
+                    double gapS = (t - lastFrame) / 1e9;
+                    tuner.logDrop(gapS, lf0 == null ? 0 : lf0.secl, lf0 == null ? 0 : lf0.rpm, lf0 == null ? 0 : lf0.volt, now());
+                    if (tuner.armed) {
+                        boolean willRearm = tuner.settings.autoRearmGap;
+                        tuner.segmentBreak(now());
+                        tuner.disarm(now(), "Conexão USB perdida (> 1,5 s): acerto desligado por segurança." + (willRearm ? " Religo ao reconferir a tabela." : ""));
+                        tuner.rearmAfterGapPending = willRearm;
+                        voice.accept("Conexão perdida. Acerto desligado.");
+                        publish();
+                    }
                 }
+                tuner.checkBurnQueueWall(now());
                 if (watch != 0 && !tuner.ecu.online()) {
                     watch = 0;
                     tuner.event(now(), Tuner.Level.STOP, "A conexão caiu logo depois de gravar os ajustes. Antes de dar partida, reconecte e confira se o TunerStudio reenviou o tune inteiro.");
@@ -431,6 +464,8 @@ final class Session {
                                 now(), oldFp, storeFp.shortId(), tuner.itb));
                         StateStore.load(nextTarget, tuner.learner, tuner.fingerprint);
                         lastPersistedObs = tuner.learner.observations;
+                        Grid savedVe = StateStore.loadVe(stateStore.veFile(), tuner.fingerprint);
+                        if (savedVe != null) tuner.offerSavedVe(savedVe);
                     }
                     if (tuner.learner.observations != lastPersistedObs) {
                         lastPersistedObs = tuner.learner.observations;
@@ -514,6 +549,13 @@ final class Session {
         v.live = q.live() && v.connected;
         v.verified = q.verified;
         v.proven = q.proven;
+        v.canBurn = q.ecu.canBurn();
+        v.burnState = q.burnState;
+        v.burnMessage = q.burnMessage;
+        v.thermalPaused = q.thermalPaused;
+        v.rearmPending = q.rearmAfterGapPending;
+        v.restoreDiffCount = q.restoreDiffCount;
+        v.settings = q.settings.copy();
         v.proveHave = q.proveHave();
         v.proveNeed = q.proveNeed();
         v.logPath = stateStore != null && stateStore.logFile() != null ? stateStore.logFile().toString() : "";

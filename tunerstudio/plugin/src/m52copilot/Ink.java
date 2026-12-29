@@ -20,9 +20,10 @@ final class Ink {
     private static final Font BASE_TEXT_PLAIN = new Font(TEXT, Font.PLAIN, 12);
     private static final Font BASE_TEXT_BOLD = new Font(TEXT, Font.BOLD, 12);
 
-    // Bounded caches shared on EDT to avoid hundreds of native CoreText/Font2D + BasicStroke allocations per frame.
+    // Bounded caches shared on EDT to avoid hundreds of native CoreText/Font2D, Color, and BasicStroke allocations per frame.
     private final Map<Integer, Font> fontCache = new HashMap<>(64);
     private final Map<Integer, BasicStroke> strokeCache = new HashMap<>(32);
+    private static final Map<Long, Color> MIX_CACHE = new HashMap<>(256);
 
     final Color back, panel, raised, line, text, soft, accent, onAccent, good, lean, rich, warn, stop;
     double s = 1;
@@ -76,7 +77,15 @@ final class Ink {
 
     static Color mix(Color a, Color b, double k) {
         k = Math.max(0, Math.min(1, k));
-        return new Color((int) (a.getRed() + (b.getRed() - a.getRed()) * k), (int) (a.getGreen() + (b.getGreen() - a.getGreen()) * k), (int) (a.getBlue() + (b.getBlue() - a.getBlue()) * k));
+        int qk = (int) Math.round(k * 64.0);
+        long key = (((long) a.getRGB() & 0xffffffffL) << 32) ^ (((long) b.getRGB() & 0xffffffffL) * 31L + qk);
+        Color hit = MIX_CACHE.get(key);
+        if (hit != null) return hit;
+        if (MIX_CACHE.size() > 512) MIX_CACHE.clear();
+        double fq = qk / 64.0;
+        hit = new Color((int) (a.getRed() + (b.getRed() - a.getRed()) * fq), (int) (a.getGreen() + (b.getGreen() - a.getGreen()) * fq), (int) (a.getBlue() + (b.getBlue() - a.getBlue()) * fq));
+        MIX_CACHE.put(key, hit);
+        return hit;
     }
 
     static Color clear(Color c, double alpha) { return new Color(c.getRed(), c.getGreen(), c.getBlue(), (int) (255 * Math.max(0, Math.min(1, alpha)))); }
@@ -121,6 +130,8 @@ final class Ink {
     }
 
     static List<String> wrap(FontMetrics m, String t, double max, int lines) {
+        if (t == null || t.isEmpty()) return java.util.Collections.singletonList("");
+        if (m.stringWidth(t) <= max) return java.util.Collections.singletonList(t);
         List<String> out = new ArrayList<>();
         String line = "";
         for (String word : t.split(" ")) {
