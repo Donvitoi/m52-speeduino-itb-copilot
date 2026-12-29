@@ -16,6 +16,7 @@ Registro cronológico das fases, decisões técnicas, auditorias independentes, 
   - Novo [`tunerstudio/dashboards/M52_Eco.dash`](tunerstudio/dashboards/M52_Eco.dash) (`scripts/build_eco_dash.py` + `tests/test_eco_dash.py`): 11 `Basic Readout` digitais ultraleves com `antiAliasing="false"` no cluster e em todos os componentes.
   - Novo [`tools/benchmark_mac.command`](tools/benchmark_mac.command) (somente leitura, sem `sudo`, `5 min` padrão) e guia [`docs/DESEMPENHO_MAC.md`](docs/DESEMPENHO_MAC.md) (incluindo avaliação JDK 17/21 + Metal e recomendação `Data Rate = 15/s`).
 - **Firmware, `.ini` e mapas intactos:** `.hex` permanece `137309df8a6ab309c355641dbd5439e56a394fa5e527e438fb8d33f9b6ff16c8`.
+- **Histórico:** histórico do repositório reorganizado; clones antigos precisam ser baixados novamente.
 
 ---
 

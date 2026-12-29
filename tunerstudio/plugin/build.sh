@@ -18,6 +18,6 @@ mkdir "$out/main" "$out/test"
 "${bin}javac" --release 8 -encoding UTF-8 -Xlint:-options -cp "$api:$out/main" -d "$out/test" test/m52copilot/*.java
 "${bin}java" -cp "$out/main:$out/test" m52copilot.EngineTest ${logs[@]+"${logs[@]}"}
 "${bin}java" -Djava.awt.headless=true -cp "$api:$out/main:$out/test" m52copilot.HostTest
-printf 'ApplicationPlugin: m52copilot.CoPilotPlugin\nImplementation-Title: M52 Co-Pilot\nImplementation-Version: %s\n' "$(sed -n 's/.*VERSION = "\(.*\)".*/\1/p' src/m52copilot/CoPilotPlugin.java)" > "$out/manifest"
+printf 'ApplicationPlugin: m52copilot.CoPilotPlugin\nImplementation-Title: M52 Co-Pilot\nImplementation-Version: %s\nCreated-By: javac\n' "$(sed -n 's/.*VERSION = "\(.*\)".*/\1/p' src/m52copilot/CoPilotPlugin.java)" > "$out/manifest"
 "${bin}jar" --create --file ../M52-CoPilot.jar --manifest "$out/manifest" --date 2026-12-22T00:00:00Z -C "$out/main" m52copilot
 echo "Pronto: tunerstudio/M52-CoPilot.jar"

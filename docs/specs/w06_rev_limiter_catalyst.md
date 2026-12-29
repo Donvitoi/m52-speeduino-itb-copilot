@@ -1,7 +1,7 @@
 # Spec — `w06_rev_limiter_catalyst` (Onda 6/21, branch `feat/m52-20wave-safety-hardening`)
 
 **Autor:** `architect` · **PRODUCTION_CODE_CHANGE: YES** (`m52_advanced.h` espelhado, `engineProtection.cpp`, `speeduino.ino`; `m52_advanced.cpp` **inalterado**)
-**Base:** HEAD `8b61102` (Onda 5). Invariantes das Ondas 1–5 continuam obrigatórios.
+**Base:** HEAD `a6e3264` (Onda 5). Invariantes das Ondas 1–5 continuam obrigatórios.
 **Regra AVR §6:** esta onda toca `engineProtection.cpp` e o caminho do rev limiter ⇒ testes de regressão explícitos nos **Gates 3 e 4** obrigatórios (§7). Os limites **não mudam**: Soft 6650 / Hard 6800 / Hyst 120 (libera ≤ 6680), `Fuel Only`.
 
 > Nota de nomenclatura: o "Módulo 6" não tem função `m52RevLimitCheck`; ele é composto por `m52RevHystEnabled()`, `m52GetEffectiveSoftRevLim()` e `m52EvalHardRevCut()` (`m52_advanced.cpp:148–153, 447–479`) + hooks em `engineProtection.cpp:checkRevLimit()`, `corrections.cpp:correctionSoftRevLimit()` e `speeduino.ino:799–920`.
@@ -140,7 +140,7 @@ Modelo host **literal** de `checkRevLimit()` (Fixed/Coolant, branches M52 da §3
 | W6-T1 | Varredura de RPM 0→7200→0 em passos de 10 rpm, cfg dos tunes | soft retard ≥ 6650; corte após 10 ticks ≥ 6650; latch ≥ 6800; libera exatamente em 6680 (6681 ainda corta); `ignitionChannelsOn` nunca 0 |
 | W6-T2 | R1: `engineProtectType` ∈ {Off, Spark, Fuel, Both} × Full/Rolling × rev/CLT/launch/flat-shift/protect | Spark ⇒ resultado **igual** a Fuel em todas as saídas; W6-I1 em todas |
 | W6-T3 | R2 bypass: Bit 7 off e Page 15 0x00/0xFF/NULL; varrer RPM 0..25 500 × `softLimitTime` 0..255 × `SoftLimMax` 0..255 × `SoftRevLim/HardRevLim` {0,1,66,68,255} × Coolant `L` {0,50,68,255} | decisão de corte e `HRDLIM` == expressão upstream literal (`RPMdiv100 >= HardRevLim \|\| (softLimitTime > SoftLimMax && RPMdiv100 >= SoftRevLim)`; Coolant `RPMdiv100 > L`; `:809` `RPM > maxAllowedRPM`) |
-| W6-T4 | W6-I2 com Bit 7 on: mesma grade | igual ao HEAD `8b61102` |
+| W6-T4 | W6-I2 com Bit 7 on: mesma grade | igual ao HEAD `a6e3264` |
 | W6-T5 | Stall/cranking: latch armado a 6800, perda de sync (RPM 0 sem avaliação), retorno em 200/400 rpm | 1ª avaliação libera; nenhum corte ≤ 6680 (W6-I4) |
 | W6-T6 | `m52CatalystSafeProtectType(0..255)` | 1 → 2; demais inalterados |
 | W6-T7 | Guardas de fonte | `static_assert` presente; `switch(m52CatalystSafeProtectType(configPage6.engineProtectType))` nos 2 locais sob `M52_ADV_FORK`; `:807` contém `m52RevHystEnabled(M52_CFG) &&`; ramos `#else` upstream intactos; `m52_advanced.cpp` sem diff; espelhos idênticos |

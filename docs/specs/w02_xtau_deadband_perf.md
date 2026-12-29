@@ -1,7 +1,7 @@
 # Spec — `w02_xtau_deadband_perf` (Onda 2/21, branch `feat/m52-20wave-safety-hardening`)
 
 **Autor:** `architect` · **PRODUCTION_CODE_CHANGE: YES** (só `m52_advanced.{h,cpp}`, espelhados)
-**Base:** commit `9b86964` (Onda 1 `xtau_dfco_hook`). Todos os invariantes **I1–I11** de `docs/specs/xtau_dfco_hook.md` continuam obrigatórios.
+**Base:** commit `822c1e6` (Onda 1 `xtau_dfco_hook`). Todos os invariantes **I1–I11** de `docs/specs/xtau_dfco_hook.md` continuam obrigatórios.
 **Fluxo:** `avr-coder` → `triage` → `gate-runner` (Gates 1–4) → `sil-eng` → `red-team` → commit (`coordinator`).
 
 ---
@@ -42,7 +42,7 @@ Sem `float`, sem alocação, sem tabela nova, sem alteração de ABI Page 15 / L
 
 ### 3.2 `m52_advanced.cpp` (as DUAS cópias, byte-idênticas) — lane `avr-coder`
 
-Linhas referem-se ao HEAD `9b86964`.
+Linhas referem-se ao HEAD `822c1e6`.
 
 **(a) `m52AdvInit()` L22–33:** adicionar `m52State.xtauRemNum = 0;`.
 
@@ -162,7 +162,7 @@ Malha fechada: `dP/dt = −P / τ'` + const, com `τ' = τ · (100 − X)/100`. 
 | W2-T7 | `rem` reset: init, bypass (0x00, 0xFF, NULL, flag off, bins inválidos, RPM<400), X/τ inválido, seco, `firstStart`, clamp 0 e 6e6 | `rem == 0` |
 | W2-T8 | Fuzz 120k da Onda 1 estendido: assert `|rem| ≤ 299` + W2-I2 em toda chamada `sameMs` | 0 falhas, 0 UBSan |
 | W2-T9 | Regressão: suíte completa da Onda 1 (T1–T13 + fuzz + source guard) | verde; atualizar `xtauStateEqual` para incluir `xtauRemNum` |
-| W2-T10 | Gate 3 replay nos 5 `.mlg` | PASS; mediana de `|corr|` em regime ≤ valor do HEAD `9b86964` (reportar ambos) |
+| W2-T10 | Gate 3 replay nos 5 `.mlg` | PASS; mediana de `|corr|` em regime ≤ valor do HEAD `822c1e6` (reportar ambos) |
 
 ### 7.2 `sil-eng` — T14 em `speeduino-m52-adv/test/test_m52_perf/test_m52_perf.cpp` (simavr 16 MHz, Gate 4)
 Mesma `s_cfg` de bench; `ITERS = 100`; acumular saída em `acc` (evitar DCE):

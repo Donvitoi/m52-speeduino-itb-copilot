@@ -1,7 +1,7 @@
 # Spec — `w05_charge_temp_airden` (Onda 5/21, branch `feat/m52-20wave-safety-hardening`)
 
 **Autor:** `architect` · **PRODUCTION_CODE_CHANGE: YES** (`m52_advanced.{h,cpp}` espelhados + `speeduino-m52-adv/speeduino/corrections.cpp`)
-**Base:** HEAD `92b6487` (Onda 4). Invariantes das Ondas 1–4 continuam obrigatórios.
+**Base:** HEAD `cd75f35` (Onda 4). Invariantes das Ondas 1–4 continuam obrigatórios.
 
 ---
 
@@ -171,7 +171,7 @@ Toda diferença em relação ao HEAD é no sentido **rico** (CT menor).
 ### 7.1 Host `tests/test_m52_advanced.cpp` (Gate 3, UBSan fatal)
 | ID | Cenário | Critério |
 |---|---|---|
-| W5-T1 | Grade: IAT −40..150, CLT −40..215, RPM {0, 800..7000/100, 25 500, 65 535}, carga 0..70 com cfg default/tunes | **idêntico** ao HEAD `92b6487` sempre que `CLT ≤ 130` e `rise ≤ 30` (regime não afetado) |
+| W5-T1 | Grade: IAT −40..150, CLT −40..215, RPM {0, 800..7000/100, 25 500, 65 535}, carga 0..70 com cfg default/tunes | **idêntico** ao HEAD `cd75f35` sempre que `CLT ≤ 130` e `rise ≤ 30` (regime não afetado) |
 | W5-T2 | W5-I1: carga 85..100 × toda a grade | `ct ≤ iatC` (ou −40 se `iatC < −40`) |
 | W5-T3 | W5-I2 e taper 70..85 | igualdade com a fórmula; continuidade W5-I3 |
 | W5-T4 | Heat-soak real CLT 108 / IAT 66 em 800, 1500, 3200, 6500 rpm × carga 20/50/84/90/100 | tabela de valores esperados calculada pela fórmula da spec; 800 rpm/20 % ⇒ 82 |

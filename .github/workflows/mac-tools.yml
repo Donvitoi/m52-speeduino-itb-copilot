@@ -1,0 +1,60 @@
+name: macOS Tools
+
+on:
+  push:
+    branches:
+      - main
+      - "release/**"
+    paths:
+      - "tools/**"
+      - "tests/test_benchmark_mac.py"
+      - ".github/workflows/mac-tools.yml"
+  pull_request:
+    paths:
+      - "tools/**"
+      - "tests/test_benchmark_mac.py"
+      - ".github/workflows/mac-tools.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check /bin/bash version and syntax of .command tools
+        run: |
+          /bin/bash --version
+          if ! /bin/bash -n tools/*.command; then
+            echo "::error::Erro de sintaxe em tools/*.command com /bin/bash"
+            exit 1
+          fi
+
+      - name: Run benchmark_mac unit tests using /bin/bash
+        run: |
+          echo "Using bash: $(command -v bash) (system: /bin/bash)"
+          if ! PATH="/bin:$PATH" python3 -m unittest tests/test_benchmark_mac.py; then
+            echo "::error::Falha em tests/test_benchmark_mac.py no macOS"
+            exit 1
+          fi
+
+      - name: Smoke-run benchmark_mac.command (10s)
+        run: |
+          BENCH_DIR="$RUNNER_TEMP/m52_bench"
+          rm -rf "$BENCH_DIR"
+          mkdir -p "$BENCH_DIR"
+          if ! M52_BENCH_OUT_DIR="$BENCH_DIR" /bin/bash tools/benchmark_mac.command 10; then
+            echo "::error::Falha ao executar tools/benchmark_mac.command 10 no macOS"
+            exit 1
+          fi
+          CSV_COUNT=$(find "$BENCH_DIR" -maxdepth 1 -type f -name '*.csv' | wc -l | tr -d ' ')
+          TXT_COUNT=$(find "$BENCH_DIR" -maxdepth 1 -type f -name '*_resumo.txt' | wc -l | tr -d ' ')
+          if [ "$CSV_COUNT" != "1" ] || [ "$TXT_COUNT" != "1" ]; then
+            echo "::error::Esperado 1 .csv e 1 _resumo.txt em $BENCH_DIR, obtido csv=$CSV_COUNT resumo=$TXT_COUNT"
+            ls -la "$BENCH_DIR"
+            exit 1
+          fi

@@ -6,7 +6,7 @@ Reproducible stdlib-only generator for Stage B v3.1 (dist/M52_StageB_ITB_Blended
 and modular TunerStudio .msqpart files under tunes/stage_b_v31_parts/.
 
 Base input: tunes/M52_StageB_2026-12-29_usuario.msq (byte-exact rollback of
-logs_and_tunes/M52-Speeduino-v3/CurrentTune.msq from commit 1d7641c).
+logs_and_tunes/M52-Speeduino-v3/CurrentTune.msq from commit c44f818).
 
 The VE table embedded below was fitted via weighted sparse least-squares with
 4-fold 20s-block cross-validation on 28,414 steady-state frames from

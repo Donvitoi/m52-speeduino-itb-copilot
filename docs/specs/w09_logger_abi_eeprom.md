@@ -1,7 +1,7 @@
 # Spec — `w09_logger_abi_eeprom` (Onda 9/21, branch `feat/m52-20wave-safety-hardening`)
 
 **Autor:** `architect` · **PRODUCTION_CODE_CHANGE: YES** (`speeduino-m52-adv/speeduino/logger.cpp`, `comms.cpp`; doc `tunerstudio/m52_advanced_ini_snippet.ini`; **nenhuma** mudança de ABI, `globals.h`, `.ini` ou `m52_advanced.*`)
-**Base:** HEAD `6937fb6` (Onda 8). Invariantes das Ondas 1–8 continuam obrigatórios.
+**Base:** HEAD `61ef135` (Onda 8). Invariantes das Ondas 1–8 continuam obrigatórios.
 
 ---
 

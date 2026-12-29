@@ -1,7 +1,7 @@
 # Spec — `w07_ego_delay_corrections` (Onda 7/21, branch `feat/m52-20wave-safety-hardening`)
 
 **Autor:** `architect` · **Rev. A1** (REJECT `sil-eng` #90: rearmar `AFRnextCycle` durante bloqueios) · **PRODUCTION_CODE_CHANGE: YES** (`m52_advanced.{h,cpp}` espelhados + `speeduino-m52-adv/speeduino/corrections.cpp`)
-**Base:** HEAD `c73bf9c` (Onda 6). Invariantes das Ondas 1–6 continuam obrigatórios.
+**Base:** HEAD `de743e1` (Onda 6). Invariantes das Ondas 1–6 continuam obrigatórios.
 
 ---
 

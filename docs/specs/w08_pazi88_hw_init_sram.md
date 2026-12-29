@@ -1,7 +1,7 @@
 # Spec — `w08_pazi88_hw_init_sram` (Onda 8/21, branch `feat/m52-20wave-safety-hardening`)
 
 **Autor:** `architect` · **PRODUCTION_CODE_CHANGE: YES** (`speeduino-m52-adv/speeduino/init.cpp`, `board_avr2560.{h,cpp}`, `speeduino.ino`; **nenhuma** mudança em `m52_advanced.*`, `platformio.ini` ou ABI)
-**Base:** HEAD `eff7615` (Onda 7). Invariantes das Ondas 1–7 continuam obrigatórios.
+**Base:** HEAD `c60fc30` (Onda 7). Invariantes das Ondas 1–7 continuam obrigatórios.
 
 ---
 

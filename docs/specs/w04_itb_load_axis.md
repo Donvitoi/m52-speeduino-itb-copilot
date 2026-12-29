@@ -1,7 +1,7 @@
 # Spec — `w04_itb_load_axis` (Onda 4/21, branch `feat/m52-20wave-safety-hardening`)
 
 **Autor:** `architect` · **PRODUCTION_CODE_CHANGE: YES** (só `m52_advanced.cpp` + `m52_advanced.h`, espelhados; **0** mudança em `speeduino.ino`/`auxiliaries.cpp`)
-**Base:** HEAD `7555fd8` (Onda 3). Invariantes das Ondas 1–3 continuam obrigatórios.
+**Base:** HEAD `3277582` (Onda 3). Invariantes das Ondas 1–3 continuam obrigatórios.
 
 ---
 
@@ -11,7 +11,7 @@
 - Fluxo por loop (`speeduino.ino:420–424`): `getVE1()` → `m52CalcITBLoad()` grava `fuelLoad` e `m52State.itbLoad` → `getAdvance1()` usa `m52State.itbLoad` se Bit 6 → `vvtControl()` (`speeduino.ino:233`, loop principal a 30 Hz, **não** ISR) idem. `calculateAfrTarget()` usa `fuelLoad` depois (`:463`). Sem corrida de ISR em `m52State.statusFlags` (todos os escritores no loop principal).
 - Ranges `.ini` (L1565–1569): `itbSwitchTps` 1..95 %, `itbSwitchLoad` 10..90, `itbBaroSwitchPct` 50..100, `itbBlendBand` 0..20 % (0..40 cnt).
 
-## 2. Achados de auditoria (`firmware/m52_advanced.cpp` ≡ espelho, HEAD `7555fd8`)
+## 2. Achados de auditoria (`firmware/m52_advanced.cpp` ≡ espelho, HEAD `3277582`)
 
 | ID | Linha | Sev. | Achado |
 |---|---|---|---|
@@ -140,7 +140,7 @@ Natureza do fallback SD-only `map·100/baro`: para `swLoad < baroSw` (sempre, po
 ### 7.1 Host `tests/test_m52_advanced.cpp` (Gate 3, UBSan fatal)
 | ID | Cenário | Critério |
 |---|---|---|
-| W4-T1 | Grade completa cfg default/tunes: MAP 10..120 kPa × baro 65..108 × RPM {0, 400, 800..7000 passo 100, 25 500, 65 535} × TPS 0..200 | saída **idêntica** ao HEAD `7555fd8` (nenhum clamp ativo para banda 4 e bins crescentes) |
+| W4-T1 | Grade completa cfg default/tunes: MAP 10..120 kPa × baro 65..108 × RPM {0, 400, 800..7000 passo 100, 25 500, 65 535} × TPS 0..200 | saída **idêntica** ao HEAD `3277582` (nenhum clamp ativo para banda 4 e bins crescentes) |
 | W4-T2 | L1: TPS_FAULT travada (via `m52ProcessTPS` real) com fallback ∈ {0, 20, 100, 200} | `itbLoad == min(100, map·100/baro)`; em MAP = baro ⇒ 100 |
 | W4-T3 | L2: `swTps` 190 (e 150, 180) × banda {0, 4, 10, 20, 40, 255} | TPS 200 + MAP ≥ mapSwitch ⇒ 100 (W4-I2); `band_eff ∈ [2, 200 − swTps]` |
 | W4-T4 | L3: bins com repetição, inversão interna (8,15,12,25,40,70), `[5] ≤ [0]`, todos iguais | W4-I6; `m52UseItbForFuel == true` com flag ON e cfg válida; `m52UseItbForIgnAndVvt` segue Bit 6 |

@@ -3,7 +3,7 @@
 **Autor:** `architect` · **PRODUCTION_CODE_CHANGE: YES**
 - Firmware: `speeduino-m52-adv/speeduino/comms.cpp`, `utilities.cpp` (tudo sob `#if defined(M52_ADV_FORK)`; upstream intacto no `#else`).
 - Co-Pilot: `copilot/speeduino_protocol.py` (principal) e `copilot/web_app.py` (só os 4 pontos de §4.3).
-**Base:** HEAD `ca7403d` (Onda 10). Herda N2 da Onda 9 (`'p'`/`'M'`) e o achado `sil-eng` #115 (`utilities.cpp:267`).
+**Base:** HEAD `ec7fb42` (Onda 10). Herda N2 da Onda 9 (`'p'`/`'M'`) e o achado `sil-eng` #115 (`utilities.cpp:267`).
 **Invariantes de campanha:** `auto_burn = False`; nenhum Burn sem confirmação explícita e `freeRAM ≥ 250 B`; nunca abrir porta serial física sem pedido do usuário.
 
 ---

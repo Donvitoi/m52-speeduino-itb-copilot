@@ -1,7 +1,7 @@
 # Spec — `w03_tps_baro_sensors` (Onda 3/21, branch `feat/m52-20wave-safety-hardening`)
 
 **Autor:** `architect` · **Rev. A2** (A1: S5 removido após REJECT `sil-eng` #37; A2: baro valida ADC bruto antes do filtro após REJECT `red-team` #44) · **PRODUCTION_CODE_CHANGE: YES** (`m52_advanced.{h,cpp}` espelhados + `speeduino-m52-adv/speeduino/sensors.cpp`)
-**Base:** HEAD `2abc3bd` (Onda 2). Invariantes I1–I11 (Onda 1) e W2-I1..I6 (Onda 2) continuam obrigatórios.
+**Base:** HEAD `fe15215` (Onda 2). Invariantes I1–I11 (Onda 1) e W2-I1..I6 (Onda 2) continuam obrigatórios.
 **Regra AVR §6:** esta onda altera o TPS failsafe ⇒ testes de regressão explícitos nos **Gates 3 e 4** são obrigatórios (§7).
 
 ---
@@ -222,7 +222,7 @@ Justificativa da guarda de baro ser incondicional (sem flag de Page 15): é reje
 
 ### 3.4 Espelhos em lockstep — **Rev. A1: nenhum**
 
-Como o struct não muda, `test_m52_perf.cpp:74` permanece `22` e `M52AdvStateC` em `gate3_sil_replay.py` permanece como no HEAD `2abc3bd`. Se a rev. 0 já foi aplicada no working tree, **reverter** `tpsLinHold` (header, `m52AdvInit`, `m52ProcessTPS`), o `23` → `22` e o campo `ctypes`.
+Como o struct não muda, `test_m52_perf.cpp:74` permanece `22` e `M52AdvStateC` em `gate3_sil_replay.py` permanece como no HEAD `fe15215`. Se a rev. 0 já foi aplicada no working tree, **reverter** `tpsLinHold` (header, `m52AdvInit`, `m52ProcessTPS`), o `23` → `22` e o campo `ctypes`.
 
 ### 3.5 Não tocar
 `speeduino.ino`, `corrections.cpp`, `engineProtection.cpp`, `init.cpp`, `globals.h`, `.ini`, `copilot/`, `m52CalcITBLoad`, X-Tau, rev limiter, tunes `.msq`.
@@ -248,7 +248,7 @@ Como o struct não muda, `test_m52_perf.cpp:74` permanece `22` e `M52AdvStateC` 
 - **W3-I3** Amostra bruta fora da janela (failsafe ativo, janela válida) **nunca** altera `currentStatus.tpsADC`.
 - **W3-I4** Falha travada com fallback 0 ⇒ saída converge exatamente a `M52_TPS_LIMP_PCT2`; com fallback `f > 0` ⇒ a `min(f, 200)`.
 - **W3-I5** Janela inválida ou failsafe off ⇒ `tpsFaultCounter == 0` e `TPS_FAULT` limpo.
-- **W3-I6** Bypass (0x00/0xFF/NULL) ⇒ `out == min(lin,200)`; `readTPS()` bit-idêntico ao upstream (plausível = true, contador 0). Qualquer sequência só com amostras plausíveis e sem falha travada (NL on ou off) ⇒ saída **idêntica ao HEAD** `2abc3bd`.
+- **W3-I6** Bypass (0x00/0xFF/NULL) ⇒ `out == min(lin,200)`; `readTPS()` bit-idêntico ao upstream (plausível = true, contador 0). Qualquer sequência só com amostras plausíveis e sem falha travada (NL on ou off) ⇒ saída **idêntica ao HEAD** `fe15215`.
 - **W3-I7** `currentStatus.baro` nunca sai de `[65,108]` após `initialiseMAPBaro()` quando `useExtBaro != 0` (e o ramo via MAP já garante o mesmo).
 - **W3-I9 (A2)** Nenhuma amostra bruta de baro implausível entra no filtro nem é gravada em `currentStatus.baroADC`; `currentStatus.baroADC`, quando escrito pelo ramo externo, é sempre plausível; após `baroADC` implausível a próxima amostra plausível re-semeia sem filtro.
 - **W3-I8** `m52State` inalterado (22 B), zero float/malloc/String, nenhuma tabela nova, espelhos idênticos.
@@ -274,7 +274,7 @@ Como o struct não muda, `test_m52_perf.cpp:74` permanece `22` e `M52AdvStateC` 
 Cfg base = `makeDefaultM52Cfg()` com failsafe ON, janela 15/252 e 20/250, NL ON e OFF. Sequências de `(raw, lin)` reproduzindo o sensor invertido (`lin = map(255−raw, 15, 210, 0, 200)`).
 | ID | Cenário | Critério |
 |---|---|---|
-| W3-T1 | Varredura normal 0→200→0 em passos de 1 e 2 cnt + jitter 0/1, 1/2, 199/200, NL on/off | saída idêntica ao HEAD `2abc3bd` (W3-I6) |
+| W3-T1 | Varredura normal 0→200→0 em passos de 1 e 2 cnt + jitter 0/1, 1/2, 199/200, NL on/off | saída idêntica ao HEAD `fe15215` (W3-I6) |
 | W3-T2 | Curto GND (raw 0, `lin` 200) a partir de marcha lenta (out 0) | out = 0 nas 4 primeiras; flag na 5ª (out 1); depois +1/leitura até 6; W3-I2 |
 | W3-T3 | Curto GND a partir de WOT (out 200) | hold 200 ×4; depois −1/leitura até 6 |
 | W3-T4 | Curto 5 V (raw 255, `lin` 0) a partir de 0 e de 200 | idem T2/T3 |

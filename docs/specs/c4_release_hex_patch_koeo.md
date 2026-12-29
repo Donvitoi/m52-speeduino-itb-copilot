@@ -52,8 +52,8 @@ Escopo exato dos **14 arquivos upstream modificados** em `speeduino-m52-adv/` (o
 
 **Procedimento exato para `avr-coder`:**
 1. Em diretório temporário (`tempfile.TemporaryDirectory()` — **nunca** deixar arquivos temporários no repo):
-   - Extrair de `git show f0bb32a:speeduino-m52-adv/<rel>` os 11 arquivos originalmente patcheados e reverter o patch antigo de `f0bb32a` (`patch -p0 -R --batch --fuzz=0`, após corrigir em memória a linha 7 `-build_type = debug+build_type = debug` para `-build_type = debug\n\ No newline at end of file\n+build_type = debug\n`) → obtém a base upstream exata de `202501.7` (já verificado: `rc=0`, `--fuzz=0`, 11/11 limpos!).
-   - Extrair de `git show f0bb32a:speeduino-m52-adv/<rel>` os 3 arquivos intocados em `f0bb32a` (`board_avr2560.cpp`, `comms.cpp`, `utilities.cpp` — 0 ocorrências de `M52_ADV_FORK`).
+   - Extrair de `git show a088eff:speeduino-m52-adv/<rel>` os 11 arquivos originalmente patcheados e reverter o patch antigo de `a088eff` (`patch -p0 -R --batch --fuzz=0`, após corrigir em memória a linha 7 `-build_type = debug+build_type = debug` para `-build_type = debug\n\ No newline at end of file\n+build_type = debug\n`) → obtém a base upstream exata de `202501.7` (já verificado: `rc=0`, `--fuzz=0`, 11/11 limpos!).
+   - Extrair de `git show a088eff:speeduino-m52-adv/<rel>` os 3 arquivos intocados em `a088eff` (`board_avr2560.cpp`, `comms.cpp`, `utilities.cpp` — 0 ocorrências de `M52_ADV_FORK`).
 2. Gerar `patches/speeduino_202501.7_m52_v3.patch` concatenando `LC_ALL=C diff -u --label speeduino-m52-adv/<rel>.orig --label speeduino-m52-adv/<rel> <orig> <current>` para os 14 arquivos.
 3. **Verificação bit-a-bit obrigatória em diretório temporário limpo:**
    - Copiar os 14 arquivos base upstream para `tmp_apply/speeduino-m52-adv/`.

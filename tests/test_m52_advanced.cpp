@@ -1425,7 +1425,7 @@ static uint8_t tpsStep(const struct m52_adv_config_t *cfg, uint8_t raw, uint8_t 
   return out;
 }
 
-// Pre-w03 (HEAD 2abc3bd) m52ProcessTPS(), kept as regression oracle.
+// Pre-w03 (HEAD fe15215) m52ProcessTPS(), kept as regression oracle.
 struct M52LegacyTps {
   uint8_t counter;
   bool    fault;
@@ -1598,7 +1598,7 @@ static void testW3NormalSweepAndBypass() {
   flat.nlTpsRawBins[7] = flat.nlTpsRawBins[0];
   m52AdvInit();
   for (int l = 0; l <= 200; l++) { M52_REQUIRE(tpsStep(&flat, 150U, (uint8_t)l) == (uint8_t)l); }
-  std::cout << "[PASS] w03 W3-T1/T11 (W3-I6): plausible samples identical to HEAD 2abc3bd (1/2-count sweeps, jitter, random walk, NL on/off), bypass transparent.\n";
+  std::cout << "[PASS] w03 W3-T1/T11 (W3-I6): plausible samples identical to HEAD fe15215 (1/2-count sweeps, jitter, random walk, NL on/off), bypass transparent.\n";
 }
 
 // --- W3-T2 / T3 / T4 / T7 / T8: hard faults -> hold, then 1 count/read slew to limp or fallback --
@@ -1794,7 +1794,7 @@ static uint8_t readTpsMirror(const struct m52_adv_config_t *cfg, M52TpsFrontEnd 
   return fe.tps;
 }
 
-// HEAD 2abc3bd front end: every sample enters the filter, the FILTERED ADC feeds the old failsafe.
+// HEAD fe15215 front end: every sample enters the filter, the FILTERED ADC feeds the old failsafe.
 static uint8_t readTpsLegacy(const struct m52_adv_config_t &cfg, M52LegacyTps &st, M52TpsFrontEnd &fe,
                              uint8_t raw, uint8_t alpha) {
   fe.tpsADC = lowPass8(raw, alpha, fe.tpsADC);
@@ -1865,7 +1865,7 @@ static void testW3ReadTpsFrontEnd() {
         M52_REQUIRE(fe.tpsADC == 150U);
         if (readTpsLegacy(cfg, old, feOld, 150U, alpha) != steady) { oldGhost = true; }
       }
-      M52_REQUIRE(oldGhost);                                             // documents S4 on HEAD 2abc3bd
+      M52_REQUIRE(oldGhost);                                             // documents S4 on HEAD fe15215
     }
 
     // Key-on with a dead sensor: readTPS(false) must not report WOT (flood clear) at priming.
@@ -1890,7 +1890,7 @@ static void testW3ReadTpsFrontEnd() {
     }
   }
   std::cout << "[PASS] w03 readTPS() mirror (S2/S3/S4, W3-I3): GND short peaks at " << (int)M52_TPS_LIMP_PCT2
-            << " counts (HEAD 2abc3bd: " << (int)legacyWorst << "), no filter ghosts for ADCFILTER 0..240.\n";
+            << " counts (HEAD fe15215: " << (int)legacyWorst << "), no filter ghosts for ADCFILTER 0..240.\n";
 }
 
 // --- W3-T14: differential fuzz against the independent model --------------------------------------
@@ -2349,7 +2349,7 @@ static uint8_t sdOnlyLoad(uint32_t mapKpa, uint32_t baroKpa) {
   return (v > 100U) ? (uint8_t)100U : (uint8_t)v;
 }
 
-// m52CalcITBLoad() exactly as on HEAD 7555fd8 (pre-w04), kept as regression oracle. `anZone` is the
+// m52CalcITBLoad() exactly as on HEAD 3277582 (pre-w04), kept as regression oracle. `anZone` is the
 // M52_STAT_ITB_AN_ZONE bit (in/out: HEAD leaves it untouched in the invalid-bins branch).
 static uint8_t headCalcItbLoad(const struct m52_adv_config_t *cfg, uint16_t mapKpa, uint16_t baroKpa,
                                uint16_t rpm, uint8_t tpsPct2, bool tpsFault, bool &anZone) {
@@ -2502,7 +2502,7 @@ static void itbCheckAgainstSpec(const struct m52_adv_config_t *cfg, uint16_t map
   M52_REQUIRE(itbAnZoneFlag() == r.anZone);
 }
 
-// --- W4-T1: full grid with the tune configuration -> bit-identical to HEAD 7555fd8 ----------------
+// --- W4-T1: full grid with the tune configuration -> bit-identical to HEAD 3277582 ----------------
 static void testW4GridIdenticalToHead() {
   const struct m52_adv_config_t cfg = makeDefaultM52Cfg();      // band 4, swTps 8..54, strictly increasing bins
   m52AdvInit();
@@ -2529,7 +2529,7 @@ static void testW4GridIdenticalToHead() {
     }
   }
   M52_REQUIRE(calls == (67UL * 44UL * 111UL * 201UL) && anCalls > (calls / 2U));
-  std::cout << "[PASS] w04 W4-T1: " << calls << " grid points (MAP 10..120 x baro 65..108 x 67 RPM x TPS 0..200) bit-identical to HEAD 7555fd8.\n";
+  std::cout << "[PASS] w04 W4-T1: " << calls << " grid points (MAP 10..120 x baro 65..108 x 67 RPM x TPS 0..200) bit-identical to HEAD 3277582.\n";
 }
 
 // --- W4-T2 (L1): latched TPS fault -> MAP-derived load whatever the fallback -----------------------
@@ -2608,7 +2608,7 @@ static void testW4EffectiveBand() {
       }
     }
   }
-  M52_REQUIRE(headWorstWot <= 81U);       // documents L2 on HEAD 7555fd8 (swTps 190 + band 40 -> 81 % at WOT)
+  M52_REQUIRE(headWorstWot <= 81U);       // documents L2 on HEAD 3277582 (swTps 190 + band 40 -> 81 % at WOT)
 
   // W4-T5 hard-step regression: with band 0 one TPS count used to jump from sdLoad to swLoad.
   struct m52_adv_config_t zeroBand = makeDefaultM52Cfg();
@@ -2820,7 +2820,7 @@ static void runW04ItbLoadSuite() {
 // w05_charge_temp_airden suite -- docs/specs/w05_charge_temp_airden.md section 7.1 (W5-T1..T11)
 // =============================================================================================
 
-// m52CalcChargeTemp() as on HEAD 92b6487 (pre-w05), regression oracle (valid for sensor-range inputs).
+// m52CalcChargeTemp() as on HEAD cd75f35 (pre-w05), regression oracle (valid for sensor-range inputs).
 static int headChargeTemp(const struct m52_adv_config_t *cfg, int iat, int clt, uint16_t rpm, int load) {
   if (cfgErasedOrNull(cfg) || ((cfg->m52AdvFlags & M52_FLAG_CHARGE_TEMP) == 0U) ||
       (cfg->ctRpmBins[5] <= cfg->ctRpmBins[0])) {
@@ -2986,7 +2986,7 @@ static void testW5GridVsHeadAndSpec() {
     }
   }
   std::cout << "[PASS] w05 W5-T1/T2/T3: " << (identical + richer) << " grid points -- " << identical
-            << " identical to HEAD 92b6487, " << richer << " cooler (richer) only; WOT never above IAT; max load step "
+            << " identical to HEAD cd75f35, " << richer << " cooler (richer) only; WOT never above IAT; max load step "
             << worst << " C (W5-I3).\n";
 }
 
@@ -3243,7 +3243,7 @@ static void runW05ChargeTempSuite() {
 enum { kProtOff = 0, kProtIgn = 1, kProtFuel = 2, kProtBoth = 3 };          // PROTECT_CUT_*
 enum { kRevNone = 0, kRevFixed = 1, kRevCoolant = 2 };                        // HARD_REV_*
 enum { kCutFull = 0, kCutRolling = 1 };                                       // HARD_CUT_*
-enum { kVarUpstream = 0, kVarHead = 1, kVarW06 = 2, kVarF1ce = 3 };           // #else / HEAD 8b61102 fork / current code (W6 + W10 Rev A1) / W6 as committed up to f1ce8a9
+enum { kVarUpstream = 0, kVarHead = 1, kVarW06 = 2, kVarF1ce = 3 };           // #else / HEAD a6e3264 fork / current code (W6 + W10 Rev A1) / W6 as committed up to 74d5ab1
 
 struct M52RevPages {
   uint8_t engineProtectType;
@@ -3652,7 +3652,7 @@ static void testW6CatalystInterlock() {
           M52_REQUIRE(spark.anyFuelCut && !spark.anyIgnCut && !spark.ignCutWithFuelOn);     // the cut really happened
           M52_REQUIRE(fuel.anyFuelCut && !fuel.anyIgnCut);
 
-          // HEAD 8b61102 executed "Spark Only" literally: coils off, injectors on (documents R1).
+          // HEAD a6e3264 executed "Spark Only" literally: coils off, injectors on (documents R1).
           pg.engineProtectType = kProtIgn;
           runRevScenario(cfg, pg, source, kVarHead, other);
           M52_REQUIRE(other.anyIgnCut && other.ignCutWithFuelOn && !other.anyFuelCut);
@@ -3681,7 +3681,7 @@ static void testW6CatalystInterlock() {
                "spark is never cut without fuel.\n";
 }
 
-// --- W6-T3 / W6-T4: bypass == upstream 202501.7, Bit 7 on == HEAD 8b61102 ---------------------------
+// --- W6-T3 / W6-T4: bypass == upstream 202501.7, Bit 7 on == HEAD a6e3264 ---------------------------
 struct M52RevDecision {
   bool    hrdlim;
   bool    protRpm;
@@ -3778,7 +3778,7 @@ static void testW6BypassAndHeadEquivalence() {
                     m52AdvInit();
                     const M52RevDecision headByp = revDecide(&bit7Off, pg, softTimes[ti], rpm, kVarHead);
                     if (!revDecisionEqual(headByp, up)) { headDiffers++; }
-                    // W6-T4: Bit 7 on -> exactly HEAD 8b61102, with a released and with a held latch.
+                    // W6-T4: Bit 7 on -> exactly HEAD a6e3264, with a released and with a held latch.
                     for (int latch = 0; latch < 2; latch++) {
                       m52AdvInit();
                       m52State.revHardLatched = (uint8_t)latch;
@@ -3807,7 +3807,7 @@ static void testW6BypassAndHeadEquivalence() {
   }
   M52_REQUIRE(points > 1000000UL && headDiffers > 50000UL);
   std::cout << "[PASS] w06 W6-T3/T4 (R2): " << points << " (RPM, softLimitTime, SoftLimMax, limits, mode, type) points -- Bit 7 off / 0x00 / 0xFF / NULL "
-               "== upstream 202501.7 (HEAD differed in " << headDiffers << "), Bit 7 on == HEAD 8b61102.\n";
+               "== upstream 202501.7 (HEAD differed in " << headDiffers << "), Bit 7 on == HEAD a6e3264.\n";
 }
 
 // --- W6-T5: stall / cranking with a held latch -------------------------------------------------------
@@ -4037,7 +4037,7 @@ static void runW06RevLimiterSuite() {
 // m52EgoHoldoff / m52EgoHighLoadInhibit / m52ChargeTempLoadPct. testW7SourceGuards() pins the
 // production text to this model. The PID library is replaced by a small integrator with output limits.
 
-enum { kEgoVarUpstream = 0, kEgoVarHead = 1, kEgoVarW07 = 2 };        // #else / HEAD c73bf9c fork / this wave
+enum { kEgoVarUpstream = 0, kEgoVarHead = 1, kEgoVarW07 = 2 };        // #else / HEAD de743e1 fork / this wave
 enum { kEgoAlgSimple = 0, kEgoAlgPid = 2, kEgoAlgNone = 3 };          // EGO_ALGORITHM_*
 
 struct M52EgoPages {
@@ -5087,7 +5087,7 @@ static void w9FreeRamLoad(uint16_t a, uint16_t b, uint16_t c) {
   w9FreeRamScript[0] = a; w9FreeRamScript[1] = b; w9FreeRamScript[2] = c;
   w9FreeRamLen = 3; w9FreeRamPos = 0; w9FreeRamCalls = 0;
 }
-// Mirror of getTSLogEntry() for the two freeRAM bytes (m52Fork = true: Wave 9, false: upstream / HEAD 6937fb6).
+// Mirror of getTSLogEntry() for the two freeRAM bytes (m52Fork = true: Wave 9, false: upstream / HEAD 61ef135).
 static uint8_t w9LogEntry(uint16_t &statusFreeRam, uint16_t byteNum, bool m52Fork) {
   uint8_t v;
   switch (byteNum) {
@@ -5267,7 +5267,7 @@ static void testW9OutputChannelBoundsModel() {
   for (int i = 0; i < 16; i++) { for (int j = 0; j < 16; j++) { w9CheckRequest(c, edges[i], edges[j]); } }
   M52_REQUIRE(accepted == (135UL * 136UL) / 2UL && rejected == (138UL * 138UL) - accepted);
 
-  // HEAD 6937fb6 (no check): 263 bytes still fit, 264 writes the first byte after serialPayload, 600 / 65535 run far past it.
+  // HEAD 61ef135 (no check): 263 bytes still fit, 264 writes the first byte after serialPayload, 600 / 65535 run far past it.
   w9CommsReset(c);
   w9HandleOutputChannels(c, 0, 263, false);
   M52_REQUIRE(w9CanaryIntact(c));
@@ -5948,7 +5948,7 @@ static void testW10RevBypassRounding() {
   static const uint8_t types[3] = { kProtIgn, kProtFuel, kProtBoth };
 
   uint32_t points = 0U;
-  uint32_t oldHardDiffers = 0U;          // W6 code as committed (f1ce8a9) vs upstream, module off
+  uint32_t oldHardDiffers = 0U;          // W6 code as committed (74d5ab1) vs upstream, module off
   uint32_t oldSoftDiffers = 0U;
   for (int mode = kRevFixed; mode <= kRevCoolant; mode++) {
     for (int ty = 0; ty < 3; ty++) {
@@ -6269,7 +6269,7 @@ static void testW11FrameHeader() {
       M52_REQUIRE(e.rc == W11_RC_RANGE && e.rxFlushed && !e.receiving && e.commandsRun == 0U);
       for (uint32_t k = 0; k < W11_BUF; k++) { M52_REQUIRE(e.mem[k] == (uint8_t)(0x30U + (k % 7U))); }   // buffer untouched
     }
-    // HEAD ca7403d / upstream: 265 already writes the first byte after the buffer; 0x7200 and 65535 run far beyond it.
+    // HEAD ec7fb42 / upstream: 265 already writes the first byte after the buffer; 0x7200 and 65535 run far beyond it.
     w11Reset(e);
     w11ReceiveFrame(e, lens[i], wire, lens[i], false);
     M52_REQUIRE(w11CanariesIntact(e) == (lens[i] <= 264U));
@@ -6400,7 +6400,7 @@ static void testW11PageWrite() {
   }
   M52_REQUIRE(wrote > 300U);
 
-  // HEAD ca7403d: (1) declared length larger than the data received -> stale bytes of an earlier frame go into the table;
+  // HEAD ec7fb42: (1) declared length larger than the data received -> stale bytes of an earlier frame go into the table;
   //               (2) 16-bit sum: offset 0xFFFF + 2 wraps to 1 <= size -> byte 0 of the page is overwritten.
   w11Reset(e);
   w11Send(e, w11PageFrame('M', 2, 0, 100, 4), false);

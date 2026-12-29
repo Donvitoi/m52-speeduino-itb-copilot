@@ -4,7 +4,7 @@
 **PRODUCTION_CODE_CHANGE: YES (A1)** — somente `speeduino-m52-adv/speeduino/engineProtection.cpp` e `corrections.cpp` (§2.6); `m52_advanced.*`, `firmware/` e limites inalterados.
 **BUILD_CONFIG_CHANGE:** `speeduino-m52-adv/platformio.ini` (novo env) — lane `avr-coder`.
 **TEST/GATE CHANGE:** nova suíte `speeduino-m52-adv/test/test_m52_integration/`, `scripts/gates/gate4_simavr_cycles.py`, `scripts/gates/perf_baseline.json` — lane `sil-eng` (**@red-team audita** os dois arquivos de gate).
-**Base:** HEAD `f1ce8a9` (Onda 9).
+**Base:** HEAD `74d5ab1` (Onda 9).
 
 ---
 
@@ -104,7 +104,7 @@ Falhas de `test_fuel`/`test_init`/`test_schedules` sob `M52_ADV_FORK` + 6/3 cana
 - **W10-I2** Todo hook `M52_ADV_FORK` coberto por I1–I9 executa em AVR (simavr) a cada Gate 4.
 - **W10-I3** Pilha usada no caminho de loop medido ≤ 450 B (margem ≥ 250 B sobre os 700 B livres da produção).
 - **W10-I4 (A1)** Únicos fontes de firmware alterados: `engineProtection.cpp` e `corrections.cpp` (§2.6); SRAM de produção idêntica ao HEAD (7 492 B), Flash ± dezenas de bytes.
-- **W10-I6 (A1)** Bit 7 off / Page 15 0x00/0xFF/NULL ⇒ `HRDLIM` e `SFTLIM` == upstream `202501.7` (com `RPMdiv100 = div100(RPM)` arredondado) para todo RPM 0..25 500 em passo de 1 rpm, modos Fixed e Coolant; Bit 7 on ⇒ idêntico ao HEAD `f1ce8a9`.
+- **W10-I6 (A1)** Bit 7 off / Page 15 0x00/0xFF/NULL ⇒ `HRDLIM` e `SFTLIM` == upstream `202501.7` (com `RPMdiv100 = div100(RPM)` arredondado) para todo RPM 0..25 500 em passo de 1 rpm, modos Fixed e Coolant; Bit 7 on ⇒ idêntico ao HEAD `74d5ab1`.
 - **W10-I5** Tetos absolutos de ciclos não são afrouxados; baseline % re-ancorado só no env de produção.
 
 ## 4. Orçamento

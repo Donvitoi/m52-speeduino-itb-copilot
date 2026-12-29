@@ -1,7 +1,7 @@
 # Spec — `w12_serial_tcp_proxy` (Onda 12/21, branch `feat/m52-20wave-safety-hardening`)
 
 **Autor:** `architect` · **PRODUCTION_CODE_CHANGE: YES** — `copilot/serial_tcp_proxy.py` (principal) e `copilot/web_app.py` (só o callback de falha, §3.3). Firmware: nenhum.
-**Base:** HEAD `a34eb5a` (Onda 11). Invariantes de campanha: `auto_burn = False`; Modo 1 é **passivo** (o Co-Pilot não escreve); proxy só em `127.0.0.1`.
+**Base:** HEAD `1c99bcb` (Onda 11). Invariantes de campanha: `auto_burn = False`; Modo 1 é **passivo** (o Co-Pilot não escreve); proxy só em `127.0.0.1`.
 
 ---
 

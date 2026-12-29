@@ -41,6 +41,8 @@ O parâmetro `resetControl = "Serial Command"` no TunerStudio **só impede o res
 
 ## 5. Como Coletar o Diagnóstico no Mac (Somente Leitura)
 
+> **Atenção:** o arquivo ZIP de diagnóstico contém o nome do computador e o identificador da porta serial USB — não publique esse arquivo.
+
 Antes de trocar o cabo ou após uma nova queda, execute no Terminal do Mac dentro da pasta do repositório:
 
 ```bash

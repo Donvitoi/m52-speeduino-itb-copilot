@@ -13,4 +13,4 @@ Nada aqui deve ser usado para operar ou gravar a ECU no carro.
 | [`handoffs/`](handoffs/) | `ANTIGRAVITY_HANDOFF.md` e `AGENT_CONTINUATION_HANDOFF.md` | Notas internas de continuidade de sessões de desenvolvimento. | [`README.md`](../README.md) e [`CHANGELOG.md`](../CHANGELOG.md) |
 | [`sessions/`](sessions/) | Logs de depuração `uvicorn` de 14/12/2026 | Sessões de teste do antigo servidor web local. | Logs `.mlg` nativos do TunerStudio |
 
-> **Nota sobre o VE Studio:** o antigo app desktop `ve_studio` foi removido no commit `f57b1d3` porque rejeitava 100% dos logs `.mlg` reais. Caso precise consultar o código histórico, ele permanece preservado nas tags Git [`v3.2.0-m52-202501.7`](../CHANGELOG.md) e `ve-studio-2026.12.21`.
+> **Nota sobre o VE Studio:** o antigo app desktop `ve_studio` foi removido no commit `675a94c` porque rejeitava 100% dos logs `.mlg` reais. Caso precise consultar o código histórico, ele permanece preservado nas tags Git [`v3.2.0-m52-202501.7`](../CHANGELOG.md) e `ve-studio-2026.12.21`.

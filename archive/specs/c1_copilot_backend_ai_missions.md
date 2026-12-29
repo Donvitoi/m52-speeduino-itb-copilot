@@ -4,7 +4,7 @@
 - **Modificados:** `copilot/m52_copilot_engine.py`, `copilot/m52_multitable_optimizer.py`, `copilot/web_app.py`.
 - **Novos:** `copilot/m52_calibration_missions.py`, `copilot/m52_ai_tuner_brain.py`.
 - **Firmware / `.ini` / `speeduino_protocol.py` / `serial_tcp_proxy.py` / `copilot/static/index.html`:** **NENHUMA alteração** nesta onda (UI/HUD fica para Onda C2).
-- **Base:** HEAD `8313f9d` (Onda 12).
+- **Base:** HEAD `c71c8ef` (Onda 12).
 - **Invariantes de campanha:** `auto_burn = False` sempre; Burn EEPROM somente com confirmação booleana estrita, amostra fresca (`<= 2 s`) e `freeRAM >= 250 B`; nunca abrir porta serial física sem pedido explícito do usuário; catalisador protegido (`Fuel Only`, `6650/6800 RPM`, histerese `120 RPM`); VE `±8%` sobre `base_ve_table`; Ignição `[-4°, +1°]`, `[6°..42°]`, teto `<= 28°` em carga `>= 85%`; Page 15 bloqueada (HTTP `409`) fora de `2025.01.7` ou se apagada (`0x00`/`0xFF`); Zero Trust (zero segredos no repo/disco).
 
 ---

@@ -20,6 +20,12 @@ __pycache__/
 *$py.class
 *.egg-info/
 
+# Local TunerStudio & diagnostic outputs (may contain hostnames or USB serial IDs)
+**/projectCfg/project.properties
+TunerStudioAppDebug.txt
+m52_diagnostico_usb_*.zip
+m52_bench_*
+
 # Build & temporary files (keep speeduino-m52-adv/ source code tracked!)
 build/
 speeduino-m52-adv/.pio/

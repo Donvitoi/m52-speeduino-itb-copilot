@@ -5519,20 +5519,20 @@ def test_c4_t2_patch_roundtrip_and_upstream_cleanliness() -> None:
 
             if shutil.which("git") is not None:
                 has_base = subprocess.run(
-                    ["git", "cat-file", "-e", "f0bb32a^{commit}"],
+                    ["git", "cat-file", "-e", "a088eff^{commit}"],
                     cwd=str(ROOT_DIR),
                     capture_output=True,
                 )
                 if has_base.returncode == 0:
                     for rel in ("speeduino/board_avr2560.cpp", "speeduino/comms.cpp", "speeduino/utilities.cpp"):
                         ref = subprocess.run(
-                            ["git", "show", f"f0bb32a:speeduino-m52-adv/{rel}"],
+                            ["git", "show", f"a088eff:speeduino-m52-adv/{rel}"],
                             cwd=str(ROOT_DIR),
                             capture_output=True,
                         )
                         assert ref.returncode == 0
                         assert (td_p / "speeduino-m52-adv" / rel).read_bytes() == ref.stdout, (
-                            f"Reversed {rel} differs from f0bb32a upstream snapshot"
+                            f"Reversed {rel} differs from a088eff upstream snapshot"
                         )
 
             fwd = subprocess.run(

@@ -73,9 +73,9 @@ Cada rodada salva em `~/Desktop/`:
 ## 5. Benchmarks Comparativos em Linux (`Xvfb`) — Não Medido no Mac
 
 Medido em Linux (`Xvfb 1680×1050×24`, `60 s` warm-up + `60 s` medição), **3 repetições alternadas por par** (sequenciais), com estes JARs verificados:
-- `v2.3.1` (`1d7641c`): `caf461418a0f3399dc4e01816a5cea82d397aef7f1d5d7b1453897f6969ba760`
-- `v2.4.0` (`82c5df1`): `92db30d5cf6fe297ce774a8255bc1d86b5dad996379614fe79392992efea603b`
-- `v2.4.1` final (`84930b1`): `19934e974b11d64a6aebfad1ec284b672825a69d06df57775b52029c280167ae`
+- `v2.3.1` (`c44f818`): `caf461418a0f3399dc4e01816a5cea82d397aef7f1d5d7b1453897f6969ba760`
+- `v2.4.0` (`ed65183`): `92db30d5cf6fe297ce774a8255bc1d86b5dad996379614fe79392992efea603b`
+- `v2.4.1` final (`67642a5`): `19934e974b11d64a6aebfad1ec284b672825a69d06df57775b52029c280167ae`
 
 Valores em **mediana (mín–máx)**:
 
@@ -88,12 +88,12 @@ Valores em **mediana (mín–máx)**:
 | **Tela pausada (simulação parada)** | v2.4.0 | 0,910 (0,890–0,940) | 1,52% (1,48–1,57%) | 0,18 (0,18–0,18) | N/A | N/A | 0 (0–0) | N/A |
 | **Tela pausada (simulação parada)** | v2.4.1 | 1,010 (0,970–1,020) **`+11,0%`** | 1,68% (1,62–1,70%) | 0,20 (0,20–0,20) | 60 | 834 (833–834) | 0 (0–0) | 0 |
 | **Minimizada** *(1 rodada, build inicial)* | v2.4.0 | 1,700 | 2,83% | 1,60 | N/A | N/A | 0 | N/A |
-| **Minimizada** *(1 rodada, build inicial)* | v2.4.1 (`e91ab91`) | 1,640 | 2,73% | 1,60 | **0** | 120 | 0 | 0 |
+| **Minimizada** *(1 rodada, build inicial)* | v2.4.1 (`ce5bd91`) | 1,640 | 2,73% | 1,60 | **0** | 120 | 0 | 0 |
 
 **Leitura honesta dos números:**
 - **Sem sobreposição de faixas** entre os pares de CPU e alocação nas 18 rodadas alternadas.
 - **Em cruzeiro (dirigindo), o dirty-check pulou `0` repaints** (`893` em `60 s` a `15 fps`, `480` a `8 fps`), porque os dados mudam o tempo todo. O ganho real vem de eliminar a serialização contínua do `StateStore` (`2` vezes em `60 s`), reduzir redesenhos do mapa (`182 → 92`) e usar **`Economia 8 fps (carro)`**.
 - **Tela pausada piorou ligeiramente de forma reproduzível** (`0,910 → 1,010 s`, `1,52% → 1,68%`, `+0,02 MB/s`): a causa provável é comparar o conteúdo da tela a cada tick mais `1` repaint de segurança por segundo. Esse cenário é uma **simulação pausada** com tela fixa, não um motor real em marcha lenta.
-- **Minimizada:** números mantidos da rodada única no primeiro build da `v2.4.1` (`e91ab91`), com o estado minimizado forçado pelo teste porque o `Xvfb` sem gerenciador de janelas não reflete `Frame.ICONIFIED` sozinho.
+- **Minimizada:** números mantidos da rodada única no primeiro build da `v2.4.1` (`ce5bd91`), com o estado minimizado forçado pelo teste porque o `Xvfb` sem gerenciador de janelas não reflete `Frame.ICONIFIED` sozinho.
 - **Escopo da medição:** mede apenas o plugin com carro virtual em Linux. **Não inclui** o TunerStudio, a porta serial USB nem o `WindowServer` do macOS — portanto **`-34%` não é previsão para o consumo total do MacBook Air**.
 - `v2.3.1` e `v2.4.0` não expõem contadores internos de `repaints`/`skipped`/`stateSerializations` (`N/A`).

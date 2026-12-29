@@ -36,35 +36,35 @@ jobs:
             echo "::error::Falha na verificacao SHA-256 de dist/RELEASE_SHA256.txt"
             exit 1
           fi
-          if ! python3 -m unittest tests/test_eco_dash.py tests/test_virtual_dyno.py tests/test_serial_recovery.py tests/test_benchmark_mac.py tests/test_release_kit.py; then
+          if ! python3 -m unittest tests/test_eco_dash.py tests/test_virtual_dyno.py tests/test_serial_recovery.py tests/test_benchmark_mac.py tests/test_release_kit.py tests/test_check_privacy.py; then
             echo "::error::Falha nos testes unitarios antes da publicacao da release"
             exit 1
           fi
 
-      - name: Backfill previous rollback release (v4.3.0) if missing
+      - name: Build or refresh previous rollback release (v4.3.0)
         run: |
-          if ! gh release view "$PREV_TAG" >/dev/null 2>&1; then
-            if [ ! -f "docs/releases/${PREV_TAG}.md" ]; then
-              echo "::error::Notas ausentes para release anterior: docs/releases/${PREV_TAG}.md"
-              exit 1
-            fi
-            PREV_DIR="$(mktemp -d)"
-            PREV_OUT="$(mktemp -d)"
-            git archive --format=tar "$PREV_TAG" | tar -x -C "$PREV_DIR"
-            if ! python3 scripts/build_release_kit.py --root "$PREV_DIR" --tag "$PREV_TAG" --out "$PREV_OUT"; then
-              echo "::error::Falha ao gerar kit para release anterior $PREV_TAG"
-              exit 1
-            fi
+          if [ ! -f "docs/releases/${PREV_TAG}.md" ]; then
+            echo "::error::Notas ausentes para release anterior: docs/releases/${PREV_TAG}.md"
+            exit 1
+          fi
+          PREV_DIR="$(mktemp -d)"
+          PREV_OUT="$(mktemp -d)"
+          git archive --format=tar "$PREV_TAG" | tar -x -C "$PREV_DIR"
+          if ! python3 scripts/build_release_kit.py --root "$PREV_DIR" --tag "$PREV_TAG" --out "$PREV_OUT"; then
+            echo "::error::Falha ao gerar kit para release anterior $PREV_TAG"
+            exit 1
+          fi
+          if gh release view "$PREV_TAG" >/dev/null 2>&1; then
+            gh release upload "$PREV_TAG" "$PREV_OUT"/* --clobber
+          else
             gh release create "$PREV_TAG" \
               --title "$PREV_TITLE" \
               --notes-file "docs/releases/${PREV_TAG}.md" \
               --latest=false \
               --verify-tag \
               "$PREV_OUT"/*
-            rm -rf "$PREV_DIR" "$PREV_OUT"
-          else
-            echo "Release anterior $PREV_TAG ja existe; mantendo intacta."
           fi
+          rm -rf "$PREV_DIR" "$PREV_OUT"
 
       - name: Verify release notes exist for pushed tag
         run: |
