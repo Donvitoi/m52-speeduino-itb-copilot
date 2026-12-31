@@ -60,6 +60,7 @@ OPTIONAL_GUIDES: List[str] = [
     "docs/GUIA_SIMPLES_FLASH_E_ACERTO.md",
     "docs/CO_PILOT.md",
     "docs/DESEMPENHO_MAC.md",
+    "docs/CONEXAO_BLUETOOTH.md",
     "docs/CONEXAO_USB.md",
     "docs/MAPA_DE_PROGRESSO.md",
     "docs/KOEO_ZERO_STIM_CHECKLIST.md",
@@ -183,8 +184,9 @@ def build_readme_text(tag: str, has_eco: bool, has_mac_tools: bool, has_rollback
     if has_mac_tools:
         lines.extend(
             [
-                "6. 6-Ferramentas-Mac/*.command (opcional, somente leitura)",
-                "   Scripts de diagnóstico USB e benchmark de desempenho no macOS.",
+                "6. 6-Ferramentas-Mac/ (opcional)",
+                "   Scripts de diagnóstico USB, benchmark no macOS e ponte nativa Bluetooth",
+                "   (macos_bluetooth_bridge/ para HC-05/HC-06 sem quedas no macOS Sonoma).",
             ]
         )
     lines.extend(
@@ -304,6 +306,16 @@ def build_kit(root: Path, tag: str, out: Path) -> List[Path]:
     else:
         print("[build_release_kit] Opcional ausente no zip (ignorado): tools/*.command")
 
+    bt_dir = tools_dir / "macos_bluetooth_bridge"
+    bt_files: List[Path] = []
+    if bt_dir.is_dir():
+        bt_files = sorted(p for p in bt_dir.iterdir() if p.is_file())
+        for item in bt_files:
+            mode = MODE_EXEC if item.suffix == ".command" else MODE_FILE
+            zip_entries[
+                f"{zip_prefix}/6-Ferramentas-Mac/macos_bluetooth_bridge/{item.name}"
+            ] = (item.read_bytes(), mode)
+
     for rel in OPTIONAL_GUIDES:
         src = root / rel
         if src.is_file():
@@ -314,7 +326,7 @@ def build_kit(root: Path, tag: str, out: Path) -> List[Path]:
     readme_bytes = build_readme_text(
         tag=clean_tag,
         has_eco=has_eco,
-        has_mac_tools=bool(mac_tools),
+        has_mac_tools=bool(mac_tools or bt_files),
         has_rollback=has_rollback,
     ).encode("utf-8")
     zip_entries[f"{zip_prefix}/LEIA-ME.txt"] = (readme_bytes, MODE_FILE)

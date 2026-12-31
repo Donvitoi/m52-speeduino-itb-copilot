@@ -39,6 +39,8 @@ O parâmetro `resetControl = "Serial Command"` no TunerStudio **só impede o res
 - Afastar o cabo USB de bobinas, cabos de vela e chicote principal.
 - No macOS, desativar repouso de tela/USB durante o acerto (ou rodar com carregador conectado).
 
+> **Alternativa sem cabo no macOS (sem reset DTR):** se quiser eliminar o cabo USB no carro usando o módulo Bluetooth HC-05/HC-06 da placa (Pazi88 MS41 ou 3.0B STM32), use a ponte nativa em [`tools/macos_bluetooth_bridge/`](../tools/macos_bluetooth_bridge/) — veja o guia completo em [`CONEXAO_BLUETOOTH.md`](CONEXAO_BLUETOOTH.md).
+
 ## 5. Como Coletar o Diagnóstico no Mac (Somente Leitura)
 
 > **Atenção:** o arquivo ZIP de diagnóstico contém o nome do computador e o identificador da porta serial USB — não publique esse arquivo.

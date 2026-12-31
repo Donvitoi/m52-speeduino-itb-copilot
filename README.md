@@ -70,6 +70,7 @@ Veja o índice completo em **[`docs/README.md`](docs/README.md)**. Destaques:
 - [`docs/GUIA_SIMPLES_FLASH_E_ACERTO.md`](docs/GUIA_SIMPLES_FLASH_E_ACERTO.md) — gravação, primeira partida e protocolo de emergência.
 - [`docs/CO_PILOT.md`](docs/CO_PILOT.md) — uso completo do M52 Co-Pilot no TunerStudio.
 - [`docs/DESEMPENHO_MAC.md`](docs/DESEMPENHO_MAC.md) — otimizações da `v2.4.1`, `M52_Eco.dash` e benchmark no Mac.
+- [`docs/CONEXAO_BLUETOOTH.md`](docs/CONEXAO_BLUETOOTH.md) e [`tools/macos_bluetooth_bridge/`](tools/macos_bluetooth_bridge/) — **correção definitiva de Bluetooth no macOS (Sonoma/Intel/Apple Silicon)** para módulos HC-05/HC-06 (Speeduino Pazi88 MS41 e 3.0B STM32) via ponte nativa `IOBluetooth` → TCP `127.0.0.1:2000`.
 - [`docs/CONEXAO_USB.md`](docs/CONEXAO_USB.md) — estabilidade USB, reset DTR e coletor de diagnóstico.
 - [`docs/MAPA_DE_PROGRESSO.md`](docs/MAPA_DE_PROGRESSO.md) — status `0–5` por frente do acerto.
 - [`docs/KOEO_ZERO_STIM_CHECKLIST.md`](docs/KOEO_ZERO_STIM_CHECKLIST.md) — checklist técnico de bring-up sem simulador.
@@ -83,7 +84,7 @@ Veja o índice completo em **[`docs/README.md`](docs/README.md)**. Destaques:
 ├── dist/                 # Artefatos verificados (.hex, .ini, Stage A/B .msq, RELEASE_SHA256.txt)
 ├── tunerstudio/          # M52-CoPilot.jar, código Java 8 (plugin/) e dashboards/M52_Eco.dash
 ├── tunes/                # Rollback do mapa Stage B, peças modulares e tabelas avulsas
-├── tools/                # Scripts somente leitura para macOS (.command)
+├── tools/                # Ferramentas macOS (.command) e ponte nativa Bluetooth (macos_bluetooth_bridge/)
 ├── docs/                 # Guias, notas de versão (releases/), imagens e specs/
 ├── firmware/             # Módulo C++ M52 v3 (m52_advanced.{h,cpp})
 ├── speeduino-m52-adv/    # Código-fonte Speeduino 202501.7 M52 v3 (LICENSE GPL-2.0)
